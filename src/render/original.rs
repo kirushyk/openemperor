@@ -1835,26 +1835,19 @@ fn is_hole([r, g, b, a]: [u8; 4]) -> bool {
     a < 128 || (r > 229 && g < 26 && b > 229)
 }
 
-/// A picture as the backend takes it: made `PICTURE_SIDE` wide by taking the nearest pixel,
-/// its see-through magenta a hole of alpha 0, and its house parts black with how much house
-/// color shows there in an alpha from 255 down to 128.
+/// A picture as the backend takes it: made `PICTURE_SIDE` wide as `resized` makes it, its
+/// see-through magenta a hole of alpha 0, and its house parts black with how much house color
+/// shows there in an alpha from 255 down to 128.
 fn square(image: &Image, team: bool) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(PICTURE_SIDE * PICTURE_SIDE * 4);
-    for y in 0..PICTURE_SIDE {
-        for x in 0..PICTURE_SIDE {
-            let [r, g, b, a] = image.pixels
-                [y * image.height / PICTURE_SIDE * image.width + x * image.width / PICTURE_SIDE];
-            let texel = if is_hole([r, g, b, a]) {
-                [0; 4]
-            } else if team && r < 10 && g < 10 && b > 15 {
-                [0, 0, 0, 255 - (u16::from(b) * 127 / 255) as u8]
-            } else {
-                [r, g, b, 255]
-            };
-            bytes.extend(texel);
+    resized(image, true, |[r, g, b, a]| {
+        if is_hole([r, g, b, a]) {
+            [0; 4]
+        } else if team && r < 10 && g < 10 && b > 15 {
+            [0, 0, 0, 255 - (u16::from(b) * 127 / 255) as u8]
+        } else {
+            [r, g, b, 255]
         }
-    }
-    bytes
+    })
 }
 
 /// A picture made `PICTURE_SIDE` wide as `square` makes it, keeping how much of each pixel shows
@@ -1870,13 +1863,93 @@ fn see_through(image: &Image) -> Vec<u8> {
             .sum();
         (sum / shown.max(1.0)) as u8
     });
+    resized(image, false, |[r, g, b, a]| {
+        let [r, g, b] = if a == 0 { mean } else { [r, g, b] };
+        [r, g, b, a]
+    })
+}
+
+/// A picture made `PICTURE_SIDE` wide, each of its pixels first made what `texel` makes of it:
+/// a smaller one blended between its four nearest pixels, wrapping round its edges as the
+/// backend tiles it, so that its pixels do not show as squares; a bigger one the mean of the
+/// pixels each covers. Colors are blended by how much of each shows, so that holes do not
+/// darken what is beside them. A picture with `holes` keeps them where its nearest pixel has
+/// one, edged as sharply as before, and blends its alpha, which then says how much house color
+/// shows, only over what is not a hole.
+fn resized(image: &Image, holes: bool, texel: impl Fn([u8; 4]) -> [u8; 4]) -> Vec<u8> {
+    let (width, height) = (image.width.max(1), image.height.max(1));
+    let texels: Vec<[f32; 4]> = image
+        .pixels
+        .iter()
+        .map(|&pixel| texel(pixel).map(f32::from))
+        .collect();
+    let at = |x: usize, y: usize| texels.get((y % height) * width + x % width).copied();
     let mut bytes = Vec::with_capacity(PICTURE_SIDE * PICTURE_SIDE * 4);
     for y in 0..PICTURE_SIDE {
         for x in 0..PICTURE_SIDE {
-            let [r, g, b, a] = image.pixels
-                [y * image.height / PICTURE_SIDE * image.width + x * image.width / PICTURE_SIDE];
-            let [r, g, b] = if a == 0 { mean } else { [r, g, b] };
-            bytes.extend([r, g, b, a]);
+            let mut weighed: Vec<([f32; 4], f32)> = Vec::new();
+            let mut take = |fx: f32, fy: f32| {
+                let (x0, y0) = (fx.floor(), fy.floor());
+                let (tx, ty) = (fx - x0, fy - y0);
+                let (x0, y0) = (
+                    x0.rem_euclid(width as f32) as usize,
+                    y0.rem_euclid(height as f32) as usize,
+                );
+                for (dx, dy, weight) in [
+                    (0, 0, (1.0 - tx) * (1.0 - ty)),
+                    (1, 0, tx * (1.0 - ty)),
+                    (0, 1, (1.0 - tx) * ty),
+                    (1, 1, tx * ty),
+                ] {
+                    if let Some(pixel) = at(x0 + dx, y0 + dy) {
+                        weighed.push((pixel, weight));
+                    }
+                }
+            };
+            if width <= PICTURE_SIDE && height <= PICTURE_SIDE {
+                take(
+                    (x as f32 + 0.5) * width as f32 / PICTURE_SIDE as f32 - 0.5,
+                    (y as f32 + 0.5) * height as f32 / PICTURE_SIDE as f32 - 0.5,
+                );
+            } else {
+                let (across, down) = (width.div_ceil(PICTURE_SIDE), height.div_ceil(PICTURE_SIDE));
+                for j in 0..down {
+                    for i in 0..across {
+                        let px = x * width / PICTURE_SIDE + i;
+                        let py = y * height / PICTURE_SIDE + j;
+                        if let Some(pixel) = at(px, py) {
+                            weighed.push((pixel, 1.0));
+                        }
+                    }
+                }
+            }
+            let total: f32 = weighed.iter().map(|(_, weight)| weight).sum();
+            let shown: f32 = weighed
+                .iter()
+                .map(|(pixel, weight)| pixel[3] * weight)
+                .sum();
+            let color = |n: usize| {
+                let sum: f32 = weighed.iter().map(|(p, w)| p[n] * p[3] * w).sum();
+                if shown > 0.0 {
+                    sum / shown
+                } else {
+                    weighed.iter().map(|(p, w)| p[n] * w).sum::<f32>() / total.max(f32::EPSILON)
+                }
+            };
+            let solid: f32 = weighed
+                .iter()
+                .filter(|(p, _)| p[3] > 0.0)
+                .map(|(_, w)| w)
+                .sum();
+            let nearest = at(x * width / PICTURE_SIDE, y * height / PICTURE_SIDE);
+            let alpha = match nearest {
+                Some(pixel) if holes && pixel[3] == 0.0 => 0.0,
+                _ if holes => shown / solid.max(f32::EPSILON),
+                _ => shown / total.max(f32::EPSILON),
+            };
+            bytes.extend(
+                [color(0), color(1), color(2), alpha].map(|c| c.round().clamp(0.0, 255.0) as u8),
+            );
         }
     }
     bytes
@@ -3405,8 +3478,8 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
                 let [u, v] = veil.uv[n];
                 WorldVertex {
                     picture: [u + slide[0], v + slide[1], veil.layer as f32],
-                    level: if veil.glows { GLOW } else { SEEN_THROUGH },
-                    ..WorldVertex::shiny((x, y, z), [0.0, 1.0, 0.0], [1.0; 3], 0.0)
+                    level: if veil.glows { GLOW } else { LIT_SEEN_THROUGH },
+                    ..WorldVertex::shiny((x, y, z), place.normal(normals[n]), [1.0; 3], 0.0)
                 }
             }));
         }
@@ -3453,6 +3526,9 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
 const GLOW: f32 = -1.0;
 /// What it is for what is seen through, which lays all of its picture over what is behind.
 pub(super) const SEEN_THROUGH: f32 = 1.0;
+/// What it is for a model's part that is seen through, such as a worm's dust or the joins of
+/// its skin: all of its picture, lit by the light the models are lit by, as its solid parts.
+const LIT_SEEN_THROUGH: f32 = 2.0;
 
 #[cfg(test)]
 mod tests {
@@ -3612,7 +3688,7 @@ mod tests {
             canvas
                 .decals
                 .iter()
-                .all(|corner| corner.level == SEEN_THROUGH && corner.picture[2] == 7.0)
+                .all(|corner| corner.level == LIT_SEEN_THROUGH && corner.picture[2] == 7.0)
         );
         assert!(canvas.decals.iter().any(|corner| corner.y == 900.0));
         // Seen through, it shows only its front: from one side of it, not from the other.

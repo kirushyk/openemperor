@@ -77,7 +77,8 @@ pub struct WorldVertex {
     /// On the ground, its height; where a liquid lies, how far under its surface it is, below 0.
     /// On an object, how much it shines: 0 for not at all, through paint, to 1 for bare metal.
     /// On a decal, how much of its picture shows; below 0, a light's glow, adding as much of
-    /// its picture to what lies behind it.
+    /// its picture to what lies behind it; above 1, a model's part seen through, showing this
+    /// less 1 of its picture, lit as the models are.
     pub level: f32,
     /// Where on its unit it is, for the backend to lay black stains by, and how black they go.
     /// Below 0, the unit is invisible to its enemies and shimmers for its own side.

@@ -431,11 +431,14 @@ static NSString *const kShader = @
     "  if (in.picture.z >= 0.0) {\n"
     "    float4 texel = pictures.sample(tiled, in.picture.xy, uint(in.picture.z + 0.5));\n"
     /* A decal, drawn as material 9, unlit, shows as much of its picture as its level says;
-     * one whose level is below 0, a light's glow, adds its picture to what is behind it. */
+     * one whose level is below 0, a light's glow, adds its picture to what is behind it; one
+     * above 1, a model's part seen through, shows its level less 1 and is lit as models are. */
     "    if (sky.material == 9) {\n"
-    "      float cover = texel.a * abs(in.level);\n"
+    "      bool part = in.level > 1.0;\n"
+    "      float cover = texel.a * (part ? in.level - 1.0 : abs(in.level));\n"
     "      if (cover <= 0.0) discard_fragment();\n"
-    "      return float4(texel.rgb * in.seen * cover, in.level < 0.0 ? 0.0 : cover);\n"
+    "      float3 shown = part ? light_on(texel.rgb, in.world, normal, in_sun, sky) : texel.rgb;\n"
+    "      return float4(shown * in.seen * cover, in.level < 0.0 ? 0.0 : cover);\n"
     "    }\n"
     "    if (texel.a < 0.25) discard_fragment();\n"
     "    color = texel.rgb + saturate((1.0 - texel.a) * 2.0) * in.team;\n"
@@ -1100,7 +1103,8 @@ static void encode_world(id<MTLCommandBuffer> commands, id<MTLTexture> target, u
             [encoder setRenderPipelineState:g_decal_pipeline];
             [encoder setDepthStencilState:g_depth_read];
             [encoder setDepthBias:-1.0 slopeScale:-2.0 clamp:0.0];
-            bind_world(encoder, empty_texture(), &sky, MATERIAL_DECALS);
+            /* The decals on the ground are unlit; the models' parts among them take their light. */
+            bind_world(encoder, empty_texture(), models_lit(&sky, world), MATERIAL_DECALS);
             draw_list(encoder, buffer, offsets[5], world->decals_count);
             [encoder setDepthBias:0.0 slopeScale:0.0 clamp:0.0];
         }

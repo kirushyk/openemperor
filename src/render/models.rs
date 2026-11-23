@@ -235,7 +235,7 @@ impl Place {
 
     /// A surface's normal given as [along, up, across], in the world: still at right angles to
     /// the surface however the place is stretched.
-    fn normal(&self, [a, u, c]: [f32; 3]) -> [f32; 3] {
+    pub(super) fn normal(&self, [a, u, c]: [f32; 3]) -> [f32; 3] {
         let (along, up, across) = (self.along, self.up, self.across);
         let (to_along, to_up, to_across) =
             (cross(up, across), cross(across, along), cross(along, up));

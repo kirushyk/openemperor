@@ -1,9 +1,10 @@
 ---
 id: TASK-148.12
 title: Script function F121 PIPCameraTrackObject
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
+updated_date: '2026-11-23T22:32:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-148
@@ -19,5 +20,11 @@ What the original does (case code at GAME.EXE file offset 0xf38ef, 0x2d bytes; +
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 The game does what the original's PIPCameraTrackObject does, as described here, in whatever form fits our code (it need not be one function)
-- [ ] #2 A test runs a script that calls PIPCameraTrackObject and checks the effect
+- [x] #2 A test runs a script that calls PIPCameraTrackObject and checks the effect
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+8eaed48: like F114/F115, the main camera stands in for the picture-in-picture camera. PIPCameraTrackObject follows the thing; PIPRelease stops that follow only if the PIP started it. A real second view (the window at view +0x6f0, its own camera, reticule_64.tga, the GreenTVScreen events) needs a second render pass in every shim and is still to do.
+<!-- SECTION:NOTES:END -->

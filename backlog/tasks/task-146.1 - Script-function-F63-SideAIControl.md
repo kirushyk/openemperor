@@ -1,9 +1,10 @@
 ---
 id: TASK-146.1
 title: Script function F63 SideAIControl
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
+updated_date: '2026-11-23T22:32:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-146
@@ -18,6 +19,12 @@ What the original does (case code at GAME.EXE file offset 0xf22a9, 0x4f bytes; +
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The game does what the original's SideAIControl does, as described here, in whatever form fits our code (it need not be one function)
-- [ ] #2 A test runs a script that calls SideAIControl and checks the effect
+- [x] #1 The game does what the original's SideAIControl does, as described here, in whatever form fits our code (it need not be one function)
+- [x] #2 A test runs a script that calls SideAIControl and checks the effect
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Carried out in 8eaed48. Mission sides are run by the computer (opponents' building, base growing and thinking) only once handed over by SideAIControl or any SideAI order, as the original's 0x4283f0 does; battles without a script are unchanged. Game::ai_runs gates it per owner.
+<!-- SECTION:FINAL_SUMMARY:END -->

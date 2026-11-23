@@ -1,9 +1,10 @@
 ---
 id: TASK-144.13
 title: Script function F133 ObjectDeploy
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
+updated_date: '2026-11-23T22:32:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-144
@@ -18,6 +19,12 @@ What the original does (case code at GAME.EXE file offset 0xf3aa2, 0x88 bytes; +
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The game does what the original's ObjectDeploy does, as described here, in whatever form fits our code (it need not be one function)
-- [ ] #2 A test runs a script that calls ObjectDeploy and checks the effect
+- [x] #1 The game does what the original's ObjectDeploy does, as described here, in whatever form fits our code (it need not be one function)
+- [x] #2 A test runs a script that calls ObjectDeploy and checks the effect
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Carried out in 8eaed48. As the player's deploy order: only what can deploy and has not; an MCV still needs rock under its footprint.
+<!-- SECTION:FINAL_SUMMARY:END -->

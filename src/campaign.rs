@@ -52,6 +52,10 @@ const NEW_UNITS: &str = "NEWUNITS.INI";
 /// The game's text: the newer table first, whose names win, then the older one; and the
 /// table of what is spoken, which says what each unit is.
 const TEXTS: [&str; 2] = ["E_Output_Text_Pickup.txt", "Text strings.txt"];
+/// The sections of the text listing what things show under the cursor, and how every section
+/// ends.
+const OBJECT_TIPS: &str = "ObjectTips";
+const SECTION_END: &str = "[END]";
 const SPOKEN: &str = "UISPOKEN.TXT";
 /// The part of the campaign screen that is the map of Arrakis, and what the names of a
 /// territory's shape and of its rim start with, followed by its number.
@@ -156,6 +160,8 @@ pub struct Data {
     start_scripts: Vec<(Faction, Vec<Vec<Token>>)>,
     /// The names of the kinds the scripts count, in the rules' order.
     kinds: Vec<String>,
+    /// The texts things show under the cursor that a script can give them, by number.
+    object_tips: Vec<String>,
     /// The scripts of the battles for territories, by name without `.tok`, such as
     /// `ATP1D7FR`: the house, the phase, an attack (`M`) or a defence (`D`), the territory's
     /// number, then whom the battle is with.
@@ -257,6 +263,7 @@ fn read(disc: &Path) -> Option<Data> {
         new_units,
         start_scripts,
         kinds,
+        object_tips: object_tips(&texts),
         mission_scripts,
     })
 }
@@ -453,6 +460,42 @@ pub fn mission_names() -> Vec<&'static str> {
             .filter(|name| named_mission(name).is_some())
             .collect()
     })
+}
+
+/// The text of the object tip of this number, which a script's `ObjectToolTip` gives a thing.
+pub fn object_tip(tip: u16) -> Option<&'static str> {
+    data()?
+        .object_tips
+        .get(usize::from(tip))
+        .map(String::as_str)
+}
+
+/// The entries of every `ObjectTips` section of the game's text, in order: the three of
+/// `E_Output_Text_Pickup.txt`, then that of `Text strings.txt`. A script's tips count them so:
+/// 153 is the Duke in his rescue, 168 a spice harvester and 189 a sand crawler.
+fn object_tips(texts: &[String]) -> Vec<String> {
+    let mut tips = Vec::new();
+    for text in texts {
+        let mut in_tips = false;
+        for line in text.lines() {
+            let line = line.split(';').next().unwrap_or("").trim();
+            let Some((key, rest)) = line.split_once('\t') else {
+                if line == SECTION_END {
+                    in_tips = false;
+                } else if !line.is_empty() {
+                    in_tips = line == OBJECT_TIPS;
+                }
+                continue;
+            };
+            let words = rest.trim_start().trim_start_matches('"').strip_prefix('{');
+            match words.and_then(|words| words.split_once('}')) {
+                Some((words, _)) if in_tips => tips.push(words.trim().to_string()),
+                Some(_) => {}
+                None => in_tips = key.trim() == OBJECT_TIPS,
+            }
+        }
+    }
+    tips
 }
 
 /// What the rules call the kind a script counts as this, if they have it.
@@ -1211,6 +1254,7 @@ pub(crate) mod tests {
             kinds: ["ATConYard", "HKPalace", "MCV", "ATRefinery", "HKConYard"]
                 .map(String::from)
                 .to_vec(),
+            object_tips: vec!["Assassin".to_string()],
             // The one that fails listed first, as the disc may.
             mission_scripts: vec![
                 (

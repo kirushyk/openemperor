@@ -391,6 +391,13 @@ const LAUNCHER_OPENS_SECONDS: f32 = 3.0;
 /// How much an opponent has standing at most before it stops making more, so that a long battle
 /// does not bury the game in units.
 const OPPONENT_UNITS_AT_MOST: usize = 80;
+/// How many squares across the rules' worms that come up out of the sand are: `[BigWorm]`,
+/// and `[SmallWorm]` where the big one has no room.
+const BIG_WORM_SIZE: f32 = 12.0;
+/// How long a script's radar alert flashes. The original plays its sidebar's alert mesh for it
+/// (`AlertMesh #AlertParent`, `Event Alert 42` in SIDEBAR.TXT), whose length is not read yet.
+const RADAR_ALERT_SECONDS: f32 = 3.0;
+const SMALL_WORM_SIZE: f32 = 5.0;
 
 /// What the chat says when an MCV is told to deploy on the sand or lower ground.
 const CANNOT_DEPLOY: &str = "MCV needs higher ground to deploy";
@@ -2380,6 +2387,92 @@ impl mission::Battle for Game {
         }
     }
 
+    fn set_tip(&mut self, thing: Option<u32>, tip: u16) {
+        let Some(id) = thing.filter(|&id| self.units.iter().any(|u| u.id == id && u.alive)) else {
+            return;
+        };
+        self.script_tips.retain(|&(of, _)| of != id);
+        self.script_tips.push((id, tip));
+    }
+
+    fn ai_control(&mut self, side: i32) {
+        self.hand_to_ai(side);
+    }
+
+    /// As the original's worm manager calls up a vertical worm (0x46d420): its big worm where
+    /// there is sand enough for it, else its small one, swallowing what is on the ground
+    /// within half its size (0x46cf40); nowhere fits, and none comes.
+    fn worm_strike(&mut self, (x, z): (f32, f32)) {
+        let terrain = battlefield::terrain(self.battle_map);
+        let on_sand = |reach: f32| {
+            let cells = (reach / battlefield::CELL_SIDE).ceil() as i32;
+            (-cells..=cells).all(|i| {
+                (-cells..=cells).all(|j| {
+                    let (cx, cz) = (
+                        x + i as f32 * battlefield::CELL_SIDE,
+                        z + j as f32 * battlefield::CELL_SIDE,
+                    );
+                    terrain.ground_at(cx, cz) == battlefield::Ground::Sand
+                })
+            })
+        };
+        let Some(reach) = [BIG_WORM_SIZE, SMALL_WORM_SIZE]
+            .map(|size| size * battlefield::CELL_SIDE / 2.0)
+            .into_iter()
+            .find(|&reach| on_sand(reach))
+        else {
+            return;
+        };
+        for unit in self.units.iter_mut().filter(|u| {
+            u.alive && !u.kind.is_building() && !u.kind.flies() && (u.x - x).hypot(u.z - z) <= reach
+        }) {
+            unit.health = 0.0;
+            unit.alive = false;
+            unit.selected = false;
+        }
+    }
+
+    fn radar_on(&mut self) {
+        self.radar_given = true;
+    }
+
+    fn raise_radar_alert(&mut self, at: (f32, f32)) {
+        self.radar_alert = Some((at, self.battle_time()));
+    }
+
+    /// As the player's order to deploy, which the original gives (order 0x22) only to what
+    /// can deploy and has not.
+    fn deploy(&mut self, thing: Option<u32>) {
+        let terrain = battlefield::terrain(self.battle_map);
+        if let Some(unit) = self
+            .units
+            .iter_mut()
+            .find(|u| Some(u.id) == thing && u.alive && u.role.can_deploy() && !u.deployed)
+            && units::can_deploy_here(unit, terrain)
+        {
+            units::start_deploying(unit);
+        }
+    }
+
+    /// As the original keeps a colour for each side and repaints all it has (0x481480): by
+    /// the number of one of the skirmish's colours.
+    fn set_color(&mut self, side: i32, color: i32) {
+        let Some(&color) = usize::try_from(color).ok().and_then(|n| TEAM_COLORS.get(n)) else {
+            return;
+        };
+        self.script_colors.retain(|&(of, _)| of != side);
+        self.script_colors.push((side, color));
+        let painted: Vec<u32> = self
+            .units
+            .iter()
+            .filter(|u| self.script_side(u) == Some(side))
+            .map(|u| u.id)
+            .collect();
+        for unit in self.units.iter_mut().filter(|u| painted.contains(&u.id)) {
+            unit.color = color;
+        }
+    }
+
     fn place_of(&self, thing: Option<u32>) -> Option<(f32, f32)> {
         let unit = self.units.iter().find(|u| Some(u.id) == thing && u.alive)?;
         Some((unit.x, unit.z))
@@ -2588,6 +2681,23 @@ impl Game {
     /// player's side, and for a side the player's enemies are the enemies of; the enemy's for
     /// one the player's are; and nobody's for the rest, as the prisoners of a camp, whom
     /// neither side fires at.
+    /// Hands a script's side to the computer to run.
+    fn hand_to_ai(&mut self, side: i32) {
+        if !self.script_ai.contains(&side) {
+            self.script_ai.push(side);
+        }
+    }
+
+    /// Whether the computer runs an owner's base and units: always without a script, and with
+    /// one only once the script has handed it a side of that owner's.
+    fn ai_runs(&self, owner: usize) -> bool {
+        self.script.is_none()
+            || self
+                .script_ai
+                .iter()
+                .any(|&side| self.side_owner(side).is_some_and(|(of, _)| of == owner))
+    }
+
     fn side_owner(&self, side: i32) -> Option<(usize, TeamColor)> {
         let fights_the_enemy = || {
             (1..=self.script_sides).any(|other| {
@@ -2603,9 +2713,11 @@ impl Game {
         } else {
             units::NEUTRAL
         };
-        let color = match self.stats_rows().get(owner) {
-            Some(row) => row.color,
-            None => TeamColor::Yellow,
+        let painted = self.script_colors.iter().find(|&&(of, _)| of == side);
+        let color = match (painted, self.stats_rows().get(owner)) {
+            (Some(&(_, color)), _) => color,
+            (None, Some(row)) => row.color,
+            (None, None) => TeamColor::Yellow,
         };
         Some((owner, color))
     }
@@ -2698,6 +2810,18 @@ pub struct Game {
     script_hunting: Vec<(i32, i32)>,
     /// The script's sides told to leave the map.
     script_leaving: Vec<i32>,
+    /// The script's sides handed to the computer to run, by `SideAIControl` or any `SideAI`
+    /// order, as the original hands a side over before its first (0x4283f0).
+    script_ai: Vec<i32>,
+    /// The text things show under the cursor in place of their names, by the number of an
+    /// object tip, as the script gave them.
+    script_tips: Vec<(u32, u16)>,
+    /// The colours the script painted its sides in.
+    script_colors: Vec<(i32, TeamColor)>,
+    /// Whether the script turned the player's radar on, outpost or not.
+    radar_given: bool,
+    /// Where the radar last flashed an alert, and when, in seconds of the battle.
+    radar_alert: Option<((f32, f32), f32)>,
     /// The starport's frigate, while it is about.
     pub frigate: Option<units::Frigate>,
     mission_lines: Vec<u16>,
@@ -2852,6 +2976,11 @@ impl Game {
             script_enemies: Vec::new(),
             script_hunting: Vec::new(),
             script_leaving: Vec::new(),
+            script_ai: Vec::new(),
+            script_tips: Vec::new(),
+            script_colors: Vec::new(),
+            radar_given: false,
+            radar_alert: None,
             frigate: None,
             mission_lines: Vec::new(),
             minimap_dragging: false,
@@ -2937,13 +3066,23 @@ impl Game {
     }
 
     /// Whether the player has a finished outpost, whose radar sees the whole map and puts
-    /// enemies on the minimap.
+    /// enemies on the minimap, or a radar the mission's script gave.
     pub fn has_outpost(&self) -> bool {
-        // Its radar goes out while its owner is short of power.
-        !units::is_short_of_power(&self.units, 0)
-            && self.units.iter().any(|u| {
-                u.alive && u.owner == 0 && u.role == Role::Outpost && !u.is_under_construction()
-            })
+        // Its radar goes out while its owner is short of power; the script's never does, as
+        // the original's side flag for it is looked at before the power (0x53ef10).
+        self.radar_given
+            || !units::is_short_of_power(&self.units, 0)
+                && self.units.iter().any(|u| {
+                    u.alive && u.owner == 0 && u.role == Role::Outpost && !u.is_under_construction()
+                })
+    }
+
+    /// Where the radar flashes the alert a script raised, and how far through its flash it is,
+    /// from 0 to 1, while it lasts.
+    pub fn radar_alert(&self) -> Option<((f32, f32), f32)> {
+        let (at, since) = self.radar_alert?;
+        let through = (self.battle_time() - since) / RADAR_ALERT_SECONDS;
+        (0.0..1.0).contains(&through).then_some((at, through))
     }
 
     /// How far the launcher on top of this palace is open, from 0 to 1: it opens as the
@@ -3384,7 +3523,10 @@ impl Game {
     /// already. What comes out joins its army at the rally point, where `Strategy` takes over.
     fn run_opponents(&mut self) {
         let terrain = battlefield::terrain(self.battle_map);
-        for owner in 1..self.teams.len() {
+        let run: Vec<usize> = (1..self.teams.len())
+            .filter(|&owner| self.ai_runs(owner))
+            .collect();
+        for owner in run {
             let has = |units: &[Unit], role: Role| {
                 units
                     .iter()
@@ -4142,8 +4284,14 @@ impl Game {
         if !self.cursor_on_battlefield() || self.selection_anchor.is_some() {
             return None;
         }
-        self.unit_near_cursor(|_| true)
-            .map(|(i, _)| self.units[i].name())
+        self.unit_near_cursor(|_| true).map(|(i, _)| {
+            let unit = &self.units[i];
+            self.script_tips
+                .iter()
+                .find(|&&(id, _)| id == unit.id)
+                .and_then(|&(_, tip)| campaign::object_tip(tip))
+                .unwrap_or(unit.name())
+        })
     }
 
     /// With Control held, what a click would make the selected units fire on: anyone they
@@ -5051,6 +5199,11 @@ impl Game {
         self.script_enemies.clear();
         self.script_hunting.clear();
         self.script_leaving.clear();
+        self.script_ai.clear();
+        self.script_tips.clear();
+        self.script_colors.clear();
+        self.radar_given = false;
+        self.radar_alert = None;
         // What the map has standing is there before the script first looks: its palace, say,
         // which a script wins on once it is gone.
         self.place_map_objects();
@@ -5168,7 +5321,8 @@ impl Game {
         let name = campaign::kind_name(kind)?;
         let thing = Role::named(name)?;
         let (owner, color) = self.side_owner(side)?;
-        let color = if owner == units::NEUTRAL {
+        let painted = self.script_colors.iter().any(|&(of, _)| of == side);
+        let color = if owner == units::NEUTRAL || painted {
             color
         } else {
             self.colour_of(thing, color)
@@ -5693,7 +5847,13 @@ impl Game {
             if self.outcome.is_none() {
                 if opponents_play {
                     self.run_opponents();
+                    let run: Vec<bool> = (0..=self.strategies.len())
+                        .map(|owner| self.ai_runs(owner))
+                        .collect();
                     for (owner, plan) in (1..).zip(&mut self.strategies) {
+                        if !run[owner] {
+                            continue;
+                        }
                         let money = &mut self.money[owner];
                         if let Some(building) =
                             plan.grow(&mut self.units, terrain, money, dt, self.next_unit_id)
@@ -7270,6 +7430,91 @@ mod tests {
             !game.near_base(Near::Side(side), side, within),
             "it has no base"
         );
+    }
+
+    #[test]
+    fn a_worm_called_up_swallows_what_is_on_the_ground_round_it_and_nothing_farther() {
+        use mission::Battle;
+        let mut game = in_battle();
+        let side = game.new_side();
+        let (x, z) = game.home;
+        let at = (x + 900.0, z + 900.0);
+        let near = game.bring(side, 2, (at.0 + 100.0, at.1));
+        let far = game.bring(side, 2, (at.0 + 400.0, at.1));
+        game.worm_strike(at);
+        let alive = |game: &Game, thing| game.units.iter().any(|u| Some(u.id) == thing && u.alive);
+        assert!(
+            !alive(&game, near),
+            "within half the big worm's twelve squares"
+        );
+        assert!(alive(&game, far));
+    }
+
+    #[test]
+    fn a_script_deploys_paints_and_tips_what_it_has() {
+        use mission::Battle;
+        let mut game = in_battle();
+        let side = game.new_side();
+        let (x, z) = game.home;
+        let mcv = game.place(side, 2, (x + 900.0, z + 900.0), 0);
+        let unit = |game: &Game| *game.units.iter().find(|u| Some(u.id) == mcv).unwrap();
+        game.deploy(mcv);
+        assert_eq!(
+            unit(&game).deployment,
+            units::Deployment::Idle,
+            "not on sand"
+        );
+        let soldier = game.place(side, 2, (x + 1500.0, z + 900.0), 0);
+        let of = |game: &Game| {
+            game.units
+                .iter()
+                .position(|u| Some(u.id) == soldier)
+                .unwrap()
+        };
+        let at = of(&game);
+        game.units[at].role = Role::AtKindjal;
+        game.deploy(soldier);
+        assert!(game.units[of(&game)].deployed, "Kindjal infantry dig in");
+        game.set_color(side, 6);
+        assert_eq!(
+            unit(&game).color,
+            TeamColor::Yellow,
+            "the skirmish's seventh colour"
+        );
+        let later = game.bring(side, 2, (x + 1200.0, z + 900.0));
+        let later = game.units.iter().find(|u| Some(u.id) == later).unwrap();
+        assert_eq!(later.color, TeamColor::Yellow, "and what it gets later");
+        game.set_color(side, 8);
+        assert_eq!(unit(&game).color, TeamColor::Yellow, "no ninth colour");
+        game.set_tip(mcv, 0);
+        assert_eq!(game.script_tips, [(mcv.unwrap(), 0)]);
+        assert_eq!(campaign::object_tip(0), Some("Assassin"));
+    }
+
+    #[test]
+    fn a_scripted_side_is_run_by_the_computer_only_once_handed_over() {
+        use mission::Battle;
+        let mut game = in_battle();
+        assert!(game.ai_runs(1), "without a script the opponents play");
+        game.script = Some(Script::new(&[]));
+        let side = game.new_side();
+        game.relate(side, 0, true);
+        assert!(!game.ai_runs(1));
+        game.ai_control(side);
+        assert!(game.ai_runs(1));
+    }
+
+    #[test]
+    fn a_radar_the_script_gives_works_without_an_outpost() {
+        use mission::Battle;
+        let mut game = in_battle();
+        game.units
+            .retain(|u| u.owner != 0 || u.role != Role::Outpost);
+        assert!(!game.has_outpost());
+        game.radar_on();
+        assert!(game.has_outpost());
+        game.raise_radar_alert((100.0, 200.0));
+        assert_eq!(game.radar_alert().map(|(at, _)| at), Some((100.0, 200.0)));
     }
 
     #[test]

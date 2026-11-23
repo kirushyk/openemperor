@@ -198,6 +198,9 @@ const OBJECT_SET_HEALTH: u16 = 54;
 const OBJECT_DETONATE: u16 = 56;
 /// Turns a thing into another kind, for a side: prisoners freed become Fremen.
 const OBJECT_CHANGE: u16 = 57;
+/// Gives a thing the text it shows under the cursor, by its number among the game's object
+/// tips.
+const OBJECT_TOOL_TIP: u16 = 58;
 /// Makes one side a friend of another, an enemy, or neither: as the battle has only friends
 /// and enemies, a side neutral to another is not its enemy, as a friend.
 const SIDE_FRIEND_TO: u16 = 59;
@@ -205,6 +208,9 @@ const SIDE_ENEMY_TO: u16 = 60;
 const SIDE_NEUTRAL_TO: u16 = 61;
 /// Gives a side money, on top of what it has.
 const ADD_SIDE_CASH: u16 = 62;
+/// Hands a side to the computer to run, as an opponent with a base is run. Every `SideAI`
+/// order hands its side over first, as the original's do (0x4283f0).
+const SIDE_AI_CONTROL: u16 = 63;
 /// A side's units go after the player's, or another side's.
 const SIDE_AI_AGGRESSIVE: u16 = 64;
 const SIDE_AI_AGGRESSIVE_TOWARDS: u16 = 65;
@@ -219,6 +225,8 @@ const SIDE_AI_GUARD_OBJECT: u16 = 74;
 /// A side's units give up what they were told and leave the map, each by the entrance nearest
 /// it.
 const SIDE_AI_EXIT_MAP: u16 = 75;
+/// A worm comes up out of the sand at a place and swallows what stands round it.
+const FORCE_WORM_STRIKE: u16 = 82;
 /// Ends the battle, won if given true and lost if false.
 const MISSION_OUTCOME: u16 = 83;
 /// The tutorial is over, and done.
@@ -231,6 +239,10 @@ const SIDE_CHANGE_SIDE: u16 = 91;
 /// Destroys everything a side has, and everything every side has.
 const SIDE_NUKE: u16 = 93;
 const SIDE_NUKE_ALL: u16 = 94;
+/// The player's radar works from now on, outpost or not; nothing turns it off again.
+const RADAR_ENABLED: u16 = 95;
+/// The radar flashes an alert at a place.
+const RADAR_ALERT: u16 = 96;
 /// Uncovers the fog so many squares round a place, as the tutorial does where it shows a
 /// beacon and the enemy's base.
 const REMOVE_SHROUD: u16 = 97;
@@ -261,6 +273,10 @@ const CAMERA_RESTORE: u16 = 113;
 /// The picture-in-picture camera's: taken as the main camera's.
 const PIP_CAMERA_LOOK_AT_POINT: u16 = 114;
 const PIP_CAMERA_PAN_TO_POINT: u16 = 115;
+const PIP_CAMERA_TRACK_OBJECT: u16 = 121;
+/// Closes the picture-in-picture: the main camera, standing in for it, stops following what
+/// the picture-in-picture had it follow.
+const PIP_RELEASE: u16 = 128;
 /// A scene begins, the player's controls taken away, and ends.
 const DISABLE_UI: u16 = 131;
 const ENABLE_UI: u16 = 132;
@@ -270,6 +286,8 @@ const UN_FREEZE_GAME: u16 = 130;
 /// Sells a building, its owner paid for it, as a player's sale; and takes a thing off the map.
 const OBJECT_SELL: u16 = 135;
 const OBJECT_REMOVE: u16 = 136;
+/// Has a thing dig in, as the player's deploy order does, if it can and has not.
+const OBJECT_DEPLOY: u16 = 133;
 /// Whether a carryall holds a thing.
 const OBJECT_IS_CARRIED: u16 = 138;
 const NEW_OBJECT_OFFSET_ORIENTATION: u16 = 139;
@@ -278,6 +296,8 @@ const GET_NEUTRAL_SIDE: u16 = 140;
 const NEG: u16 = 143;
 /// Sets a side's money, but only at the very start of the battle.
 const SET_SIDE_CASH: u16 = 152;
+/// Paints a side, and all it has, in one of the skirmish's colours, by its number.
+const SET_SIDE_COLOR: u16 = 150;
 /// Raises a thing so many levels of veterancy, as far as it has them.
 const SET_VETERANCY: u16 = 156;
 /// Does nothing but write a line to the original's debugger.
@@ -287,6 +307,10 @@ const BREAK_POINT: u16 = 160;
 const SET_TILE_POS: u16 = 158;
 /// A step of the tutorial, as the number it is.
 const SET_VALUE: u16 = 144;
+/// Declarations of a variable as a number, a thing or a place: nothing to run.
+const INT: u16 = 162;
+const OBJ: u16 = 163;
+const POS: u16 = 164;
 const IF: u16 = 165;
 const ELSE: u16 = 166;
 const ENDIF: u16 = 167;
@@ -522,6 +546,20 @@ pub trait Battle {
     fn camera_is(&self, _doing: Doing) -> bool {
         false
     }
+    /// Gives a thing the text it shows under the cursor, by its number among the object tips.
+    fn set_tip(&mut self, _thing: Option<u32>, _tip: u16) {}
+    /// Hands a side to the computer to run.
+    fn ai_control(&mut self, _side: i32) {}
+    /// A worm comes up at a place and swallows what stands round it.
+    fn worm_strike(&mut self, _at: (f32, f32)) {}
+    /// The player's radar works from now on, whatever else it would need.
+    fn radar_on(&mut self) {}
+    /// The radar flashes an alert at a place.
+    fn raise_radar_alert(&mut self, _at: (f32, f32)) {}
+    /// Has a thing dig in, if it can and has not.
+    fn deploy(&mut self, _thing: Option<u32>) {}
+    /// Paints a side, and all it has, in the skirmish's colour of this number.
+    fn set_color(&mut self, _side: i32, _color: i32) {}
 }
 
 /// What a script can ask the camera is doing.
@@ -579,6 +617,9 @@ enum Statement {
 pub struct Script {
     statements: Vec<Statement>,
     variables: Vec<Value>,
+    /// Whether the main camera follows a thing for the picture-in-picture, which closing it
+    /// ends.
+    pip_following: bool,
 }
 
 impl Script {
@@ -586,6 +627,7 @@ impl Script {
         Script {
             statements: lines.iter().map(|line| statement(&pieces(line))).collect(),
             variables: Vec::new(),
+            pip_following: false,
         }
     }
 
@@ -893,6 +935,47 @@ impl Script {
                         film(battle, at(0).thing().map(Shot::Follow))
                     }
                     Piece::Function(CAMERA_STOP_TRACK) => film(battle, Some(Shot::StopFollowing)),
+                    Piece::Function(PIP_CAMERA_TRACK_OBJECT) => {
+                        let shot = at(0).thing().map(Shot::Follow);
+                        self.pip_following |= shot.is_some();
+                        film(battle, shot)
+                    }
+                    Piece::Keyword(PIP_RELEASE) => {
+                        let following = std::mem::take(&mut self.pip_following);
+                        film(battle, following.then_some(Shot::StopFollowing))
+                    }
+                    Piece::Function(OBJECT_TOOL_TIP) => {
+                        battle.set_tip(at(0).thing(), number(1).try_into().unwrap_or(u16::MAX));
+                        Value::Number(0)
+                    }
+                    Piece::Function(SIDE_AI_CONTROL) => {
+                        battle.ai_control(number(0));
+                        Value::Number(0)
+                    }
+                    Piece::Function(FORCE_WORM_STRIKE) => {
+                        if let Some(at) = spot(0) {
+                            battle.worm_strike(at);
+                        }
+                        Value::Number(0)
+                    }
+                    Piece::Function(RADAR_ENABLED) => {
+                        battle.radar_on();
+                        Value::Number(0)
+                    }
+                    Piece::Function(RADAR_ALERT) => {
+                        if let Some(at) = spot(0) {
+                            battle.raise_radar_alert(at);
+                        }
+                        Value::Number(0)
+                    }
+                    Piece::Keyword(OBJECT_DEPLOY) => {
+                        battle.deploy(at(0).thing());
+                        Value::Number(0)
+                    }
+                    Piece::Keyword(SET_SIDE_COLOR) => {
+                        battle.set_color(number(0), number(1));
+                        Value::Number(0)
+                    }
                     Piece::Function(OBJECT_TYPE_VISIBLE_TO_SIDE) => Value::Number(i32::from(
                         kind(0).is_some_and(|kind| battle.sees_kind(kind, number(1))),
                     )),
@@ -919,30 +1002,37 @@ impl Script {
                         Value::Number(i32::from(battle.has_lost(number(1))))
                     }
                     Piece::Function(SIDE_AI_AGGRESSIVE) => {
+                        battle.ai_control(number(0));
                         battle.hunt(number(0));
                         Value::Number(0)
                     }
                     Piece::Function(SIDE_AI_AGGRESSIVE_TOWARDS) => {
+                        battle.ai_control(number(0));
                         battle.hunt_towards(number(0), number(1));
                         Value::Number(0)
                     }
                     Piece::Function(SIDE_AI_STOP) => {
+                        battle.ai_control(number(0));
                         battle.stop(number(0));
                         Value::Number(0)
                     }
                     Piece::Function(SIDE_AI_ATTACK_OBJECT) => {
+                        battle.ai_control(number(0));
                         battle.attack(number(0), at(1).thing());
                         Value::Number(0)
                     }
                     Piece::Function(SIDE_AI_GUARD_OBJECT) => {
+                        battle.ai_control(number(0));
                         battle.guard(number(0), at(1).thing());
                         Value::Number(0)
                     }
                     Piece::Function(SIDE_AI_EXIT_MAP) => {
+                        battle.ai_control(number(0));
                         battle.exit_map(number(0));
                         Value::Number(0)
                     }
                     Piece::Function(SIDE_AI_MOVE) => {
+                        battle.ai_control(number(0));
                         battle.send(number(0), at(1).place());
                         Value::Number(0)
                     }
@@ -983,13 +1073,200 @@ impl Script {
     }
 }
 
-/// A warning that a script calls a function or keyword we don't carry out, by its number, the
-/// first time one is called in this run; `None` after that, or for anything else.
+/// The original's name for each function and keyword, by its number, as GAME.EXE's table at
+/// file offset 0x1fe0b0 has them.
+const NAMES: [&str; 181] = [
+    "ModelTick",
+    "Random",
+    "Multiplayer",
+    "GetUnusedBasePoint",
+    "GetSideBasePoint",
+    "GetScriptPoint",
+    "GetEntrancePoint",
+    "GetExitPoint",
+    "GetNeutralEntrancePoint",
+    "GetEntrancePointByIndex",
+    "GetEntranceNearToPos",
+    "GetEntranceFarFromPos",
+    "GetSidePosition",
+    "GetObjectPosition",
+    "GetPlayerSide",
+    "GetSecondPlayerSide",
+    "GetEnemySide",
+    "GetObjectSide",
+    "CreateSide",
+    "GetSideCash",
+    "GetSideSpice",
+    "NewObject",
+    "ObjectValid",
+    "ObjectDestroyed",
+    "ObjectNearToSide",
+    "ObjectNearToSideBase",
+    "ObjectNearToObject",
+    "ObjectVisibleToSide",
+    "ObjectTypeVisibleToSide",
+    "ObjectGetHealth",
+    "ObjectMaxHealth",
+    "SideVisibleToSide",
+    "SideNearToSide",
+    "SideNearToSideBase",
+    "SideNearToPoint",
+    "SideUnitCount",
+    "SideBuildingCount",
+    "SideObjectCount",
+    "SideAIDone",
+    "EventObjectDelivered",
+    "EventObjectConstructed",
+    "EventObjectTypeConstructed",
+    "EventSideAttacksSide",
+    "EventObjectAttacksSide",
+    "EventObjectDestroyed",
+    "Message",
+    "GiftingMessage",
+    "TimerMessage",
+    "TimerMessageRemove",
+    "CarryAllDelivery",
+    "Delivery",
+    "StarportDelivery",
+    "BuildObject",
+    "ObjectChangeSide",
+    "ObjectSetHealth",
+    "ObjectInfect",
+    "ObjectDetonate",
+    "ObjectChange",
+    "ObjectToolTip",
+    "SideFriendTo",
+    "SideEnemyTo",
+    "SideNeutralTo",
+    "AddSideCash",
+    "SideAIControl",
+    "SideAIAggressive",
+    "SideAIAggressiveTowards",
+    "SideAIBehaviourAggressive",
+    "SideAIBehaviourRetreat",
+    "SideAIBehaviourNormal",
+    "SideAIEncounterIgnore",
+    "SideAIEncounterAttack",
+    "SideAIMove",
+    "SideAIStop",
+    "SideAIAttackObject",
+    "SideAIGuardObject",
+    "SideAIExitMap",
+    "SideAIEnterBuilding",
+    "SideAIBehaviourDefensive",
+    "SideAIHeadlessChicken",
+    "SideAIShuffle",
+    "SideAttractsWorms",
+    "SideRepelsWorms",
+    "ForceWormStrike",
+    "MissionOutcome",
+    "EndGameWin",
+    "EndGameLose",
+    "NewCrateUnit",
+    "NewCrateBomb",
+    "NewCrateStealth",
+    "NewCrateCash",
+    "NewCrateShroud",
+    "SideChangeSide",
+    "SetReinforcements",
+    "SideNuke",
+    "SideNukeAll",
+    "RadarEnabled",
+    "RadarAlert",
+    "RemoveShroud",
+    "ReplaceShroud",
+    "RemoveMapShroud",
+    "CameraLookAtPoint",
+    "CameraPanToPoint",
+    "CameraScrollToPoint",
+    "CameraZoomTo",
+    "CameraViewFrom",
+    "CameraStartRotate",
+    "CameraStopRotate",
+    "CameraTrackObject",
+    "CameraStopTrack",
+    "CameraIsPanning",
+    "CameraIsScrolling",
+    "CameraIsSpinning",
+    "CameraStore",
+    "CameraRestore",
+    "PIPCameraLookAtPoint",
+    "PIPCameraPanToPoint",
+    "PIPCameraScrollToPoint",
+    "PIPCameraZoomTo",
+    "PIPCameraViewFrom",
+    "PIPCameraStartRotate",
+    "PIPCameraStopRotate",
+    "PIPCameraTrackObject",
+    "PIPCameraStopTrack",
+    "PIPCameraIsPanning",
+    "PIPCameraIsScrolling",
+    "PIPCameraIsSpinning",
+    "PIPCameraStore",
+    "PIPCameraRestore",
+    "PIPRelease",
+    "FreezeGame",
+    "UnFreezeGame",
+    "DisableUI",
+    "EnableUI",
+    "ObjectDeploy",
+    "ObjectUndeploy",
+    "ObjectSell",
+    "ObjectRemove",
+    "NewObjectInAPC",
+    "ObjectIsCarried",
+    "NewObjectOffsetOrientation",
+    "GetNeutralSide",
+    "GetNeutralExitPoint",
+    "PlaySound",
+    "Neg",
+    "SetValue",
+    "GetIsolatedEntrance",
+    "GetHideOut",
+    "GetConvoyWayPointFunction",
+    "GetValley",
+    "GetIsolatedInfantryRock",
+    "SetSideColor",
+    "GetSideColor",
+    "SetSideCash",
+    "AirStrike",
+    "AirStrikeDone",
+    "SetThreatLevel",
+    "SetVeterancy",
+    "FireSpecialWeapon",
+    "SetTilePos",
+    "CentreCursor",
+    "BreakPoint",
+    "NormalConditionLose",
+    "int",
+    "obj",
+    "pos",
+    "if",
+    "else",
+    "endif",
+    "==",
+    "!=",
+    ">=",
+    "<=",
+    ">",
+    "<",
+    "&&",
+    "||",
+    "FALSE",
+    "TRUE",
+    "+",
+    "-",
+    "=",
+];
+
+/// A warning that a script calls a function or keyword we don't carry out, naming it by its
+/// token and the original's name, the first time one is called in this run; `None` after that,
+/// or for anything else.
 fn first_unknown(callee: Piece) -> Option<String> {
     static WARNED: std::sync::Mutex<Vec<Piece>> = std::sync::Mutex::new(Vec::new());
-    let name = match callee {
-        Piece::Function(n) => format!("function F{n}"),
-        Piece::Keyword(n) => format!("keyword K{n}"),
+    let (token, n) = match callee {
+        Piece::Function(n) => ('F', n),
+        Piece::Keyword(n) => ('K', n),
         _ => return None,
     };
     let mut warned = WARNED
@@ -999,8 +1276,10 @@ fn first_unknown(callee: Piece) -> Option<String> {
         return None;
     }
     warned.push(callee);
+    let name = NAMES.get(usize::from(n)).unwrap_or(&"?");
     Some(format!(
-        "Warning: the mission script calls {name}, which is not carried out"
+        "warning: mission script: unimplemented builtin {token}{n} {name}: call ignored, \
+         evaluates to 0 (reported once per run)"
     ))
 }
 
@@ -1089,6 +1368,7 @@ fn statement(pieces: &[Piece]) -> Statement {
         ),
         [Piece::Keyword(ELSE), ..] => Statement::Else,
         [Piece::Keyword(ENDIF), ..] => Statement::End,
+        [Piece::Keyword(INT | OBJ | POS), ..] => Statement::Nothing,
         [Piece::Variable(v), Piece::Keyword(SET), rest @ ..] => Statement::Set(
             *v,
             Reader {
@@ -1190,6 +1470,74 @@ mod tests {
         assert_eq!(first_unknown(Piece::Function(999)), None, "once");
         assert!(first_unknown(Piece::Keyword(999)).unwrap().contains("K999"));
         assert_eq!(first_unknown(Piece::Number(3)), None);
+        let named = first_unknown(Piece::Function(SIDE_AI_ATTACK_OBJECT)).unwrap();
+        assert!(named.contains("F73 SideAIAttackObject"), "{named}");
+    }
+
+    #[test]
+    fn tips_ai_worms_radar_deploying_colours_and_the_picture_in_picture_reach_the_battle() {
+        use Token::{Function as F, Keyword as K, Variable as V};
+        let point = |n: &str| vec![F(GET_SCRIPT_POINT), text(&format!("({n})"))];
+        let lines = vec![
+            [vec![V(13), K(SET)], point("13")].concat(),
+            vec![
+                V(1),
+                K(SET),
+                K(NEW_OBJECT_OFFSET_ORIENTATION),
+                text("(0,"),
+                Token::Kind(1),
+                text(","),
+                V(13),
+                text(",0,0,0)"),
+            ],
+            // ObjectToolTip(v1, #72), as the missions mark an assassin.
+            vec![
+                F(OBJECT_TOOL_TIP),
+                text("("),
+                V(1),
+                text(","),
+                Token::Tip(72),
+                text(")"),
+            ],
+            vec![F(SIDE_AI_CONTROL), text("(2)")],
+            vec![F(FORCE_WORM_STRIKE), text("("), V(13), text(")")],
+            vec![F(FORCE_WORM_STRIKE), text("("), V(30), text(")")],
+            vec![F(RADAR_ENABLED), text("()")],
+            vec![F(RADAR_ALERT), text("("), V(13), text(")")],
+            vec![K(OBJECT_DEPLOY), text("("), V(1), text(")")],
+            vec![K(SET_SIDE_COLOR), text("(2,6)")],
+            // Closing a picture-in-picture that follows nothing leaves the camera be.
+            vec![K(PIP_RELEASE), text("()")],
+            vec![F(PIP_CAMERA_TRACK_OBJECT), text("("), V(1), text(")")],
+            vec![K(PIP_RELEASE), text("()")],
+            vec![K(PIP_RELEASE), text("()")],
+        ];
+        let mut battle = Written::default();
+        Script::new(&lines).run(&mut battle);
+        let thing = Some(1);
+        assert_eq!(battle.tips, [(thing, 72)]);
+        assert_eq!(battle.ai, [2]);
+        assert_eq!(
+            battle.worms,
+            [(13.0, 0.0)],
+            "a worm only where there is a place"
+        );
+        assert!(battle.radar);
+        assert_eq!(battle.alerts, [(13.0, 0.0)]);
+        assert_eq!(battle.deployed, [thing]);
+        assert_eq!(battle.colors, [(2, 6)]);
+        assert_eq!(battle.shots, [Shot::Follow(1), Shot::StopFollowing]);
+    }
+
+    #[test]
+    fn declarations_are_not_run_as_calls() {
+        use Token::{Keyword as K, Variable as V};
+        let lines: Vec<Vec<Token>> = [INT, OBJ, POS]
+            .into_iter()
+            .map(|declare| vec![K(declare), text("("), V(0), text(")")])
+            .collect();
+        let script = Script::new(&lines);
+        assert!(script.statements.iter().all(|s| *s == Statement::Nothing));
     }
 
     /// A script of these lines, with its head.
@@ -1289,6 +1637,13 @@ mod tests {
         detonated: Vec<Option<u32>>,
         entrances: Vec<(f32, f32)>,
         drawn: u32,
+        tips: Vec<(Option<u32>, u16)>,
+        ai: Vec<i32>,
+        worms: Vec<(f32, f32)>,
+        radar: bool,
+        alerts: Vec<(f32, f32)>,
+        deployed: Vec<Option<u32>>,
+        colors: Vec<(i32, i32)>,
     }
 
     impl Battle for Written {
@@ -1456,6 +1811,27 @@ mod tests {
         }
         fn camera(&mut self, shot: Shot) {
             self.shots.push(shot);
+        }
+        fn set_tip(&mut self, thing: Option<u32>, tip: u16) {
+            self.tips.push((thing, tip));
+        }
+        fn ai_control(&mut self, side: i32) {
+            self.ai.push(side);
+        }
+        fn worm_strike(&mut self, at: (f32, f32)) {
+            self.worms.push(at);
+        }
+        fn radar_on(&mut self) {
+            self.radar = true;
+        }
+        fn raise_radar_alert(&mut self, at: (f32, f32)) {
+            self.alerts.push(at);
+        }
+        fn deploy(&mut self, thing: Option<u32>) {
+            self.deployed.push(thing);
+        }
+        fn set_color(&mut self, side: i32, color: i32) {
+            self.colors.push((side, color));
         }
         fn camera_is(&self, doing: Doing) -> bool {
             match doing {

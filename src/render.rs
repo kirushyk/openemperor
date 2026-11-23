@@ -130,6 +130,8 @@ const ENERGY_LOW: [f32; 3] = [0.90, 0.15, 0.12];
 const ENERGY_HIGH: [f32; 3] = [0.20, 0.85, 0.25];
 const GAUGE_EMPTY: Color = [0.10, 0.10, 0.13, 1.0];
 const VIEW_OUTLINE: Color = [1.0, 1.0, 1.0, 1.0];
+/// A script's alert on the radar.
+const RADAR_ALERT_COLOR: Color = [1.0, 0.25, 0.2, 1.0];
 const CURSOR_FILL: Color = [0.98, 0.98, 0.95, 1.0];
 const CURSOR_EDGE: Color = [0.0, 0.0, 0.0, 1.0];
 
@@ -5178,6 +5180,9 @@ fn draw_battle_minimap(canvas: &mut Canvas, game: &Game) {
         };
         canvas.rect(x - size / 2.0, y - size / 2.0, size, size, color);
     }
+    if let Some(((x, z), through)) = game.radar_alert() {
+        draw_radar_alert(canvas, rect, game, (x, z), through);
+    }
     draw_radar_sweep(canvas, rect, game.battle_time());
 
     let view = battlefield::View::new(game.camera, game.width, game.height);
@@ -5190,6 +5195,35 @@ fn draw_battle_minimap(canvas: &mut Canvas, game: &Game) {
         let (a, b) = (on_map[i], on_map[(i + 1) % on_map.len()]);
         if let Some((a, b)) = battlefield::clip_to_square(a, b, rect) {
             canvas.line(a, b, thickness, VIEW_OUTLINE);
+        }
+    }
+}
+
+/// A script's alert on the radar: a square closing in on its place, blinking.
+fn draw_radar_alert(
+    canvas: &mut Canvas,
+    rect: (f32, f32, f32),
+    game: &Game,
+    (x, z): (f32, f32),
+    through: f32,
+) {
+    const BLINKS: f32 = 6.0;
+    if (through * BLINKS).fract() > 0.5 {
+        return;
+    }
+    let (cx, cy) = battlefield::world_to_minimap(rect, game.map_extent(), x, z);
+    let half = rect.2 * (0.12 - 0.09 * through);
+    let thickness = (2.0 * ui_scale(game.height)).max(1.0);
+    let corners = [
+        (cx - half, cy - half),
+        (cx + half, cy - half),
+        (cx + half, cy + half),
+        (cx - half, cy + half),
+    ];
+    for i in 0..corners.len() {
+        let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+        if let Some((a, b)) = battlefield::clip_to_square(a, b, rect) {
+            canvas.line(a, b, thickness, RADAR_ALERT_COLOR);
         }
     }
 }

@@ -391,13 +391,9 @@ const LAUNCHER_OPENS_SECONDS: f32 = 3.0;
 /// How much an opponent has standing at most before it stops making more, so that a long battle
 /// does not bury the game in units.
 const OPPONENT_UNITS_AT_MOST: usize = 80;
-/// How many squares across the rules' worms that come up out of the sand are: `[BigWorm]`,
-/// and `[SmallWorm]` where the big one has no room.
-const BIG_WORM_SIZE: f32 = 12.0;
 /// How long a script's radar alert flashes. The original plays its sidebar's alert mesh for it
 /// (`AlertMesh #AlertParent`, `Event Alert 42` in SIDEBAR.TXT), whose length is not read yet.
 const RADAR_ALERT_SECONDS: f32 = 3.0;
-const SMALL_WORM_SIZE: f32 = 5.0;
 
 /// What the chat says when an MCV is told to deploy on the sand or lower ground.
 const CANNOT_DEPLOY: &str = "MCV needs higher ground to deploy";
@@ -505,6 +501,8 @@ pub enum Speech {
     WaypointAdded,
     Retreat,
     SuperweaponReady,
+    WormSign,
+    WormAttack,
     Victory,
     Defeat,
 }
@@ -2399,36 +2397,16 @@ impl mission::Battle for Game {
         self.hand_to_ai(side);
     }
 
-    /// As the original's worm manager calls up a vertical worm (0x46d420): its big worm where
-    /// there is sand enough for it, else its small one, swallowing what is on the ground
-    /// within half its size (0x46cf40); nowhere fits, and none comes.
-    fn worm_strike(&mut self, (x, z): (f32, f32)) {
+    fn worm_strike(&mut self, at: (f32, f32)) {
         let terrain = battlefield::terrain(self.battle_map);
-        let on_sand = |reach: f32| {
-            let cells = (reach / battlefield::CELL_SIDE).ceil() as i32;
-            (-cells..=cells).all(|i| {
-                (-cells..=cells).all(|j| {
-                    let (cx, cz) = (
-                        x + i as f32 * battlefield::CELL_SIDE,
-                        z + j as f32 * battlefield::CELL_SIDE,
-                    );
-                    terrain.ground_at(cx, cz) == battlefield::Ground::Sand
-                })
-            })
-        };
-        let Some(reach) = [BIG_WORM_SIZE, SMALL_WORM_SIZE]
-            .map(|size| size * battlefield::CELL_SIDE / 2.0)
-            .into_iter()
-            .find(|&reach| on_sand(reach))
-        else {
-            return;
-        };
-        for unit in self.units.iter_mut().filter(|u| {
-            u.alive && !u.kind.is_building() && !u.kind.flies() && (u.x - x).hypot(u.z - z) <= reach
-        }) {
-            unit.health = 0.0;
-            unit.alive = false;
-            unit.selected = false;
+        let mut news = Vec::new();
+        self.worms.strike(&mut self.units, terrain, at, &mut news);
+        self.hear_worms(news);
+    }
+
+    fn attract_worms(&mut self, side: i32, attract: bool) {
+        if let Some((owner, _)) = self.side_owner(side) {
+            self.worms.attract(owner, attract);
         }
     }
 
@@ -2824,6 +2802,8 @@ pub struct Game {
     radar_alert: Option<((f32, f32), f32)>,
     /// The starport's frigate, while it is about.
     pub frigate: Option<units::Frigate>,
+    /// The sandworms, and the signs they leave in the sand.
+    pub worms: units::Worms,
     mission_lines: Vec<u16>,
     /// Pressed on the battlefield minimap and not yet released.
     minimap_dragging: bool,
@@ -2982,6 +2962,7 @@ impl Game {
             radar_given: false,
             radar_alert: None,
             frigate: None,
+            worms: units::Worms::default(),
             mission_lines: Vec::new(),
             minimap_dragging: false,
             units: Vec::new(),
@@ -5466,6 +5447,7 @@ impl Game {
             })
             .collect();
         self.combat = Combat::default();
+        self.worms = units::Worms::new(map as u32 * 2 + 5);
         self.aiming_strike = false;
         self.click_mode = None;
         self.routes.clear();
@@ -5829,6 +5811,8 @@ impl Game {
             self.combat.drop_bombs(&eye, terrain);
         }
         self.combat.stir_tornados(terrain, dt);
+        let news = self.worms.advance(&mut self.units, terrain, dt);
+        self.hear_worms(news);
         units::carry(&mut self.units, &mut self.carried, terrain, &self.teams, dt);
         if self.superweapon().is_some() {
             let was_recharging = self.strike_recharge > 0.0;
@@ -5999,6 +5983,24 @@ impl Game {
             self.last_said.retain(|&(said, _)| said != speech);
             self.last_said.push((speech, now));
             self.speeches.push(speech);
+        }
+    }
+
+    /// Tells the player what the worms did: "Wormsign" with a flash on the radar where one
+    /// comes up, and "Worm attack" with one where a worm eats one of the player's units.
+    fn hear_worms(&mut self, news: Vec<units::WormNews>) {
+        for news in news {
+            match news {
+                units::WormNews::Sign(at) => {
+                    self.announce(Speech::WormSign);
+                    mission::Battle::raise_radar_alert(self, at);
+                }
+                units::WormNews::Ate(0, at) => {
+                    self.announce(Speech::WormAttack);
+                    mission::Battle::raise_radar_alert(self, at);
+                }
+                units::WormNews::Ate(..) => {}
+            }
         }
     }
 
@@ -7448,6 +7450,19 @@ mod tests {
             "within half the big worm's twelve squares"
         );
         assert!(alive(&game, far));
+    }
+
+    #[test]
+    fn the_player_hears_of_wormsign_and_of_a_worm_eating_theirs_but_not_others() {
+        let mut game = in_battle();
+        game.hear_worms(vec![units::WormNews::Ate(1, (5.0, 6.0))]);
+        assert!(game.speeches.is_empty() && game.radar_alert().is_none());
+        game.hear_worms(vec![
+            units::WormNews::Sign((1.0, 2.0)),
+            units::WormNews::Ate(0, (3.0, 4.0)),
+        ]);
+        assert_eq!(game.speeches, [Speech::WormSign, Speech::WormAttack]);
+        assert_eq!(game.radar_alert().map(|(at, _)| at), Some((3.0, 4.0)));
     }
 
     #[test]

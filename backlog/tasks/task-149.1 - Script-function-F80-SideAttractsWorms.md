@@ -1,9 +1,10 @@
 ---
 id: TASK-149.1
 title: Script function F80 SideAttractsWorms
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
+updated_date: '2026-11-23T22:42:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-149
@@ -18,6 +19,12 @@ What the original does (case code at GAME.EXE file offset 0xf2a99, 0xa9 bytes; +
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The game does what the original's SideAttractsWorms does, as described here, in whatever form fits our code (it need not be one function)
-- [ ] #2 A test runs a script that calls SideAttractsWorms and checks the effect
+- [x] #1 The game does what the original's SideAttractsWorms does, as described here, in whatever form fits our code (it need not be one function)
+- [x] #2 A test runs a script that calls SideAttractsWorms and checks the effect
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+SideAttractsWorms sets the side's owner back to drawing worms (Worms::attract); test a_side_can_shun_worms_and_draw_them_again.
+<!-- SECTION:FINAL_SUMMARY:END -->

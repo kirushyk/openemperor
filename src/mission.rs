@@ -225,6 +225,10 @@ const SIDE_AI_GUARD_OBJECT: u16 = 74;
 /// A side's units give up what they were told and leave the map, each by the entrance nearest
 /// it.
 const SIDE_AI_EXIT_MAP: u16 = 75;
+/// Worms go after a side's units, as they do unless told otherwise.
+const SIDE_ATTRACTS_WORMS: u16 = 80;
+/// Worms leave a side's units alone.
+const SIDE_REPELS_WORMS: u16 = 81;
 /// A worm comes up out of the sand at a place and swallows what stands round it.
 const FORCE_WORM_STRIKE: u16 = 82;
 /// Ends the battle, won if given true and lost if false.
@@ -552,6 +556,8 @@ pub trait Battle {
     fn ai_control(&mut self, _side: i32) {}
     /// A worm comes up at a place and swallows what stands round it.
     fn worm_strike(&mut self, _at: (f32, f32)) {}
+    /// Whether worms go after a side's units.
+    fn attract_worms(&mut self, _side: i32, _attract: bool) {}
     /// The player's radar works from now on, whatever else it would need.
     fn radar_on(&mut self) {}
     /// The radar flashes an alert at a place.
@@ -950,6 +956,13 @@ impl Script {
                     }
                     Piece::Function(SIDE_AI_CONTROL) => {
                         battle.ai_control(number(0));
+                        Value::Number(0)
+                    }
+                    Piece::Function(SIDE_ATTRACTS_WORMS | SIDE_REPELS_WORMS) => {
+                        battle.attract_worms(
+                            number(0),
+                            *callee == Piece::Function(SIDE_ATTRACTS_WORMS),
+                        );
                         Value::Number(0)
                     }
                     Piece::Function(FORCE_WORM_STRIKE) => {
@@ -1475,6 +1488,18 @@ mod tests {
     }
 
     #[test]
+    fn a_side_can_shun_worms_and_draw_them_again() {
+        use Token::Function as F;
+        let lines = vec![
+            vec![F(SIDE_REPELS_WORMS), text("(2)")],
+            vec![F(SIDE_ATTRACTS_WORMS), text("(1)")],
+        ];
+        let mut battle = Written::default();
+        Script::new(&lines).run(&mut battle);
+        assert_eq!(battle.attracting, [(2, false), (1, true)]);
+    }
+
+    #[test]
     fn tips_ai_worms_radar_deploying_colours_and_the_picture_in_picture_reach_the_battle() {
         use Token::{Function as F, Keyword as K, Variable as V};
         let point = |n: &str| vec![F(GET_SCRIPT_POINT), text(&format!("({n})"))];
@@ -1640,6 +1665,7 @@ mod tests {
         tips: Vec<(Option<u32>, u16)>,
         ai: Vec<i32>,
         worms: Vec<(f32, f32)>,
+        attracting: Vec<(i32, bool)>,
         radar: bool,
         alerts: Vec<(f32, f32)>,
         deployed: Vec<Option<u32>>,
@@ -1820,6 +1846,9 @@ mod tests {
         }
         fn worm_strike(&mut self, at: (f32, f32)) {
             self.worms.push(at);
+        }
+        fn attract_worms(&mut self, side: i32, attract: bool) {
+            self.attracting.push((side, attract));
         }
         fn radar_on(&mut self) {
             self.radar = true;

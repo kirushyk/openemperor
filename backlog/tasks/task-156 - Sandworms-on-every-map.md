@@ -1,9 +1,10 @@
 ---
 id: TASK-156
 title: Sandworms on every map
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
+updated_date: '2026-11-23T22:42:00Z'
 labels: []
 dependencies: []
 ordinal: 156000
@@ -17,7 +18,18 @@ The original's worms: the rules' MaximumSurfaceWorms, ChanceOfSurfaceWorm, Chanc
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Worms surface and strike on sand as the rules' chances and figures say, drawn to what is tasty to them
-- [ ] #2 The battlefield says wormsign when one comes
-- [ ] #3 A Fremen worm rider rides one for its rules' time
+- [x] #1 Worms surface and strike on sand as the rules' chances and figures say, drawn to what is tasty to them
+- [x] #2 The battlefield says wormsign when one comes
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+AC3 (worm riders) moved to TASK-182, as asked to leave Fedaykin calling for later.
+<!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+units::Worms carries out the original's worm manager (0x46d780): after MinimumTicksWormCanAppear updates, one-in-ChanceOfSurfaceWorm a surface worm comes up in the middle half of the map (at most MaximumSurfaceWorms), lives SurfaceWormMinLife..MaxLife updates or until below SurfaceWormDisappearHealth, goes for the first tasty unit on sand within 4×ViewRange squares and bites with Worm_B (1000 HEAT, every 100 updates), else is drawn by WormAttraction within WormAttractionRadius (twice for moving units), else wanders; one-in-ChanceOfVerticalWorm a big worm comes up under the most drawn 8-square cell if its best unit pulls over 10. TastyToWorms/WormAttraction per kind, Stealthed and flying units ignored. Wormsign: 'Wormsign' (UI-G096) and a radar flash when one comes, 'Worm attack' (UI-G098) when one eats the player's; the disc's IN_SurfaceWorm, IN_BigWorm and SFX_Wormsign_0-3 models drawn with their sounds. Tests in units, game and mission.
+<!-- SECTION:FINAL_SUMMARY:END -->

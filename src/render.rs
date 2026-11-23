@@ -33,6 +33,7 @@ pub use original::{
     muzzles as original_muzzles, noise_sounds as original_noise_sounds,
     pictures as original_pictures, symbol as original_symbol,
     upgrade_icon as original_upgrade_icon, wash as original_wash,
+    wormsign_sounds as original_wormsign_sounds,
 };
 
 type Color = [f32; 4];
@@ -2281,6 +2282,31 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     if let Some(frigate) = game.frigate.as_ref() {
         let [r, g, b, _] = team_color(frigate.color);
         original::draw_frigate(canvas, frigate, [r, g, b], game.battle_time());
+    }
+    // The sandworms and their signs, as the disc has them.
+    let terrain = battlefield::terrain(game.battle_map);
+    let ground = |(x, z): (f32, f32)| terrain.height_at(x, z);
+    for sign in game
+        .worms
+        .signs
+        .iter()
+        .filter(|s| seen((s.at.0, ground(s.at), s.at.1)))
+    {
+        original::draw_wormsign(canvas, sign, ground(sign.at));
+    }
+    for worm in game.worms.surface.iter() {
+        let at = (worm.x, worm.z);
+        if seen((at.0, ground(at), at.1)) {
+            original::draw_surface_worm(canvas, worm, ground(at), game.battle_time());
+        }
+    }
+    if let Some(worm) = game
+        .worms
+        .rising
+        .as_ref()
+        .filter(|w| seen((w.at.0, ground(w.at), w.at.1)))
+    {
+        original::draw_rising_worm(canvas, worm, ground(worm.at));
     }
     // The disc's tornado where it is mounted, ours where it is not.
     for tornado in game.combat.tornados.iter().filter(|t| seen(t.at)) {

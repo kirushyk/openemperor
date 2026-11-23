@@ -1,10 +1,10 @@
 ---
 id: TASK-149.3
 title: Script function F82 ForceWormStrike
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
-updated_date: '2026-11-23T22:32:00Z'
+updated_date: '2026-11-23T22:42:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-149
@@ -19,7 +19,7 @@ What the original does (case code at GAME.EXE file offset 0xf2c02, 0x1f bytes; +
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The game does what the original's ForceWormStrike does, as described here, in whatever form fits our code (it need not be one function)
+- [x] #1 The game does what the original's ForceWormStrike does, as described here, in whatever form fits our code (it need not be one function)
 - [x] #2 A test runs a script that calls ForceWormStrike and checks the effect
 <!-- AC:END -->
 
@@ -28,3 +28,9 @@ What the original does (case code at GAME.EXE file offset 0xf2c02, 0x1f bytes; +
 <!-- SECTION:NOTES:BEGIN -->
 8eaed48 has a stand-in Battle::worm_strike. It picks BigWorm or SmallWorm, whichever fits on sand, and kills ground units within Size*16 world units (0x46d420, 0x46cf40). There is no worm model, wormsign or sound. Session openemperor-79 is building the real worms on top of it.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+ForceWormStrike now goes through units::Worms::strike, with the big worm seen and heard; tests in units and game.
+<!-- SECTION:FINAL_SUMMARY:END -->

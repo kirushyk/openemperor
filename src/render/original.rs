@@ -14,7 +14,7 @@ use crate::game::{CursorLook, Faction};
 use crate::platform::{NO_PICTURE, Vertex, WorldVertex};
 use crate::units::{
     CrateKind, DUMP_SECONDS, EAT_SECONDS, Flight, Frigate, Gender, HARVESTER_LOAD, Harvest, Point,
-    Prop, Role, Unit, UnitKind, WallPiece, Wound,
+    Prop, RisingWorm, Role, SurfaceWorm, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
 };
 use crate::weapons::{
     BODY_SECONDS, BODY_SINK_SECONDS, Body, Effect, Gun, Made, Noise, REVEAL_SECONDS, Tornado,
@@ -282,6 +282,17 @@ const MODELS: &[(Role, Option<Faction>, &str)] = {
 const TORNADO: &str = "Units\\IN_Tornado_H0.xbf";
 /// The original's model of the starport's frigate, the rules' `[Frigate]`.
 const FRIGATE: &str = "Units\\G_Frigate_H0.xbf";
+/// The original's models of the sandworms: the rules' `[SurfaceWorm]`, and `[BigWorm]`, which
+/// comes up from below.
+const SURFACE_WORM: &str = "Units\\IN_SurfaceWorm_H0.xbf";
+const BIG_WORM: &str = "Units\\IN_BigWorm_H0.xbf";
+/// The original's wormsigns, the rules' `WormSign0` to `WormSign3`.
+const WORMSIGNS: [&str; 4] = [
+    "Explosion\\SFX_Wormsign_0.xbf",
+    "Explosion\\SFX_Wormsign_1.xbf",
+    "Explosion\\SFX_Wormsign_2.xbf",
+    "Explosion\\SFX_Wormsign_3.xbf",
+];
 
 /// How a gun's shots look, as the rules give it for the unit, by the rules' name of it and, for
 /// one with two guns, the weapon: its turret's `TurretMuzzleFlash`, its bullet's model in
@@ -1525,7 +1536,8 @@ fn read_shapes(disc: &Path) -> Option<Original> {
     let names = MODELS.iter().map(|&(_, _, name)| name);
     let names = names.chain(CONSTRUCTION_YARDS.iter().map(|&(_, name)| name));
     let names = names.chain(WALLS.iter().flat_map(|(_, pieces)| pieces.iter().copied()));
-    let names = names.chain([TORNADO, FRIGATE]);
+    let names = names.chain([TORNADO, FRIGATE, SURFACE_WORM, BIG_WORM]);
+    let names = names.chain(WORMSIGNS);
     let names = names.chain(SCENERY.iter().map(|&(_, name)| name));
     let names = names.chain(EXTRAS.iter().map(|&(_, name)| name));
     let names = names.chain(CRATES.iter().map(|&(_, name)| name));
@@ -3182,6 +3194,110 @@ fn frigate_frame(shape: &Shape, frigate: &Frigate, time: f32) -> usize {
         (false, &[(first, last), ..]) => first + ((last - first) as f32 * frigate.share()) as usize,
         _ => 0,
     }
+}
+
+/// Draws the original's surface worm as it is, if its model has been read: coming up, on its
+/// way, biting and going down each play their run of the model. Its model lies along its z,
+/// so it is turned a quarter round from its heading.
+pub(super) fn draw_surface_worm(canvas: &mut Canvas, worm: &SurfaceWorm, y: f32, time: f32) {
+    let Some(shape) = ORIGINAL.get().and_then(|o| o.shapes.get(SURFACE_WORM)) else {
+        return;
+    };
+    let run = |name: &str| {
+        shape
+            .sequences
+            .iter()
+            .find(|s| s.name == name)
+            .map_or(&[][..], |s| s.ranges.as_slice())
+    };
+    let played = (worm.since * FRAMES_PER_SECOND) as usize;
+    let frame = match worm.doing {
+        WormDoing::Surfacing => once(run("Surface"), played),
+        WormDoing::Roaming => Some(looped(run("Move"), (time * FRAMES_PER_SECOND) as usize)),
+        WormDoing::Biting => once(run("Fire 0"), played),
+        WormDoing::Sinking => once(run("Sink"), played),
+    };
+    let frame = frame.unwrap_or_else(|| run("Sink").last().map_or(0, |&(_, last)| last));
+    let body = Place::turned([worm.x, y, worm.z], worm.heading - FRAC_PI_2);
+    draw_posed(canvas, shape, &posed(shape, body, frame, time), [0.0; 3]);
+}
+
+/// Draws the original's big worm coming up from below, its model played once through.
+pub(super) fn draw_rising_worm(canvas: &mut Canvas, worm: &RisingWorm, y: f32) {
+    let Some(shape) = ORIGINAL.get().and_then(|o| o.shapes.get(BIG_WORM)) else {
+        return;
+    };
+    let ranges = shape
+        .sequences
+        .first()
+        .map_or(&[][..], |s| s.ranges.as_slice());
+    if let Some(frame) = once(ranges, (worm.age * FRAMES_PER_SECOND) as usize) {
+        let body = Place::turned([worm.at.0, y, worm.at.1], 0.0);
+        draw_posed(
+            canvas,
+            shape,
+            &posed(shape, body, frame, worm.age),
+            [0.0; 3],
+        );
+    }
+}
+
+/// Draws one of the original's wormsigns in the sand, played once.
+pub(super) fn draw_wormsign(canvas: &mut Canvas, sign: &Wormsign, y: f32) {
+    let Some(shape) = WORMSIGNS
+        .get(sign.sign)
+        .and_then(|&name| ORIGINAL.get()?.shapes.get(name))
+    else {
+        return;
+    };
+    let ranges = shape
+        .sequences
+        .first()
+        .map_or(&[][..], |s| s.ranges.as_slice());
+    if let Some(frame) = once(ranges, (sign.age * FRAMES_PER_SECOND) as usize) {
+        let body = Place::turned([sign.at.0, y, sign.at.1], 0.0);
+        draw_posed(
+            canvas,
+            shape,
+            &posed(shape, body, frame, sign.age),
+            [0.0; 3],
+        );
+    }
+}
+
+/// A model standing in a place at a frame, nothing of it turning on its own.
+fn posed(shape: &Shape, body: Place, frame: usize, seconds: f32) -> Posed {
+    Posed {
+        body,
+        head: body,
+        frame,
+        slid: seconds * FRAMES_PER_SECOND,
+        worlds: pose(shape, 0.0, 0.0, frame),
+        set_up: true,
+    }
+}
+
+/// What a wormsign of this number plays as it comes up, each sound by its section in the
+/// sound tables and how many seconds after it plays: its own, and for the big worm's sign the
+/// big worm's as it comes up.
+pub fn wormsign_sounds(sign: usize) -> Vec<(f32, String)> {
+    let Some(original) = ORIGINAL.get() else {
+        return Vec::new();
+    };
+    let shapes = WORMSIGNS
+        .get(sign)
+        .into_iter()
+        .chain((sign == 3).then_some(&BIG_WORM))
+        .filter_map(|name| original.shapes.get(name));
+    shapes
+        .flat_map(|shape| {
+            let ranges = shape
+                .sequences
+                .first()
+                .map_or(&[][..], |s| s.ranges.as_slice());
+            sounds_in(&shape.sounds, ranges)
+        })
+        .collect()
 }
 
 /// Draws the original's model of a crate of this kind lying here, if it has been read.

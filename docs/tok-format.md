@@ -139,7 +139,8 @@ the points of its area `Entrance`, at its edges, in the order of its file:
 | `F73(side, thing)` | A side's units give up what they were told and go after a thing, those that can fire on it (the original's code: an attack-object tactic) | |
 | `F74(side, thing)` | A side's units give up what they were told and stand guard round a thing, each that can fight at a spot near it (the original's code: a guard-object tactic) | |
 | `F75(side)` | A side's units give up what they were told and leave the map, each driving to the entrance nearest it and going once within 3 squares of it (the original's code: a move-off-map tactic); `F38` then holds | |
-| `F82(place)` | A worm comes up at a place; not done yet, as there are no worms | `F82(F12(v43))` |
+| `F80(side)`, `F81(side)` | Worms go after a side's units again, or leave them alone; every side draws them to start with (the original's code: a side flag set to 1 or 0) | |
+| `F82(place)` | A worm comes up from below at a place: the big worm where 12 squares of sand fit it, swallowing what is on the ground in that square, with its wormsign; else the small one's 5 squares, swallowed unseen (the original's code) | `F82(F12(v43))` |
 | `F84()` | The tutorial is over and done; taken as won | 27.5 s after its last line |
 | `K135(thing)` | Sells a building, its owner paid half what it cost, as a player's sale; what cannot be sold stays (the original's code) | the tutorial's walls opened for the wave |
 | `K136(thing)` | Takes a thing off the map (the original's code) | |

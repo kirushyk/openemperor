@@ -303,7 +303,7 @@ within three seconds, an attack or low power within twenty. Not done yet:
   table gives Atreides their own "Structure ready to place"); most of ours are shared.
 - **Priority and interrupting** (`Priority`, `Interrupt`, `TimeOut` in `Dialog.txt`): a new
   line cuts off the one playing.
-- **Messages we have no event for**: wormsign, worm attack, incoming superweapons, buildings
+- **Messages we have no event for**: incoming superweapons, buildings
   captured or stolen, leech and contamination, carryall under attack, reinforcements, the
   T-minus countdown, new construction options, "cannot build here", game loaded and saved.
 - **Unit descriptions** (`UI-B…`) said when a unit is first shown.
@@ -356,6 +356,20 @@ briefing and the new units screen of `NEWUNITS.INI`. Not like the original yet:
 - **The tech level** does not yet limit what can be built in battle.
 - **Saving the campaign**: leaving it for the main menu ends it.
 - **The end mission** with the Emperor Worm (task 34).
+
+## Sandworms
+
+Surface worms, worms from below and their wormsigns follow the original's worm manager
+(`units::Worms`). Not done yet:
+
+- **Fremen worm riders** and Fremen calling a worm (task 182).
+- **Shooting a worm**: units neither fire on a surface worm by themselves nor can be told to,
+  so its health only goes down by the rules if something else hurts it.
+- **What a worm eats leaves no wreck or body** in the original; ours die as if shot.
+- **Which way the surface worm's model faces** is taken to be along its z; and its
+  wormsign trail's timings beyond the one-in-30 chance each update are a guess.
+- **Where a surface worm surfaces**: the original places it near its random square if that
+  square is not sand (0x5953e0); ours then waits for another roll.
 
 ## The other discs
 

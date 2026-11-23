@@ -8599,6 +8599,579 @@ fn nearest_way_off(terrain: &Terrain, (x, z): (f32, f32)) -> (f32, f32) {
     (wx, wz)
 }
 
+/// The rules' sandworms: how many surface worms are about at most at once
+/// (`MaximumSurfaceWorms`), and the one-in chances, each update, of one surfacing and of one
+/// coming up from below (`ChanceOfSurfaceWorm`, `ChanceOfVerticalWorm`), which the worm
+/// manager (0x46d780) rolls only from `MinimumTicksWormCanAppear` updates into the battle.
+const MOST_SURFACE_WORMS: usize = 1;
+const SURFACE_WORM_CHANCE: u32 = 6000;
+const VERTICAL_WORM_CHANCE: u32 = 5000;
+const WORMS_FROM_UPDATE: u32 = 1000;
+/// How many updates a surface worm stays up, from `SurfaceWormMinLife` up to short of
+/// `SurfaceWormMaxLife` (0x451120), and the share of its health below which it goes down
+/// early (`SurfaceWormDisappearHealth`).
+const SURFACE_WORM_LIFE: (u32, u32) = (600, 1000);
+const SURFACE_WORM_GOES_BELOW: f32 = 0.25;
+/// How far what is tasty draws a surface worm (`WormAttractionRadius`, in squares), and how
+/// much more what is moving draws it (0x4517a0).
+const WORM_ATTRACTION_REACH: f32 = 32.0 * CELL_SIDE;
+const MOVING_PULL: f32 = 2.0;
+/// The rules' `[SurfaceWorm]`: its `Health`, `Size` in squares, `Speed` and `TurnRate` per
+/// update, and its `ViewRange`, four times which in squares it goes after what is tasty
+/// (0x451490).
+pub const SURFACE_WORM_HEALTH: f32 = 5000.0;
+const SURFACE_WORM_SIZE: f32 = 3.0;
+const SURFACE_WORM_SPEED: f32 = 5.0;
+const SURFACE_WORM_TURN: f32 = 0.05;
+const SURFACE_WORM_HUNTS: f32 = 4.0 * 12.0 * CELL_SIDE;
+/// How far ahead a surface worm drawn one way looks for sand to go to: from 4 squares up to
+/// 15, the first it can be on (0x451a00).
+const WORM_STEPS: std::ops::RangeInclusive<u8> = 4..=15;
+/// Its bite, as its `WormRiderGun` fires `Worm_B`: `Damage`, a `HEAT_W` warhead, reaching
+/// `MaxRange` squares past its own half, once every `ReloadCount` updates.
+const WORM_BITE_DAMAGE: f32 = 1000.0;
+const WORM_BITE_REACH: f32 = 1.0;
+const WORM_BITE_RELOAD: u32 = 100;
+/// How many squares across the worms that come up from below are: `[BigWorm]`, and
+/// `[SmallWorm]` where the big one has no room. Only the big one has an `ExplosionType`, its
+/// `WormSign3`; the original calls up no small one by itself, and one a script calls up
+/// swallows unseen (0x46cc50, 0x46d420).
+pub const BIG_WORM_SIZE: f32 = 12.0;
+pub const SMALL_WORM_SIZE: f32 = 5.0;
+/// The squares of the map a worm from below sizes up what is tasty in, 8 a side (0x46cb70),
+/// and how strongly what it picks must draw it (0x46cd70).
+const PULL_CELL: f32 = 8.0 * CELL_SIDE;
+const LEAST_PULL: i32 = 10;
+/// One update in this many, a surface worm on its way leaves one of its wormsigns behind it
+/// (0x5716a4).
+const WORMSIGN_TRAIL_CHANCE: u32 = 30;
+/// How long the original's models play: the big worm's `Stationary` run of 400 frames, the
+/// surface worm's `Surface`, `Fire 0` and `Sink` runs, and each wormsign's, at 25 a second.
+pub const BIG_WORM_SECONDS: f32 = 401.0 / 25.0;
+const SURFACING_SECONDS: f32 = 21.0 / 25.0;
+const BITING_SECONDS: f32 = 61.0 / 25.0;
+const SINKING_SECONDS: f32 = 51.0 / 25.0;
+const WORMSIGN_SECONDS: [f32; 4] = [26.0 / 25.0, 26.0 / 25.0, 26.0 / 25.0, 101.0 / 25.0];
+
+/// What draws worms, as the rules' `TastyToWorms` kinds have it, by their sections: each
+/// kind's `WormAttraction`. What is not here is not tasty.
+const TASTY: [(&str, i32); 62] = [
+    ("ATADP", 7),
+    ("ATAPC", 5),
+    ("ATEngineer", 3),
+    ("ATInfantry", 3),
+    ("ATKindjal", 3),
+    ("ATMilitia", 3),
+    ("ATMinotaurus", 7),
+    ("ATRepairUnit", 6),
+    ("ATScout", 3),
+    ("ATSniper", 3),
+    ("ATTrike", 4),
+    ("FRADVFremen", 1),
+    ("FRFremen", 1),
+    ("FakeHarvester", 2),
+    ("GUMaker", -20),
+    ("GUNIABTank", 8),
+    ("GUWormCatcher", 4),
+    ("HKAssault", 7),
+    ("HKBuzzsaw", 5),
+    ("HKDevastator", 7),
+    ("HKEngineer", 4),
+    ("HKInkVine", 7),
+    ("HKLightInf", 4),
+    ("HKMissile", 6),
+    ("HKScout", 4),
+    ("HKTrooper", 4),
+    ("IMADVSardaukar", 4),
+    ("IMAPC", 5),
+    ("IMGeneral", 4),
+    ("IMSardaukar", 4),
+    ("IMTank", 7),
+    ("INBuggy", 4),
+    ("INFRBiker", 4),
+    ("INFemaleCiv", 2),
+    ("INIXTransport", 4),
+    ("INMaleCiv", 2),
+    ("INMedicalVehicle", 4),
+    ("INSandCrawler", 4),
+    ("INTLTransport", 4),
+    ("INTLWalker", 4),
+    ("INYak", 4),
+    ("INYakHauder", 4),
+    ("INYakRider", 4),
+    ("IXInfiltrator", 4),
+    ("IXProjector", 7),
+    ("MCV", 1),
+    ("ORAATrooper", 3),
+    ("ORADP", 6),
+    ("ORAPC", 6),
+    ("ORDustScout", 4),
+    ("OREngineer", 3),
+    ("ORKobra", 7),
+    ("ORLaserTank", 7),
+    ("ORMortar", 3),
+    ("ORSaboteur", 3),
+    ("ORScout", 3),
+    ("SMQuad", 6),
+    ("StoryFRADVFremen", 1),
+    ("StoryFRFremen", 1),
+    ("TLContaminator", 4),
+    ("TLLeech", 5),
+    ("Harvester", 2),
+];
+
+/// The kinds the rules have always `Stealthed`, which worms do not find.
+const STEALTHED: [&str; 3] = ["FRFremen", "FRADVFremen", "IXInfiltrator"];
+
+impl Unit {
+    /// The rules' names it may go by: its own section, then without its house's letters, as
+    /// the rules name the harvester, and the MCV by its own name.
+    fn rules_names(&self) -> [String; 2] {
+        let section = self.role.rules_section(self.house);
+        let bare = match self.role {
+            Role::Mcv => "MCV".to_string(),
+            _ => section.get(2..).unwrap_or_default().to_string(),
+        };
+        [section, bare]
+    }
+
+    /// How much it draws worms, if it is tasty to them.
+    fn worm_attraction(&self) -> Option<i32> {
+        let names = self.rules_names();
+        TASTY
+            .iter()
+            .find(|(name, _)| names.iter().any(|n| n == name))
+            .map(|&(_, pull)| pull)
+    }
+
+    /// How hard it pulls a worm: its attraction, twice that while it moves (0x46cd70).
+    fn worm_pull(&self) -> Option<i32> {
+        let pull = self.worm_attraction()?;
+        Some(if self.is_moving() && pull > 0 {
+            pull * 2
+        } else {
+            pull
+        })
+    }
+}
+
+/// What a surface worm is doing, which its model plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WormDoing {
+    Surfacing,
+    Roaming,
+    Biting,
+    Sinking,
+}
+
+/// A sandworm going about on the surface, nobody's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SurfaceWorm {
+    pub x: f32,
+    pub z: f32,
+    pub heading: f32,
+    pub health: f32,
+    pub doing: WormDoing,
+    /// Seconds into what it is doing.
+    pub since: f32,
+    /// Updates left before it goes down.
+    life: u32,
+    /// Where it is going.
+    goal: Option<(f32, f32)>,
+    /// Updates until it can bite again.
+    reload: u32,
+}
+
+/// The worm come up from below, as its model plays out where it struck.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RisingWorm {
+    pub at: (f32, f32),
+    pub age: f32,
+}
+
+/// A worm's sign in the sand: the rules' `WormSign0` to `WormSign3`, by number, where it
+/// shows and how many seconds since.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wormsign {
+    pub sign: usize,
+    pub at: (f32, f32),
+    pub age: f32,
+}
+
+/// What the worms did that the battlefield is told of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WormNews {
+    /// A worm came up here: the original says "Wormsign" and flashes it on the radar
+    /// (0x46d830, 0x46d8d0).
+    Sign((f32, f32)),
+    /// A worm ate one of this owner's units here: "Worm attack" to its player (0x55d163).
+    Ate(usize, (f32, f32)),
+}
+
+/// The battlefield's worms, as the original's worm manager keeps them: the surface worms, the
+/// one come up from below, the signs they leave, and the owners whose units they leave alone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Worms {
+    pub surface: Vec<SurfaceWorm>,
+    pub rising: Option<RisingWorm>,
+    pub signs: Vec<Wormsign>,
+    /// The signs that came up since they were last heard.
+    heard: Vec<usize>,
+    repelling: Vec<usize>,
+    updates: u32,
+    owed: f32,
+    random: u32,
+}
+
+/// Whether a worm this many squares across fits here: all the squares under it are sand.
+pub fn worm_fits(terrain: &Terrain, (x, z): (f32, f32), size: f32) -> bool {
+    let half = size * CELL_SIDE / 2.0;
+    let cells = size as i32;
+    (0..cells).all(|i| {
+        (0..cells).all(|j| {
+            let cx = x - half + (i as f32 + 0.5) * CELL_SIDE;
+            let cz = z - half + (j as f32 + 0.5) * CELL_SIDE;
+            terrain.ground_at(cx, cz) == Ground::Sand
+        })
+    })
+}
+
+impl Worms {
+    /// Worms for a battle, their dice set going by this seed.
+    pub fn new(seed: u32) -> Self {
+        Worms {
+            random: seed | 1,
+            ..Worms::default()
+        }
+    }
+
+    /// Whether worms go after this owner's units, as the original's side flag has it, which
+    /// is set unless a script's `SideRepelsWorms` cleared it (0x53f700).
+    pub fn attract(&mut self, owner: usize, attract: bool) {
+        self.repelling.retain(|&o| o != owner);
+        if !attract {
+            self.repelling.push(owner);
+        }
+    }
+
+    /// The signs that came up since the last call, by number, for their sounds.
+    pub fn take_heard(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.heard)
+    }
+
+    fn roll(&mut self, one_in: u32) -> u32 {
+        crate::battlefield::xorshift(&mut self.random) % one_in.max(1)
+    }
+
+    fn sign(&mut self, sign: usize, at: (f32, f32)) {
+        self.signs.push(Wormsign { sign, at, age: 0.0 });
+        self.heard.push(sign);
+    }
+
+    /// Whether a worm goes for this unit: alive, tasty, not flying, not always stealthed, on
+    /// the ground on sand, and of an owner worms are drawn to (0x451b50).
+    fn is_prey(&self, unit: &Unit, terrain: &Terrain) -> bool {
+        unit.alive
+            && !unit.kind.is_building()
+            && !unit.kind.flies()
+            && unit.is_grounded()
+            && !self.repelling.contains(&unit.owner)
+            && unit.worm_attraction().is_some()
+            && !unit
+                .rules_names()
+                .iter()
+                .any(|n| STEALTHED.contains(&n.as_str()))
+            && terrain.ground_at(unit.x, unit.z) == Ground::Sand
+    }
+
+    /// Lets this many seconds go by, update by update as the original's worm manager runs.
+    pub fn advance(&mut self, units: &mut [Unit], terrain: &Terrain, dt: f32) -> Vec<WormNews> {
+        let mut news = Vec::new();
+        let seconds = 1.0 / UPDATES_PER_SECOND;
+        for sign in &mut self.signs {
+            sign.age += dt;
+        }
+        self.signs
+            .retain(|sign| sign.age < WORMSIGN_SECONDS[sign.sign.min(3)]);
+        if let Some(rising) = &mut self.rising {
+            rising.age += dt;
+            if rising.age >= BIG_WORM_SECONDS {
+                self.rising = None;
+            }
+        }
+        self.owed += dt * UPDATES_PER_SECOND;
+        while self.owed >= 1.0 {
+            self.owed -= 1.0;
+            self.updates += 1;
+            if self.updates >= WORMS_FROM_UPDATE {
+                if self.roll(SURFACE_WORM_CHANCE) == 0 {
+                    self.surface_one(terrain, &mut news);
+                }
+                if self.roll(VERTICAL_WORM_CHANCE) == 0 && self.rising.is_none() {
+                    self.call_up(units, terrain, &mut news);
+                }
+            }
+            for at in 0..self.surface.len() {
+                self.tend(at, units, terrain, seconds, &mut news);
+            }
+            self.surface
+                .retain(|w| w.doing != WormDoing::Sinking || w.since < SINKING_SECONDS);
+        }
+        news
+    }
+
+    /// A surface worm comes up somewhere in the middle half of the map, if there is room for
+    /// another and sand there (0x46d830, 0x451120).
+    fn surface_one(&mut self, terrain: &Terrain, news: &mut Vec<WormNews>) {
+        if self.surface.len() >= MOST_SURFACE_WORMS {
+            return;
+        }
+        let (across, down) = terrain.cells();
+        let (across, down) = (across.max(4) as u32, down.max(4) as u32);
+        let u = self.roll(across / 2) + across / 4;
+        let v = self.roll(down / 2) + down / 4;
+        let at = ((u as f32 + 0.5) * CELL_SIDE, (v as f32 + 0.5) * CELL_SIDE);
+        if terrain.ground_at(at.0, at.1) != Ground::Sand {
+            return;
+        }
+        let (least, most) = SURFACE_WORM_LIFE;
+        let life = self.roll(most - least) + least;
+        let heading = self.roll(360) as f32 * TAU / 360.0;
+        self.surface.push(SurfaceWorm {
+            x: at.0,
+            z: at.1,
+            heading,
+            health: SURFACE_WORM_HEALTH,
+            doing: WormDoing::Surfacing,
+            since: 0.0,
+            life,
+            goal: None,
+            reload: 0,
+        });
+        self.sign(0, at);
+        news.push(WormNews::Sign(at));
+    }
+
+    /// One update of a surface worm: it goes down at the end of its life or hurt enough, else
+    /// it goes after the first tasty thing it sees, is drawn by those near, or wanders, and
+    /// bites what it reaches (0x4510a0).
+    fn tend(
+        &mut self,
+        at: usize,
+        units: &mut [Unit],
+        terrain: &Terrain,
+        seconds: f32,
+        news: &mut Vec<WormNews>,
+    ) {
+        let mut worm = self.surface[at];
+        worm.since += seconds;
+        worm.reload = worm.reload.saturating_sub(1);
+        match worm.doing {
+            WormDoing::Sinking => {}
+            _ if worm.life <= 1 || worm.health <= SURFACE_WORM_HEALTH * SURFACE_WORM_GOES_BELOW => {
+                worm.doing = WormDoing::Sinking;
+                worm.since = 0.0;
+                self.sign(0, (worm.x, worm.z));
+            }
+            WormDoing::Surfacing if worm.since < SURFACING_SECONDS => worm.life -= 1,
+            WormDoing::Biting if worm.since < BITING_SECONDS => worm.life -= 1,
+            _ => {
+                worm.life -= 1;
+                if worm.doing != WormDoing::Roaming {
+                    worm.doing = WormDoing::Roaming;
+                    worm.since = 0.0;
+                }
+                self.hunt(&mut worm, units, terrain, news);
+                if worm.doing == WormDoing::Roaming {
+                    self.crawl(&mut worm, terrain);
+                }
+            }
+        }
+        self.surface[at] = worm;
+    }
+
+    /// Where a roaming worm heads: for the first tasty thing it sees, biting it once in
+    /// reach; else the way what is tasty near draws it; else anywhere on sand.
+    fn hunt(
+        &mut self,
+        worm: &mut SurfaceWorm,
+        units: &mut [Unit],
+        terrain: &Terrain,
+        news: &mut Vec<WormNews>,
+    ) {
+        let seen = units.iter().position(|u| {
+            self.is_prey(u, terrain) && (u.x - worm.x).hypot(u.z - worm.z) < SURFACE_WORM_HUNTS
+        });
+        if let Some(prey) = seen {
+            let unit = &mut units[prey];
+            let reach = (SURFACE_WORM_SIZE / 2.0 + WORM_BITE_REACH) * CELL_SIDE + unit.radius();
+            worm.goal = Some((unit.x, unit.z));
+            if (unit.x - worm.x).hypot(unit.z - worm.z) <= reach && worm.reload == 0 {
+                worm.doing = WormDoing::Biting;
+                worm.since = 0.0;
+                worm.reload = WORM_BITE_RELOAD;
+                worm.heading = (unit.z - worm.z).atan2(unit.x - worm.x);
+                let share = crate::weapons::Warhead::Heat.share_against(unit.armour());
+                unit.health -= WORM_BITE_DAMAGE * share * unit.harm_taken();
+                unit.wound = Wound::Shot;
+                if unit.health <= 0.0 {
+                    unit.alive = false;
+                    unit.selected = false;
+                    news.push(WormNews::Ate(unit.owner, (unit.x, unit.z)));
+                }
+            }
+            return;
+        }
+        let mut pull = (0.0, 0.0);
+        for unit in units.iter().filter(|u| self.is_prey(u, terrain)) {
+            let (dx, dz) = (unit.x - worm.x, unit.z - worm.z);
+            let far = dx * dx + dz * dz;
+            let reach = WORM_ATTRACTION_REACH * WORM_ATTRACTION_REACH;
+            let Some(attraction) = unit.worm_attraction().filter(|&a| a != 0 && far < reach) else {
+                continue;
+            };
+            let length = far.sqrt().max(f32::EPSILON);
+            let moving = if unit.is_moving() && attraction > 0 {
+                MOVING_PULL
+            } else {
+                1.0
+            };
+            let weight = attraction as f32 * moving * (1.0 - far / reach);
+            pull.0 += dx / length * weight;
+            pull.1 += dz / length * weight;
+        }
+        let length = pull.0.hypot(pull.1);
+        if length > 0.0 {
+            let (dx, dz) = (pull.0 / length, pull.1 / length);
+            let ahead = WORM_STEPS.map(f32::from).find_map(|steps| {
+                let to = (
+                    worm.x + dx * steps * CELL_SIDE,
+                    worm.z + dz * steps * CELL_SIDE,
+                );
+                (terrain.ground_at(to.0, to.1) == Ground::Sand).then_some(to)
+            });
+            if ahead.is_some() {
+                worm.goal = ahead;
+                return;
+            }
+        }
+        if worm.goal.is_none() {
+            let (across, down) = terrain.cells();
+            for _ in 0..16 {
+                let u = self.roll(across as u32);
+                let v = self.roll(down as u32);
+                let to = ((u as f32 + 0.5) * CELL_SIDE, (v as f32 + 0.5) * CELL_SIDE);
+                if terrain.ground_at(to.0, to.1) == Ground::Sand {
+                    worm.goal = Some(to);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// A roaming worm turns toward where it heads and goes on over the sand, leaving its
+    /// sign behind it now and then; it stops short of anything else.
+    fn crawl(&mut self, worm: &mut SurfaceWorm, terrain: &Terrain) {
+        let Some((gx, gz)) = worm.goal else {
+            return;
+        };
+        let (dx, dz) = (gx - worm.x, gz - worm.z);
+        let far = dx.hypot(dz);
+        if far <= SURFACE_WORM_SPEED {
+            worm.goal = None;
+            return;
+        }
+        let turn = turn_between(worm.heading, dz.atan2(dx));
+        worm.heading += turn.clamp(-SURFACE_WORM_TURN, SURFACE_WORM_TURN);
+        let (sin, cos) = worm.heading.sin_cos();
+        let to = (
+            worm.x + cos * SURFACE_WORM_SPEED,
+            worm.z + sin * SURFACE_WORM_SPEED,
+        );
+        if terrain.ground_at(to.0, to.1) != Ground::Sand {
+            worm.goal = None;
+            return;
+        }
+        (worm.x, worm.z) = to;
+        if self.roll(WORMSIGN_TRAIL_CHANCE) == 0 {
+            let sign = self.roll(3) as usize;
+            self.sign(sign, to);
+        }
+    }
+
+    /// A worm from below sizes up the map for where it is most drawn, and strikes at the one
+    /// thing there that draws it most, if that draws it enough (0x46cc50, 0x46cd70).
+    fn call_up(&mut self, units: &mut [Unit], terrain: &Terrain, news: &mut Vec<WormNews>) {
+        let cell = |u: &Unit| ((u.x / PULL_CELL) as i32, (u.z / PULL_CELL) as i32);
+        let drawn: Vec<(usize, i32)> = units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| {
+                self.is_prey(u, terrain) && worm_fits(terrain, (u.x, u.z), SMALL_WORM_SIZE)
+            })
+            .filter_map(|(i, u)| Some((i, u.worm_pull()?)))
+            .collect();
+        let mut cells: Vec<((i32, i32), i32)> = Vec::new();
+        for &(i, pull) in &drawn {
+            let at = cell(&units[i]);
+            match cells.iter_mut().find(|(c, _)| *c == at) {
+                Some((_, sum)) => *sum += pull,
+                None => cells.push((at, pull)),
+            }
+        }
+        let Some(&(most, _)) = cells.iter().max_by_key(|&&(_, sum)| sum) else {
+            return;
+        };
+        let best = drawn
+            .iter()
+            .filter(|&&(i, _)| cell(&units[i]) == most)
+            .max_by_key(|&&(_, pull)| pull);
+        if let Some(&(i, pull)) = best
+            && pull > LEAST_PULL
+            && worm_fits(terrain, (units[i].x, units[i].z), BIG_WORM_SIZE)
+        {
+            let at = (units[i].x, units[i].z);
+            self.strike(units, terrain, at, news);
+        }
+    }
+
+    /// A worm comes up from below here, as the original's `ForceWormStrike` calls one up
+    /// (0x46d420): its big one where there is sand enough, else its small one, swallowing
+    /// what is on the ground within the square it takes (0x46cf40). Only the big one is seen
+    /// and heard, with its wormsign.
+    pub fn strike(
+        &mut self,
+        units: &mut [Unit],
+        terrain: &Terrain,
+        (x, z): (f32, f32),
+        news: &mut Vec<WormNews>,
+    ) {
+        let big = worm_fits(terrain, (x, z), BIG_WORM_SIZE);
+        let size = if big { BIG_WORM_SIZE } else { SMALL_WORM_SIZE };
+        let half = size * CELL_SIDE / 2.0;
+        for unit in units.iter_mut().filter(|u| {
+            u.alive
+                && !u.kind.is_building()
+                && !u.kind.flies()
+                && (u.x - x).abs() < half
+                && (u.z - z).abs() < half
+        }) {
+            unit.health = 0.0;
+            unit.alive = false;
+            unit.selected = false;
+            news.push(WormNews::Ate(unit.owner, (unit.x, unit.z)));
+        }
+        if big {
+            self.sign(3, (x, z));
+            self.rising = Some(RisingWorm {
+                at: (x, z),
+                age: 0.0,
+            });
+            news.push(WormNews::Sign((x, z)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -13761,5 +14334,164 @@ mod tests {
         for (name, role, house) in cases {
             assert_eq!(Role::named(name), Some((role, house)), "{name}");
         }
+    }
+    /// A tank of this owner standing on the open sand at a square.
+    fn tank_on(u: f32, v: f32, owner: usize, id: u32) -> Unit {
+        let mut tank = Unit::for_test(
+            (u + 0.5) * CELL_SIDE,
+            (v + 0.5) * CELL_SIDE,
+            UnitKind::Vehicle,
+        );
+        turn_into(&mut tank, Role::HkAssault);
+        tank.owner = owner;
+        tank.id = id;
+        tank
+    }
+
+    /// A surface worm up and about at a square, with this many updates of life left.
+    fn worm_at(u: f32, v: f32, life: u32) -> Worms {
+        let mut worms = Worms::new(7);
+        worms.surface.push(SurfaceWorm {
+            x: (u + 0.5) * CELL_SIDE,
+            z: (v + 0.5) * CELL_SIDE,
+            heading: 0.0,
+            health: SURFACE_WORM_HEALTH,
+            doing: WormDoing::Roaming,
+            since: 0.0,
+            life,
+            goal: None,
+            reload: 0,
+        });
+        worms
+    }
+
+    #[test]
+    fn tasty_kinds_draw_worms_as_the_rules_say_and_the_rest_not_at_all() {
+        let tank = tank_on(0.0, 0.0, 1, 1);
+        assert_eq!(tank.worm_attraction(), Some(7));
+        let mut harvester = tank;
+        turn_into(&mut harvester, Role::Harvester);
+        assert_eq!(
+            harvester.worm_attraction(),
+            Some(2),
+            "the rules' bare Harvester"
+        );
+        let mut mcv = tank;
+        turn_into(&mut mcv, Role::Mcv);
+        assert_eq!(mcv.worm_attraction(), Some(1));
+        let mut moving = tank;
+        moving.destination = (moving.x + 500.0, moving.z);
+        assert_eq!(moving.worm_pull(), Some(14), "twice as much while it moves");
+        let mut tower = tank;
+        turn_into(&mut tower, Role::AtPillbox);
+        assert_eq!(tower.worm_attraction(), None);
+    }
+
+    #[test]
+    fn a_surface_worm_goes_after_a_tank_on_the_sand_and_eats_it() {
+        let terrain = &Terrain::open();
+        let mut worms = worm_at(100.0, 100.0, 5000);
+        let mut units = [tank_on(120.0, 100.0, 0, 1)];
+        let mut eaten = false;
+        for _ in 0..2000 {
+            let news = worms.advance(&mut units, terrain, 0.04);
+            eaten |= news.contains(&WormNews::Ate(0, (units[0].x, units[0].z)));
+            if !units[0].alive {
+                break;
+            }
+        }
+        assert!(!units[0].alive, "{:?}", worms.surface);
+        assert!(eaten, "the player hears of it");
+        assert!(worms.surface[0].x > 110.0 * CELL_SIDE, "it came for it");
+    }
+
+    #[test]
+    fn a_surface_worm_leaves_alone_what_is_on_rock_flies_or_is_of_an_owner_it_shuns() {
+        let terrain = &Terrain::open().with_ground(Ground::Rock, (110, 90), (4, 4));
+        let mut on_rock = tank_on(111.0, 91.0, 0, 1);
+        on_rock.destination = (on_rock.x, on_rock.z);
+        let mut flying = tank_on(100.0, 103.0, 0, 2);
+        turn_into(&mut flying, Role::AtOrni);
+        let shunned = tank_on(103.0, 100.0, 2, 3);
+        let mut worms = worm_at(100.0, 100.0, 5000);
+        worms.attract(2, false);
+        let mut units = [on_rock, flying, shunned];
+        for _ in 0..500 {
+            worms.advance(&mut units, terrain, 0.04);
+        }
+        assert!(units.iter().all(|u| u.alive), "{units:?}");
+        assert!(units.iter().all(|u| u.health == u.max_health()));
+    }
+
+    #[test]
+    fn a_surface_worm_goes_down_at_the_end_of_its_life_or_hurt_enough() {
+        let terrain = &Terrain::open();
+        let mut worms = worm_at(100.0, 100.0, 10);
+        worms.advance(&mut [], terrain, 0.5);
+        assert_eq!(worms.surface[0].doing, WormDoing::Sinking);
+        assert!(worms.signs.iter().any(|s| s.sign == 0), "with its sign");
+        worms.advance(&mut [], terrain, SINKING_SECONDS + 0.1);
+        assert!(worms.surface.is_empty());
+        let mut worms = worm_at(100.0, 100.0, 5000);
+        worms.surface[0].health = SURFACE_WORM_HEALTH * 0.2;
+        worms.advance(&mut [], terrain, 0.04);
+        assert_eq!(worms.surface[0].doing, WormDoing::Sinking);
+    }
+
+    #[test]
+    fn worms_only_come_once_the_rules_wait_is_over_and_surface_on_sand() {
+        let terrain = &Terrain::open();
+        let mut worms = Worms::new(3);
+        worms.random = 1;
+        for _ in 0..(WORMS_FROM_UPDATE - 1) {
+            worms.advance(&mut [], terrain, 1.0 / UPDATES_PER_SECOND);
+        }
+        assert!(worms.surface.is_empty() && worms.rising.is_none());
+        let mut news = Vec::new();
+        worms.surface_one(terrain, &mut news);
+        assert_eq!(worms.surface.len(), 1);
+        assert!(matches!(news[..], [WormNews::Sign(_)]), "wormsign");
+        let (least, most) = SURFACE_WORM_LIFE;
+        assert!((least..most).contains(&worms.surface[0].life));
+        worms.surface_one(terrain, &mut news);
+        assert_eq!(worms.surface.len(), MOST_SURFACE_WORMS, "one at a time");
+        let rock = &Terrain::open_rock();
+        let mut worms = Worms::new(3);
+        worms.surface_one(rock, &mut Vec::new());
+        assert!(worms.surface.is_empty(), "none out of rock");
+    }
+
+    #[test]
+    fn a_worm_from_below_swallows_the_square_it_takes_and_only_the_big_one_shows() {
+        let terrain = &Terrain::open();
+        let at = (100.5 * CELL_SIDE, 100.5 * CELL_SIDE);
+        let mut units = [tank_on(105.0, 105.0, 0, 1), tank_on(107.0, 100.0, 0, 2)];
+        let mut worms = Worms::new(1);
+        let mut news = Vec::new();
+        worms.strike(&mut units, terrain, at, &mut news);
+        assert!(!units[0].alive, "within half its twelve squares");
+        assert!(units[1].alive, "past them");
+        assert!(worms.rising.is_some());
+        assert!(worms.signs.iter().any(|s| s.sign == 3));
+        assert!(news.contains(&WormNews::Sign(at)));
+        let cramped = &Terrain::open().with_ground(Ground::Rock, (104, 90), (10, 20));
+        let mut units = [tank_on(102.0, 100.0, 0, 1)];
+        let mut worms = Worms::new(1);
+        worms.strike(&mut units, cramped, at, &mut Vec::new());
+        assert!(!units[0].alive, "the small one swallows");
+        assert!(worms.rising.is_none() && worms.signs.is_empty(), "unseen");
+    }
+
+    #[test]
+    fn a_worm_from_below_comes_only_for_what_draws_it_hard_enough() {
+        let terrain = &Terrain::open();
+        let mut still = [tank_on(100.0, 100.0, 0, 1)];
+        let mut worms = Worms::new(1);
+        worms.call_up(&mut still, terrain, &mut Vec::new());
+        assert!(still[0].alive, "seven is not enough");
+        let mut moving = still;
+        moving[0].destination = (moving[0].x + 500.0, moving[0].z);
+        worms.call_up(&mut moving, terrain, &mut Vec::new());
+        assert!(!moving[0].alive, "fourteen moving is");
     }
 }

@@ -282,6 +282,9 @@ fn main() {
             for noise in game.take_noises() {
                 effects.hear(render::original_noise_sounds(&noise));
             }
+            for sign in game.worms.take_heard() {
+                effects.hear(render::original_wormsign_sounds(sign));
+            }
             for effect in effects.due(seconds) {
                 let line = &effect.line;
                 platform.play_effect(&line.samples, line.channels, line.rate, effect.volume);

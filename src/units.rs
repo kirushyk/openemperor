@@ -5252,6 +5252,31 @@ pub fn send_to_spot(units: &mut [Unit], index: usize, point: (f32, f32), terrain
     }
 }
 
+/// Paces these on the ground so that all come to where they are headed at once, the slowest
+/// at its own speed: a side the script sends somewhere goes as one team (0x44efc0), closing
+/// up on the way.
+pub fn arrive_together(units: &mut [Unit], team: &[usize]) {
+    let walking: Vec<usize> = team
+        .iter()
+        .copied()
+        .filter(|&i| !units[i].keeps_to_the_air())
+        .collect();
+    for &i in &walking {
+        units[i].pace = None;
+    }
+    let way = |unit: &Unit| (unit.destination.0 - unit.x).hypot(unit.destination.1 - unit.z);
+    let longest = walking
+        .iter()
+        .map(|&i| way(&units[i]) / units[i].speed())
+        .fold(0.0, f32::max);
+    if longest <= 0.0 {
+        return;
+    }
+    for i in walking {
+        units[i].pace = Some(way(&units[i]) / longest);
+    }
+}
+
 /// A place someone stands or is headed, and how wide they are about it.
 type Taken = ((f32, f32), f32);
 
@@ -9410,6 +9435,37 @@ mod tests {
 
     fn unit_at(x: f32, z: f32, kind: UnitKind) -> Unit {
         Unit::for_test(x, z, kind)
+    }
+
+    #[test]
+    fn a_team_sent_somewhere_is_paced_to_get_there_all_at_once() {
+        let mut units = vec![
+            unit_at(0.0, 0.0, UnitKind::Infantry),
+            unit_at(0.0, 600.0, UnitKind::Infantry),
+            unit_at(0.0, 300.0, UnitKind::Vehicle),
+        ];
+        for unit in &mut units {
+            unit.destination = (900.0, 0.0);
+        }
+        let speeds: Vec<f32> = units.iter().map(Unit::speed).collect();
+        arrive_together(&mut units, &[0, 1, 2]);
+        let times: Vec<f32> = units
+            .iter()
+            .map(|u| (u.destination.0 - u.x).hypot(u.destination.1 - u.z) / u.speed())
+            .collect();
+        for time in &times {
+            assert!((time - times[1]).abs() < 1e-3, "{times:?}");
+        }
+        assert!(units.iter().zip(&speeds).all(|(u, &s)| u.speed() <= s));
+        let slowest = [0.0f32, 600.0, 300.0]
+            .iter()
+            .zip(&speeds)
+            .map(|(&z, s)| 900.0f32.hypot(z) / s)
+            .fold(0.0, f32::max);
+        assert!(
+            (times[1] - slowest).abs() < 1e-3,
+            "the last there goes at its own speed"
+        );
     }
 
     #[test]

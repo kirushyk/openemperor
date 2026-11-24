@@ -2137,12 +2137,16 @@ impl mission::Battle for Game {
     fn send(&mut self, side: i32, to: (f32, f32)) {
         self.under_orders(side);
         let terrain = battlefield::terrain(self.battle_map);
-        for index in 0..self.units.len() {
-            let unit = &self.units[index];
-            if unit.alive && !unit.kind.is_building() && self.is_of_side(unit, side) {
-                units::send_to_spot(&mut self.units, index, to, terrain);
-            }
+        let team: Vec<usize> = (0..self.units.len())
+            .filter(|&i| {
+                let unit = &self.units[i];
+                unit.alive && !unit.kind.is_building() && self.is_of_side(unit, side)
+            })
+            .collect();
+        for &index in &team {
+            units::send_to_spot(&mut self.units, index, to, terrain);
         }
+        units::arrive_together(&mut self.units, &team);
     }
 
     fn hunt(&mut self, side: i32) {

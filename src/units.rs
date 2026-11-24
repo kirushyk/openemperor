@@ -3345,6 +3345,7 @@ impl Unit {
     }
 
     /// Where on this landing pad what lands on it comes down.
+    #[cfg(test)]
     pub fn landing_spot(&self) -> (f32, f32) {
         let pad = self.as_pad();
         (pad.x, pad.z)

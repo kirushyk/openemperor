@@ -483,7 +483,9 @@ struct Route {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Speech {
     UnitReady,
+    /// A soldier is begun; `Building` is said for a machine.
     Training,
+    Building,
     ConstructionStarted,
     ReadyToPlace,
     ConstructionComplete,
@@ -6483,7 +6485,11 @@ impl Game {
                 self.announce(Speech::InsufficientFunds);
             }
             if units::start_making(&mut self.units, role, 0, Some(house)) {
-                self.announce(Speech::Training);
+                self.announce(if role.kind() == UnitKind::Infantry {
+                    Speech::Training
+                } else {
+                    Speech::Building
+                });
             }
         } else if let Some(Entry::Upgrade(role)) = self.build_entry(self.build_tab, cell) {
             // Paid for while it goes on, as what is made is.
@@ -16645,6 +16651,15 @@ mod tests {
         let rifleman = cell_of(&game, BuildTab::Infantry, Role::AtInfantry);
         click_hud(&mut game, Action::BuildCell(rifleman));
         assert_eq!(game.take_speeches()[0], Speech::Training);
+        let trike = cell_of(&game, BuildTab::Vehicles, Role::AtTrike);
+        click_hud(&mut game, Action::BuildTab(BuildTab::Vehicles));
+        click_hud(&mut game, Action::BuildCell(trike));
+        assert_eq!(
+            game.take_speeches(),
+            [Speech::Building],
+            "a machine is not trained"
+        );
+        click_hud(&mut game, Action::BuildTab(BuildTab::Infantry));
         game.update(Role::AtInfantry.build_seconds() + 0.5);
         game.take_speeches();
 

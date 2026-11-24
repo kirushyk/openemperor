@@ -266,6 +266,7 @@ fn spoken_name(speech: Speech, house: Faction) -> &'static str {
     match (speech, house) {
         (Speech::UnitReady, _) => "ui-g024",
         (Speech::Training, _) => "ui-g046",
+        (Speech::Building, _) => "ui-g032",
         (Speech::ConstructionStarted, _) => "ui-g030",
         (Speech::ReadyToPlace, Atreides) => "ui-g020",
         (Speech::ReadyToPlace, _) => "ui-g022",
@@ -632,6 +633,7 @@ mod tests {
         let all = [
             Speech::UnitReady,
             Speech::Training,
+            Speech::Building,
             Speech::ConstructionStarted,
             Speech::ReadyToPlace,
             Speech::ConstructionComplete,

@@ -3283,15 +3283,25 @@ impl Game {
     pub fn menu(&self, tab: BuildTab) -> Vec<Entry> {
         let house = self.faction_of(0);
         let allies = self.player_allies();
+        // What the allies make goes in with its kind: the Ix infiltrator and the NIAB tank
+        // are vehicles.
+        let allied = |infantry: bool| {
+            let made = allies.iter().filter_map(|ally| ally.unit());
+            let made = made.chain(allies.iter().filter_map(|ally| ally.upgraded_unit()));
+            made.filter(move |role| (role.kind() == UnitKind::Infantry) == infantry)
+        };
         let own: Vec<Entry> = match tab {
             BuildTab::Infantry => infantry_order(house)
                 .iter()
                 .copied()
-                .chain(allies.iter().filter_map(|ally| ally.unit()))
-                .chain(allies.iter().filter_map(|ally| ally.upgraded_unit()))
+                .chain(allied(true))
                 .map(Entry::Make)
                 .collect(),
-            BuildTab::Vehicles => vehicle_order(house).to_vec(),
+            BuildTab::Vehicles => vehicle_order(house)
+                .iter()
+                .copied()
+                .chain(allied(false).map(Entry::Make))
+                .collect(),
             BuildTab::Buildings => building_order(house)
                 .filter(|role| !matches!(role, Role::Palace(_)) || self.superweapon_allowed())
                 .chain(allies.iter().filter_map(|ally| ally.main_building()))
@@ -11945,19 +11955,23 @@ mod tests {
             (Ally::Fremen, Role::FrFremen, Role::FrCamp),
         ] {
             let mut game = in_battle();
-            let own = game.menu(BuildTab::Infantry).len();
+            // The Ix infiltrator is a vehicle, the rest are soldiers.
+            let tab = if role.kind() == UnitKind::Infantry {
+                BuildTab::Infantry
+            } else {
+                BuildTab::Vehicles
+            };
+            let own = game.menu(tab).len();
             game.skirmish.allies = [Ally::None, ally];
-            assert!(
-                !offers(&game, BuildTab::Infantry, role),
-                "not without its building"
-            );
+            assert!(!offers(&game, tab, role), "not without its building");
             assert_eq!(ally.unit(), Some(role));
             assert_eq!(role.made_in(), Some(building));
             if let Some(upgraded) = ally.upgraded_unit() {
                 assert_eq!(upgraded, Role::GuNiabTank);
                 assert_eq!(upgraded.made_in(), Some(building));
                 assert!(upgraded.needs_upgraded_maker());
-                assert!(!offers(&game, BuildTab::Infantry, upgraded));
+                assert_eq!(upgraded.kind(), UnitKind::Vehicle);
+                assert!(!offers(&game, BuildTab::Vehicles, upgraded));
             }
             assert!(!game.can_produce(role), "{role:?} needs its {building:?}");
             // Its main building, up and standing beside the player's barracks.
@@ -11972,12 +11986,8 @@ mod tests {
             game.units.push(made_in);
             assert!(game.can_produce(role), "{role:?}");
             let before = game.units.len();
-            assert_eq!(
-                cell_of(&game, BuildTab::Infantry, role),
-                own,
-                "after the house's own"
-            );
-            click_hud(&mut game, Action::BuildTab(BuildTab::Infantry));
+            assert_eq!(cell_of(&game, tab, role), own, "after the house's own");
+            click_hud(&mut game, Action::BuildTab(tab));
             click_hud(&mut game, Action::BuildCell(own));
             game.update(role.build_seconds() + 0.5);
             let made = game.units[before..].iter().find(|u| u.role == role);

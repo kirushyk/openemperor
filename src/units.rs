@@ -7645,8 +7645,8 @@ fn tend_pads(units: &mut [Unit], terrain: &Terrain, dt: f32) {
                     units[i].reset_progress();
                 }
             }
-            // With rockets left, even all of them, it sits down on a free pad close by rather
-            // than on the ground, with no enemy to go up for.
+            // With rockets left, even all of them, it sits down on a free pad of its owner's
+            // rather than on the ground or in the air, with no enemy to go up for.
             None if idle && (out || !unit.alerted) => {
                 let taken = |id: u32| {
                     units
@@ -7661,7 +7661,8 @@ fn tend_pads(units: &mut [Unit], terrain: &Terrain, dt: f32) {
                         .filter(|u| is_pad_of(u, unit.owner) && (!free || !taken(u.id)))
                         .min_by(|a, b| away(a).total_cmp(&away(b)))
                 };
-                let free = nearest_of(true).filter(|u| out || away(u) <= PAD_NEARBY);
+                // Left with nothing to do, it goes on to land, however far its pads are.
+                let free = nearest_of(true);
                 if let Some(pad) = free.map(as_pad) {
                     units[i].pad = Some(pad);
                     units[i].destination = (pad.x, pad.z);
@@ -8556,8 +8557,9 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) 
         }
     }
     go_through_portals(units, terrain, dt);
-    tend_pads(units, terrain, dt);
+    // What lands looks out for enemies first, so as not to set off for a pad with one by it.
     alert_landers(units, teams);
+    tend_pads(units, terrain, dt);
     rush_to_the_hurt(units, teams);
     run_down_the_near(units, teams);
     keep_guard(units, teams);
@@ -12732,23 +12734,26 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_sent_somewhere_after_a_mission_sits_down_there_and_not_at_home() {
+    fn a_machine_sent_somewhere_goes_on_to_land_on_its_pad_however_far() {
         let terrain = open_map();
         let mut units = machine_and_pad(Role::AtOrni);
         units[0].selected = true;
         units[0].rockets_fired = 0;
         units[0].target = Some(Target::Unit(999));
         advance(&mut units, &terrain, &[0], 0.05);
-        order_move(&mut units, (MAP_MIDDLE_X - 452.5, 2263.0), &terrain, &[0]);
-        for _ in 0..600 {
+        let far = (MAP_MIDDLE_X - 1500.0, 2263.0);
+        order_move(&mut units, far, &terrain, &[0]);
+        let mut got_there = false;
+        for _ in 0..2000 {
             advance(&mut units, &terrain, &[0], 0.05);
+            got_there |= (units[0].x - far.0).hypot(units[0].z - far.1) < 67.88;
         }
+        assert!(got_there, "it goes where it is sent");
         assert!(
-            (units[0].x - (MAP_MIDDLE_X - 452.5)).hypot(units[0].z - 2263.0) < 67.88,
-            "{:?}",
+            units[0].is_on_pad(),
+            "and then lands on its pad: {:?}",
             units[0]
         );
-        assert_eq!(units[0].altitude, 0.0);
     }
 
     #[test]
@@ -13376,10 +13381,12 @@ mod tests {
         assert!(with_enemy[0].is_on_pad(), "it stays to load");
         with_enemy[0].rockets_fired = 1;
         with_enemy[0].destination = (MAP_MIDDLE_X - 452.5, 2263.0);
+        let mut given_up = false;
         for _ in 0..200 {
             advance(&mut with_enemy, &terrain, &[0, 1], 0.05);
+            given_up |= with_enemy[0].pad.is_none();
         }
-        assert_eq!(with_enemy[0].pad, None);
+        assert!(given_up, "it gives its pad up once away");
     }
 
     #[test]

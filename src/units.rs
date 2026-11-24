@@ -3028,6 +3028,8 @@ pub struct Unit {
     pub weapon: WeaponKind,
     /// Seconds until it can fire again.
     pub cooldown: f32,
+    /// Seconds until a Devastator's rocket launcher, its second weapon, can fire again.
+    pub rocket_reload: f32,
     /// Height above the ground: 0 for all but aircraft.
     pub altitude: f32,
     pub x: f32,
@@ -4359,6 +4361,7 @@ impl Unit {
             health: kind.max_health(),
             weapon: WeaponKind::Bullet,
             cooldown: 0.0,
+            rocket_reload: 0.0,
             altitude: kind.altitude(),
             x,
             y: 0.0,
@@ -4527,6 +4530,7 @@ fn place_unit(
         health: role.max_health(),
         weapon,
         cooldown: 0.0,
+        rocket_reload: 0.0,
         altitude: role.starting_altitude(),
         x,
         y: terrain.height_at(x, z),

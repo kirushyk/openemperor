@@ -1,10 +1,10 @@
 ---
 id: TASK-191
 title: Devastator's two weapons
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-24T18:50:00Z'
-updated_date: '2026-11-24T18:51:00Z'
+updated_date: '2026-11-24T19:31:00Z'
 labels: []
 dependencies: []
 ordinal: 386000
@@ -18,7 +18,13 @@ The Devastator has a ground-only plasma gun and an air-capable missile launcher 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The plasma gun fires only at ground targets
-- [ ] #2 The missile launcher hits aircraft and fires while moving
-- [ ] #3 A test covers both
+- [x] #1 The plasma gun fires only at ground targets
+- [x] #2 The missile launcher hits aircraft and fires while moving
+- [x] #3 A test covers both
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The Devastator's launcher is now its own weapon: it picks its target, fires its three rockets on the move at aircraft or the ground, and reloads its HKDevastatorMissile ReloadCount of 80 updates apart from the plasma guns (60), which stand to fire and only at the ground.
+<!-- SECTION:FINAL_SUMMARY:END -->

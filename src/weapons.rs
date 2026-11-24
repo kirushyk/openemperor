@@ -53,6 +53,8 @@ const ROCKET_RELOAD_SECONDS: f32 = 8.0;
 const TOWER_RELOAD_SECONDS: f32 = 3.5;
 /// How long a Devastator's rockets come after one another.
 const WALKER_ROCKET_GAP_SECONDS: f32 = 0.3;
+/// How long its rocket launcher reloads: its `HKDevastatorMissile`'s `ReloadCount`.
+const WALKER_LAUNCHER_RELOAD_SECONDS: f32 = 80.0 / UPDATES_PER_SECOND;
 
 /// Radians per second whatever must face its target turns towards it.
 const AIM_TURN: f32 = 2.0;
@@ -2179,6 +2181,7 @@ impl Combat {
 
     fn step(&mut self, units: &mut [Unit], teams: &[usize], terrain: &Terrain, dt: f32) {
         self.fire(units, teams, terrain, dt);
+        self.fire_walker_launchers(units, teams, dt);
         self.launch_walker_rockets(units, dt);
         self.set_off_or_saboteurs(units, teams);
         self.burst_or_adps(units, teams);
@@ -2375,16 +2378,6 @@ impl Combat {
                     });
                 }
                 units[i].second_tube = !units[i].second_tube;
-                if weapon == WeaponKind::Plasma && !units[i].second_tube {
-                    self.hear(&units[i], Made::Fired { second: true });
-                    self.walker_rockets.extend((0..3).map(|tube| WalkerRocket {
-                        walker_id: units[i].id,
-                        tube,
-                        wait: tube as f32 * WALKER_ROCKET_GAP_SECONDS,
-                        target_id: target.map_or(NO_UNIT, |t| units[t].id),
-                        place: target.is_none().then_some(to),
-                    }));
-                }
             }
             WeaponKind::Mortar | WeaponKind::Bombard | WeaponKind::Siege | WeaponKind::Cistern => {
                 let flat = (to.0 - from.0).hypot(to.2 - from.2);
@@ -2507,6 +2500,40 @@ impl Combat {
 
     /// A Devastator's rockets leave their tubes one by one, for as long as it is alive and
     /// what they are meant for is there.
+    /// A Devastator's rocket launcher, its second weapon, turns on its own and fires on the
+    /// move, at aircraft as at the ground, its three rockets one by one, and reloads apart
+    /// from its plasma guns, which only stand and fire at the ground.
+    fn fire_walker_launchers(&mut self, units: &mut [Unit], teams: &[usize], dt: f32) {
+        for i in 0..units.len() {
+            let unit = &mut units[i];
+            if !unit.alive || unit.role != Role::HkDevastator {
+                continue;
+            }
+            unit.rocket_reload -= dt;
+            if unit.rocket_reload > 0.0
+                || unit.deployed
+                || unit.unpowered
+                || unit.theft.is_some()
+                || unit.caught.is_some()
+            {
+                continue;
+            }
+            let Some(target) = choose_target(units, i, teams) else {
+                continue;
+            };
+            units[i].rocket_reload = WALKER_LAUNCHER_RELOAD_SECONDS;
+            units[i].revealed = REVEAL_SECONDS;
+            self.hear(&units[i], Made::Fired { second: true });
+            self.walker_rockets.extend((0..3).map(|tube| WalkerRocket {
+                walker_id: units[i].id,
+                tube,
+                wait: tube as f32 * WALKER_ROCKET_GAP_SECONDS,
+                target_id: units[target].id,
+                place: None,
+            }));
+        }
+    }
+
     fn launch_walker_rockets(&mut self, units: &[Unit], dt: f32) {
         let mut waiting = Vec::with_capacity(self.walker_rockets.len());
         for mut rocket in std::mem::take(&mut self.walker_rockets) {
@@ -6128,16 +6155,27 @@ mod tests {
         let mut units = [devastator, target_at(226.3, 2715.0)];
         let mut combat = Combat::default();
         combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
-        assert_eq!(combat.missiles.len(), 1, "one gun and no rockets yet");
+        assert_eq!(combat.missiles.len(), 1, "one gun");
         let first = combat.missiles[0].position;
         combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
+        assert!(combat.missiles[1].is_plasma());
+        assert!(
+            distance(first, combat.missiles[1].position) > 36.2,
+            "the other gun"
+        );
+        assert!(
+            combat.walker_rockets.is_empty(),
+            "its guns are not its launcher"
+        );
         let rockets = |c: &Combat| {
             c.missiles
                 .iter()
                 .filter(|m| m.weapon == WeaponKind::Rockets)
                 .count()
         };
-        assert_eq!(rockets(&combat), 0, "they wait their turn");
+        combat.fire_walker_launchers(&mut units, &TEAMS, 0.01);
+        assert_eq!(combat.walker_rockets.len(), 3);
+        assert_eq!(units[0].rocket_reload, WALKER_LAUNCHER_RELOAD_SECONDS);
         combat.launch_walker_rockets(&units, 0.01);
         assert_eq!(rockets(&combat), 1, "one");
         combat.launch_walker_rockets(&units, WALKER_ROCKET_GAP_SECONDS);
@@ -6145,10 +6183,28 @@ mod tests {
         combat.launch_walker_rockets(&units, WALKER_ROCKET_GAP_SECONDS);
         assert_eq!(rockets(&combat), 3);
         assert!(combat.walker_rockets.is_empty());
-        assert!(combat.missiles[1].is_plasma());
+        combat.fire_walker_launchers(&mut units, &TEAMS, WALKER_LAUNCHER_RELOAD_SECONDS / 2.0);
+        assert!(combat.walker_rockets.is_empty(), "reloading");
+        combat.fire_walker_launchers(&mut units, &TEAMS, WALKER_LAUNCHER_RELOAD_SECONDS / 2.0);
+        assert_eq!(combat.walker_rockets.len(), 3, "80 updates on");
+    }
+
+    #[test]
+    fn a_huge_walker_fires_its_rockets_on_the_move_but_stands_to_fire_its_plasma() {
+        let mut devastator = as_role(Role::HkDevastator, 0.0, 2715.0);
+        devastator.destination = (-2000.0, 2715.0);
+        assert!(devastator.is_moving());
+        let mut units = [devastator, target_at(226.3, 2715.0)];
+        let mut combat = Combat::default();
+        combat.advance(&mut units, &TEAMS, flat(), 0.05);
         assert!(
-            distance(first, combat.missiles[1].position) > 36.2,
-            "the other gun"
+            combat.missiles.iter().all(|m| !m.is_plasma()),
+            "no plasma on the move"
+        );
+        assert_eq!(
+            combat.walker_rockets.len() + combat.missiles.len(),
+            3,
+            "its rockets"
         );
     }
 
@@ -6175,22 +6231,18 @@ mod tests {
             },
             "as its body dies"
         );
-        // A Devastator's plasma, then its rockets, are heard each as they leave.
+        // A Devastator's plasma, and its rockets, are heard each as they leave.
         let mut units = [
             as_role(Role::HkDevastator, 0.0, 2715.0),
             target_at(226.3, 2715.0),
         ];
         let mut combat = Combat::default();
         combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
-        combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
+        combat.fire_walker_launchers(&mut units, &TEAMS, 0.01);
         let made: Vec<Made> = combat.noises.iter().map(|noise| noise.made).collect();
         assert_eq!(
             made,
-            [
-                Made::Fired { second: false },
-                Made::Fired { second: false },
-                Made::Fired { second: true },
-            ]
+            [Made::Fired { second: false }, Made::Fired { second: true }]
         );
     }
 
@@ -6208,8 +6260,8 @@ mod tests {
         let mut units = [devastator, plane];
         let mut combat = Combat::default();
         combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
-        combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
         assert!(combat.missiles.is_empty(), "no plasma");
+        combat.fire_walker_launchers(&mut units, &TEAMS, 0.01);
         for _ in 0..3 {
             combat.launch_walker_rockets(&units, WALKER_ROCKET_GAP_SECONDS);
         }

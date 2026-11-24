@@ -1196,6 +1196,9 @@ struct Part {
     muzzle: Option<usize>,
     /// The faces drawn over what lies behind them, each corner at `uv` on its picture.
     veils: Vec<Veil>,
+    /// The pictures its model's animation puts on it from a frame on, by the frame and the
+    /// backend's layer of the picture, in order.
+    repaints: Vec<(usize, usize)>,
     /// Whether it is a searchlight's beam, whose far end lights the ground.
     beam: bool,
     /// Where in it a light shines, for a box that only marks where, as the starports' landing
@@ -1221,6 +1224,8 @@ struct Part {
 struct Veil {
     points: [[f32; 3]; 3],
     normals: [[f32; 3]; 3],
+    /// Its corners' vertices in its part, for a part that bends.
+    corners: [usize; 3],
     layer: usize,
     uv: [[f32; 2]; 3],
     shows: Shows,
@@ -1238,6 +1243,15 @@ enum Shows {
 }
 
 impl Part {
+    /// The layer of the picture its model's animation has put on it by this frame, if any.
+    fn repainted(&self, frame: usize) -> Option<usize> {
+        self.repaints
+            .iter()
+            .rev()
+            .find(|&&(from, _)| from <= frame)
+            .map(|&(_, layer)| layer)
+    }
+
     /// Where it is in its parent at a frame of the animation.
     fn at(&self, frame: usize) -> [[f32; 4]; 4] {
         self.animation
@@ -1971,7 +1985,7 @@ fn read_shape(
     name: &str,
     pictures: &mut HashMap<String, Picture>,
 ) -> Option<Shape> {
-    let model = xbf::parse(&archive.read(name)?)?;
+    let mut model = xbf::parse(&archive.read(name)?)?;
     for texture in &model.textures {
         if !pictures.contains_key(texture) {
             let layer = pictures
@@ -1987,15 +2001,16 @@ fn read_shape(
         .map(|texture| &pictures[texture])
         .collect();
     let mut shape = Shape {
-        sequences: model.sequences,
-        slides: model.slides,
-        sounds: model.sounds,
+        sequences: std::mem::take(&mut model.sequences),
+        slides: std::mem::take(&mut model.slides),
+        sounds: std::mem::take(&mut model.sounds),
         glows: is_effect(name),
         ..Shape::default()
     };
     for object in &model.objects {
         gather(object, None, &IDENTITY, false, &used, &mut shape);
     }
+    repaint(archive, &model, pictures, &mut shape.parts);
     take_turns(&mut shape.parts);
     // With no part to lift its barrel, it is what holds the end of its first weapon that does.
     if !shape.parts.iter().any(|part| part.lift)
@@ -2008,6 +2023,44 @@ fn read_shape(
         shape.parts[holder].lift = true;
     }
     Some(shape)
+}
+
+/// Gives each part the pictures its model's animation puts on it, read as the others are. The
+/// parts were gathered from the model's objects each before what is inside it.
+fn repaint(
+    archive: &Archive,
+    model: &xbf::Model,
+    pictures: &mut HashMap<String, Picture>,
+    parts: &mut [Part],
+) {
+    fn names<'a>(objects: &'a [Object], into: &mut Vec<&'a str>) {
+        for object in objects {
+            into.push(&object.name);
+            names(&object.children, into);
+        }
+    }
+    let mut order = Vec::new();
+    names(&model.objects, &mut order);
+    for repaint in &model.repaints {
+        if !pictures.contains_key(&repaint.picture) {
+            let layer = pictures.values().filter(|p| p.layer().is_some()).count();
+            let picture = read_picture(archive, &repaint.picture, layer);
+            pictures.insert(repaint.picture.clone(), picture);
+        }
+        let Some(layer) = pictures[&repaint.picture].layer() else {
+            continue;
+        };
+        for (part, _) in parts
+            .iter_mut()
+            .zip(&order)
+            .filter(|(_, name)| **name == repaint.part)
+        {
+            part.repaints.push((repaint.frame, layer));
+        }
+    }
+    for part in parts {
+        part.repaints.sort_by_key(|&(frame, _)| frame);
+    }
 }
 
 /// The picture of this name, its marks in front of it saying how it is used, to be the
@@ -2087,7 +2140,8 @@ fn gather(
     }
     let head = in_head || turns_here;
     let mut faces = Vec::new();
-    if !is_marker(&object.name) {
+    // A part that bends is a body's, as a worm's jaw is, however it is named.
+    if !is_marker(&object.name) || object.bending.is_some() {
         for face in &object.faces {
             let picture = face.texture.and_then(|n| pictures.get(n).copied());
             let Some((color, team)) = paint(face, picture) else {
@@ -2156,6 +2210,7 @@ fn gather(
             Some(Veil {
                 points: face.corners.map(|corner| object.vertices[corner].position),
                 normals: face.corners.map(|corner| object.vertices[corner].normal),
+                corners: face.corners,
                 layer,
                 uv: face.uv,
                 shows,
@@ -2217,6 +2272,7 @@ fn gather(
             .name
             .split_once(SLIDING_PAD)
             .and_then(|(_, number)| number.parse().ok()),
+        repaints: Vec::new(),
     });
     let this = shape.parts.len() - 1;
     for child in &object.children {
@@ -3285,8 +3341,7 @@ fn frigate_frame(shape: &Shape, frigate: &Frigate, time: f32) -> usize {
 }
 
 /// Draws the original's surface worm as it is, if its model has been read: coming up, on its
-/// way, biting and going down each play their run of the model. Its model lies along its z,
-/// so it is turned a quarter round from its heading.
+/// way, biting and going down each play their run of the model.
 pub(super) fn draw_surface_worm(canvas: &mut Canvas, worm: &SurfaceWorm, y: f32, time: f32) {
     let Some(shape) = ORIGINAL.get().and_then(|o| o.shapes.get(SURFACE_WORM)) else {
         return;
@@ -3306,7 +3361,7 @@ pub(super) fn draw_surface_worm(canvas: &mut Canvas, worm: &SurfaceWorm, y: f32,
         WormDoing::Sinking => once(run("Sink"), played),
     };
     let frame = frame.unwrap_or_else(|| run("Sink").last().map_or(0, |&(_, last)| last));
-    let body = Place::turned([worm.x, y, worm.z], worm.heading - FRAC_PI_2);
+    let body = Place::turned([worm.x, y, worm.z], worm.heading);
     draw_posed(canvas, shape, &posed(shape, body, frame, time), [0.0; 3]);
 }
 
@@ -3476,15 +3531,32 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
         };
         // Only how far into its picture it has slid: a whole picture on looks the same.
         let slide = part.slide.map(|step| (step * slid).fract());
+        let repainted = part.repainted(frame);
         let place = if part.head { head } else { body };
         for veil in &part.veils {
-            let points = veil.points.map(|p| {
+            // A part that bends has its corners where the frame has them, its face as flat.
+            let (local, normals) = match &part.bending {
+                Some(bending) => {
+                    let mut points = veil.points;
+                    for (point, &corner) in points.iter_mut().zip(&veil.corners) {
+                        *point = bending.at(frame, corner).unwrap_or(*point);
+                    }
+                    let way = winding_normal(&points);
+                    let said: [f32; 3] =
+                        std::array::from_fn(|i| veil.normals.iter().map(|n| n[i]).sum::<f32>());
+                    let facing = way.iter().zip(said).map(|(a, b)| a * b).sum::<f32>();
+                    let way = way.map(|c| if facing < 0.0 { -c } else { c });
+                    (points, [way; 3])
+                }
+                None => (veil.points, veil.normals),
+            };
+            let points = local.map(|p| {
                 let at = to_place(point(world, p));
                 std::array::from_fn(|i| at[i] - from[i])
             });
             // What is seen through shows only its front, as a tornado's funnel does; a glow
             // shows from both sides.
-            let normals = veil.normals.map(|n| to_place(normal(world, n)));
+            let normals = normals.map(|n| to_place(normal(world, n)));
             if veil.shows != Shows::Glowing && !model.sees_front(points, normals) {
                 continue;
             }
@@ -3492,7 +3564,11 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
                 let [x, y, z] = place.point(points[n]);
                 let [u, v] = veil.uv[n];
                 WorldVertex {
-                    picture: [u + slide[0], v + slide[1], veil.layer as f32],
+                    picture: [
+                        u + slide[0],
+                        v + slide[1],
+                        repainted.unwrap_or(veil.layer) as f32,
+                    ],
                     level: match veil.shows {
                         Shows::Glowing => GLOW,
                         Shows::Unlit => SEEN_THROUGH,
@@ -3521,7 +3597,8 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
                 std::array::from_fn(|i| place[i] - from[i])
             });
             let normals = normals.map(|n| to_place(normal(world, n)));
-            let picture = face.picture.map_or([NO_PICTURE; 3], |layer| {
+            let layer = face.picture.map(|layer| repainted.unwrap_or(layer));
+            let picture = layer.map_or([NO_PICTURE; 3], |layer| {
                 face.uv
                     .map(|[u, v]| [u + slide[0], v + slide[1], layer as f32])
             });
@@ -4304,6 +4381,69 @@ mod tests {
                 "{name}: they cover, not add, in their own colors and not lit by the sun"
             );
         }
+    }
+
+    #[test]
+    fn a_buzzsaws_blades_on_the_disc_take_their_spinning_picture_while_it_moves() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(index) = archive::from_cabinet(&disc.join(CABINET), INDEX) else {
+            return;
+        };
+        let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
+        let mut pictures = HashMap::new();
+        let shape = read_shape(&archive, "Units\\HK_buzzsaw_H0.xbf", &mut pictures).unwrap();
+        let spinning = pictures["HK_buzzbladeSpin_128.tga"].layer();
+        let still = pictures["HK_buzzblade_128.tga"].layer();
+        let run = |name: &str| {
+            let sequence = shape.sequences.iter().find(|s| s.name == name).unwrap();
+            sequence.ranges[0].0 + 5
+        };
+        let wheels: Vec<&Part> = shape
+            .parts
+            .iter()
+            .filter(|part| {
+                part.repaints
+                    .iter()
+                    .any(|&(_, layer)| Some(layer) == spinning)
+            })
+            .collect();
+        assert_eq!(wheels.len(), 1);
+        assert_eq!(wheels[0].repainted(run("Move")), spinning);
+        assert_eq!(wheels[0].repainted(run("Stationary")), still);
+    }
+
+    #[test]
+    fn a_surface_worm_on_the_disc_shows_its_jaw_and_bends_its_see_through_skin() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(index) = archive::from_cabinet(&disc.join(CABINET), INDEX) else {
+            return;
+        };
+        let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
+        let mut pictures = HashMap::new();
+        let shape = read_shape(&archive, SURFACE_WORM, &mut pictures).unwrap();
+        assert!(
+            shape
+                .parts
+                .iter()
+                .any(|part| part.bending.is_some() && !part.faces.is_empty()),
+            "its jaw, though named as a mark"
+        );
+        let skin_at = |frame: usize| {
+            let body = Place::turned([0.0; 3], 0.0);
+            let mut canvas = Canvas::default();
+            draw_posed(
+                &mut canvas,
+                &shape,
+                &posed(&shape, body, frame, 0.0),
+                [0.0; 3],
+            );
+            canvas
+                .decals
+                .iter()
+                .map(|v| (v.x, v.y, v.z))
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(skin_at(25), skin_at(45), "its skin moves as it bends");
     }
 
     #[test]

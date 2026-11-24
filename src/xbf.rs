@@ -10,6 +10,17 @@ pub struct Model {
     /// The sounds its animation plays, each at its frame, by the name of the section of the
     /// sound tables that lists it.
     pub sounds: Vec<(usize, String)>,
+    /// The pictures its animation puts on its parts as it goes.
+    pub repaints: Vec<Repaint>,
+}
+
+/// A picture a model's animation puts on one of its parts from a frame on, in place of the
+/// one it had: by the part's name and the picture's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Repaint {
+    pub frame: usize,
+    pub part: String,
+    pub picture: String,
 }
 
 /// A part whose picture slides over it as the model's animation plays, such as a belt or a
@@ -157,6 +168,7 @@ pub fn parse(data: &[u8]) -> Option<Model> {
     let effects = reader.count()?;
     let effects = reader.bytes(effects)?;
     let (sequences, slides, sounds) = (sequences(effects), slides(effects), sounds(effects));
+    let repaints = repaints(effects);
     let names = reader.count()?;
     // Some names have a 2 in front of them; empty ones stand between the rest.
     let textures = reader
@@ -180,6 +192,7 @@ pub fn parse(data: &[u8]) -> Option<Model> {
         sequences,
         slides,
         sounds,
+        repaints,
     })
 }
 
@@ -255,8 +268,9 @@ fn sequences_at(effects: &[u8]) -> Option<(usize, Vec<Sequence>)> {
 /// hundred, then a bit for each thing it carries, which follow in turn.
 const EFFECT_HEAD: usize = 12;
 const EFFECT_MARK: i32 = 100;
-/// The kind of effect that plays a sound.
+/// The kind of effect that plays a sound, and the kind that puts a picture on a part.
 const SOUND: i32 = 9;
+const REPAINT: i32 = 6;
 /// The bits for the names an effect carries, and for its numbers with how many bytes each is.
 const NAMED: [i32; 3] = [0x02, 0x04, 0x10];
 const NUMBERED: [(i32, usize); 5] = [(0x08, 8), (0x20, 4), (0x40, 8), (0x80, 96), (0x100, 12)];
@@ -270,7 +284,7 @@ const MOST_GROUPS: u32 = 64;
 
 /// The effects from `at` on, each its kind and the first name it carries, if they run right up
 /// to `end`.
-fn effect_list(effects: &[u8], mut at: usize, end: usize) -> Option<Vec<(i32, Option<String>)>> {
+fn effect_list(effects: &[u8], mut at: usize, end: usize) -> Option<Vec<(i32, Vec<String>)>> {
     let word = |at: usize| {
         Some(i32::from_le_bytes(
             effects.get(at..at + 4)?.try_into().ok()?,
@@ -287,15 +301,15 @@ fn effect_list(effects: &[u8], mut at: usize, end: usize) -> Option<Vec<(i32, Op
             return None;
         }
         at += EFFECT_HEAD;
-        let mut name = None;
+        let mut names = Vec::new();
         for _ in NAMED.iter().filter(|&&bit| carries & bit != 0) {
             let length = effects.get(at..end)?.iter().position(|&byte| byte == 0)?;
-            name.get_or_insert_with(|| {
+            names.push(
                 effects[at..at + length]
                     .iter()
                     .map(|&b| char::from(b))
-                    .collect()
-            });
+                    .collect(),
+            );
             at += length + 1;
         }
         at += NUMBERED
@@ -303,16 +317,42 @@ fn effect_list(effects: &[u8], mut at: usize, end: usize) -> Option<Vec<(i32, Op
             .filter(|&&(bit, _)| carries & bit != 0)
             .map(|&(_, bytes)| bytes)
             .sum::<usize>();
-        list.push((kind, name));
+        list.push((kind, names));
     }
     (at == end).then_some(list)
 }
 
-/// The sounds a model's animation plays, each at its frame. Its effects run up to its
-/// sequences, after their groups' count and a name, and ahead of those a table of how many
-/// effects start at each frame, one after another. Those at its first frame are told apart
-/// from the rest, and each group has one more than the table says, at its end.
+/// The sounds a model's animation plays, each at its frame.
 fn sounds(effects: &[u8]) -> Vec<(usize, String)> {
+    timed(effects)
+        .into_iter()
+        .filter(|(_, kind, _)| *kind == SOUND)
+        .filter_map(|(frame, _, names)| Some((frame, names.into_iter().next()?)))
+        .collect()
+}
+
+/// The pictures a model's animation puts on its parts, each at its frame: the part's name and
+/// the picture's, as a Buzzsaw's blades take their blurred spinning picture as it sets off.
+fn repaints(effects: &[u8]) -> Vec<Repaint> {
+    timed(effects)
+        .into_iter()
+        .filter(|(_, kind, _)| *kind == REPAINT)
+        .filter_map(|(frame, _, names)| {
+            let [part, picture]: [String; 2] = names.try_into().ok()?;
+            Some(Repaint {
+                frame,
+                part,
+                picture,
+            })
+        })
+        .collect()
+}
+
+/// A model's effects, each at its frame, with its kind and the names it carries. Its effects
+/// run up to its sequences, after their groups' count and a name, and ahead of those a table
+/// of how many effects start at each frame, one after another. Those at its first frame are
+/// told apart from the rest, and each group has one more than the table says, at its end.
+fn timed(effects: &[u8]) -> Vec<(usize, i32, Vec<String>)> {
     let Some((end, _)) = sequences_at(effects) else {
         return Vec::new();
     };
@@ -373,10 +413,9 @@ fn sounds(effects: &[u8]) -> Vec<(usize, String)> {
         .collect();
     list.into_iter()
         .enumerate()
-        .filter(|(_, (kind, _))| *kind == SOUND)
-        .filter_map(|(n, (_, name))| {
+        .map(|(n, (kind, names))| {
             let frame = frames.get(n).or(frames.last()).copied().unwrap_or(0);
-            Some((frame, name?))
+            (frame, kind, names)
         })
         .collect()
 }

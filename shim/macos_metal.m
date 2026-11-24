@@ -770,6 +770,8 @@ typedef struct {
     float *samples;
     uint32_t count, queued;
     int32_t loops;
+    /* How many of its buffers the queue holds, given samples and not yet played. */
+    _Atomic int32_t in_flight;
 } Channel;
 
 /* The music, and the lines units speak over it. */
@@ -789,6 +791,9 @@ static void set_volume(Channel *channel, float volume) {
 /* Gives the queue the next stretch of samples in this buffer, or lets it run dry at the end. */
 static void queue_samples(void *user, AudioQueueRef queue, AudioQueueBufferRef buffer) {
     Channel *channel = user;
+    /* A buffer given back has been played, unless it is one being filled the first time. */
+    if (buffer->mUserData) channel->in_flight--;
+    buffer->mUserData = channel;
     uint32_t room = buffer->mAudioDataBytesCapacity / sizeof(float);
     if (channel->loops && channel->queued >= channel->count) channel->queued = 0;
     uint32_t count = MIN(room, channel->count - channel->queued);
@@ -796,7 +801,7 @@ static void queue_samples(void *user, AudioQueueRef queue, AudioQueueBufferRef b
     memcpy(buffer->mAudioData, channel->samples + channel->queued, count * sizeof(float));
     channel->queued += count;
     buffer->mAudioDataByteSize = count * (uint32_t)sizeof(float);
-    AudioQueueEnqueueBuffer(queue, buffer, 0, NULL);
+    if (AudioQueueEnqueueBuffer(queue, buffer, 0, NULL) == noErr) channel->in_flight++;
 }
 
 static void stop_channel(Channel *channel) {
@@ -808,6 +813,7 @@ static void stop_channel(Channel *channel) {
     free(channel->samples);
     channel->samples = NULL;
     channel->count = channel->queued = 0;
+    channel->in_flight = 0;
 }
 
 static void play_channel(Channel *channel, const float *samples, uint32_t frames,
@@ -842,6 +848,7 @@ static void play_channel(Channel *channel, const float *samples, uint32_t frames
         AudioQueueBufferRef buffer;
         if (AudioQueueAllocateBuffer(channel->queue, (uint32_t)rate / 4 * frame_bytes, &buffer) ==
             noErr) {
+            buffer->mUserData = NULL;
             queue_samples(channel, channel->queue, buffer);
         }
     }
@@ -849,6 +856,16 @@ static void play_channel(Channel *channel, const float *samples, uint32_t frames
 }
 
 void oe_stop_sound(void) { stop_channel(&g_music); }
+
+int32_t oe_sound_playing(void) {
+    if (!g_music.queue) return 0;
+    UInt32 running = 0, size = sizeof(running);
+    if (AudioQueueGetProperty(g_music.queue, kAudioQueueProperty_IsRunning, &running, &size) !=
+            noErr ||
+        !running)
+        return 0;
+    return g_music.loops || g_music.queued < g_music.count || g_music.in_flight > 0;
+}
 
 void oe_play_sound(const float *samples, uint32_t frames, int32_t channels, int32_t rate,
                    int32_t loop) {

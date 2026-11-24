@@ -368,6 +368,7 @@ unsafe extern "C" {
     fn oe_set_wash(rgba: *const u8, width: i32, height: i32);
     fn oe_play_sound(samples: *const f32, frames: u32, channels: i32, rate: i32, looped: i32);
     fn oe_stop_sound();
+    fn oe_sound_playing() -> i32;
     fn oe_play_line(samples: *const f32, frames: u32, channels: i32, rate: i32);
     fn oe_play_effect(samples: *const f32, frames: u32, channels: i32, rate: i32, volume: f32);
     fn oe_set_volumes(music: f32, lines: f32, effects: f32);
@@ -562,6 +563,13 @@ impl Platform {
     pub fn stop_sound(&mut self) {
         // SAFETY: stopping is always safe, playing or not.
         unsafe { oe_stop_sound() }
+    }
+
+    /// Whether the sound is still playing: not once it has played out, nor once the system
+    /// has stopped it, as it may while the machine sleeps.
+    pub fn sound_playing(&self) -> bool {
+        // SAFETY: it only asks.
+        unsafe { oe_sound_playing() != 0 }
     }
 
     /// Plays interleaved samples once over the sound, cutting off the line played before.

@@ -157,6 +157,10 @@ void oe_play_sound(const float *samples, uint32_t frames, int32_t channels, int3
 /* Stops the sound, if any is playing. */
 void oe_stop_sound(void);
 
+/* Whether the sound is still playing: 0 once it has played out, or the system has stopped
+ * it, as it may while the machine sleeps. */
+int32_t oe_sound_playing(void);
+
 /* Plays interleaved float samples once over the sound, replacing the line played before, if
  * it is still playing. Only the macOS backend makes a sound so far. */
 void oe_play_line(const float *samples, uint32_t frames, int32_t channels, int32_t rate);

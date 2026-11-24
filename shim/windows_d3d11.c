@@ -347,6 +347,8 @@ void oe_play_sound(const float *samples, uint32_t frames, int32_t channels, int3
 
 void oe_stop_sound(void) {}
 
+int32_t oe_sound_playing(void) { return 0; }
+
 void oe_play_line(const float *samples, uint32_t frames, int32_t channels, int32_t rate) {
     (void)samples;
     (void)frames;

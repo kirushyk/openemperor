@@ -73,6 +73,12 @@ pub fn seconds(sound: &[f32]) -> f32 {
     sound.len() as f32 / (crate::video::SOUND_RATE * crate::video::SOUND_CHANNELS) as f32
 }
 
+/// Whether the next track is due: none has played yet, the one playing has had its time, or
+/// it has stopped sooner, as it may over the machine's sleep, which the clock does not count.
+pub fn next_due(ends: Option<std::time::Instant>, now: std::time::Instant, playing: bool) -> bool {
+    ends.is_none_or(|ends| now >= ends) || !playing
+}
+
 /// The battle music of the bags at these paths, every disc's that is mounted: their tracks
 /// longer than `LEAST_BATTLE_SECONDS`, bag after bag in each one's order and round again, each
 /// decoded on a thread of its own before it is wanted. Nothing comes if no track is long
@@ -199,6 +205,17 @@ fn word(bytes: &[u8], at: usize) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_next_track_comes_when_one_has_had_its_time_or_stopped_sooner() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        assert!(super::next_due(None, now, false), "the first");
+        let ends = Some(now + Duration::from_secs(120));
+        assert!(!super::next_due(ends, now, true), "still playing");
+        assert!(super::next_due(ends, now, false), "stopped over a sleep");
+        assert!(super::next_due(ends, now + Duration::from_secs(121), true));
+    }
+
     use super::*;
 
     fn entry(name: &str, offset: u32, size: u32) -> Vec<u8> {

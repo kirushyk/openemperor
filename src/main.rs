@@ -370,7 +370,7 @@ fn main() {
             && movie.is_none()
         {
             if game.is_in_menus() {
-                if menu_track_ends.is_none_or(|ends| now >= ends)
+                if music::next_due(menu_track_ends, now, platform.sound_playing())
                     && let Ok(sound) = tracks.try_recv()
                 {
                     let lasts = std::time::Duration::from_secs_f32(music::seconds(&sound));
@@ -411,7 +411,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         if let Some(tracks) = &battle_music {
             if game.in_battle {
-                if battle_track_ends.is_none_or(|ends| now >= ends)
+                if music::next_due(battle_track_ends, now, platform.sound_playing())
                     && let Ok(sound) = tracks.try_recv()
                 {
                     let lasts = std::time::Duration::from_secs_f32(music::seconds(&sound));

@@ -1,9 +1,10 @@
 ---
 id: TASK-195
 title: Construction yard and MCV placed apart as the original
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-24T18:52:00Z'
+updated_date: '2026-11-24T19:45:00Z'
 labels: []
 dependencies: []
 ordinal: 390000

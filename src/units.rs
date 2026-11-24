@@ -8408,7 +8408,7 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) 
 }
 
 /// NIAB tanks go on through their portals: into it, then out of it where they were sent, as
-/// long as they can stand there, then asleep for a while.
+/// long as they can stand there, its portal shut then, and asleep for a while.
 fn go_through_portals(units: &mut [Unit], terrain: &Terrain, dt: f32) {
     for unit in units.iter_mut().filter(|u| u.alive) {
         unit.teleport = match unit.teleport {
@@ -8425,7 +8425,11 @@ fn go_through_portals(units: &mut [Unit], terrain: &Terrain, dt: f32) {
                 to,
                 since: since + dt,
             },
+            // Out, it has its portal shut again.
             Teleport::Arriving(since) if since + dt >= PORTAL_OUT_SECONDS => {
+                if unit.deployed {
+                    switch_deployed(unit);
+                }
                 Teleport::Asleep(TELEPORT_SLEEP_SECONDS)
             }
             Teleport::Arriving(since) => Teleport::Arriving(since + dt),
@@ -14871,26 +14875,28 @@ mod tests {
         advance(&mut units, terrain, &[0], PORTAL_IN_SECONDS / 2.0 + 0.01);
         assert_eq!((units[0].x, units[0].z), far, "there at once");
         assert!(matches!(units[0].teleport, Teleport::Arriving(_)));
+        assert!(units[0].deployed, "coming out of its portal");
         advance(&mut units, terrain, &[0], PORTAL_OUT_SECONDS);
         assert!(matches!(units[0].teleport, Teleport::Asleep(_)));
-        // Asleep, it is sent nowhere, nor packs up.
-        order_move(&mut units, (1000.0, 1000.0), terrain, &[0]);
+        assert!(!units[0].deployed, "out, its portal is shut");
+        assert_eq!(units[0].weapon, WeaponKind::Bullet, "and its gun back on");
+        // Asleep, it opens no portal.
         let mut all = units.to_vec();
         toggle_deploy(&mut all, terrain);
-        assert!(all[0].deployed);
-        for _ in 0..30 {
+        assert!(!all[0].deployed);
+        for _ in 0..3 {
             advance(&mut units, terrain, &[0], 0.1);
         }
         assert_eq!((units[0].x, units[0].z), far);
-        assert!(units[0].deployed, "its portal stays open");
         assert!(
             matches!(units[0].teleport, Teleport::Asleep(_)),
             "93 updates in all"
         );
-        for _ in 0..10 {
+        for _ in 0..37 {
             advance(&mut units, terrain, &[0], 0.1);
         }
         assert_eq!(units[0].teleport, Teleport::Ready);
+        start_deploying(&mut units[0]);
         order_move(&mut units, (1000.0, 1000.0), terrain, &[0]);
         assert!(
             matches!(units[0].teleport, Teleport::Leaving { .. }),

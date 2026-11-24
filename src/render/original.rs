@@ -1223,7 +1223,18 @@ struct Veil {
     normals: [[f32; 3]; 3],
     layer: usize,
     uv: [[f32; 2]; 3],
-    glows: bool,
+    shows: Shows,
+}
+
+/// How a veil shows its picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shows {
+    /// Added to what is behind it, as a light's glow.
+    Glowing,
+    /// Over what is behind it, in its own colors: a light's panel, as a windtrap's front.
+    Unlit,
+    /// Over what is behind it, lit as the model's solid parts are: a worm's dust.
+    Lit,
 }
 
 impl Part {
@@ -2125,17 +2136,21 @@ fn gather(
         .faces
         .iter()
         .filter_map(|face| {
-            let (layer, glows) = match face.texture.and_then(|n| pictures.get(n).copied()) {
-                Some(Picture::Glow { layer, .. }) if lit && shown => (*layer, true),
+            let (layer, shows) = match face.texture.and_then(|n| pictures.get(n).copied()) {
+                Some(Picture::Glow { layer, .. }) if lit && shown => (*layer, Shows::Glowing),
                 // A light kept out of sight as a mark, painted with a picture not marked to
                 // glow, shows it unlit and covering what is behind, as a windtrap's front and
                 // back panels do; a box that only marks where a light is, `#`, shows nothing.
                 Some(Picture::Painted { layer, .. })
                     if lit && shown && object.name.starts_with(LIGHT_FACE_MARK) =>
                 {
-                    (*layer, false)
+                    (*layer, Shows::Unlit)
                 }
-                Some(Picture::SeeThrough { layer, .. }) if shown => (*layer, false),
+                // An effect's, such as a shot's smoke, as it was before models were lit.
+                Some(Picture::SeeThrough { layer, .. }) if shown && shape.glows => {
+                    (*layer, Shows::Unlit)
+                }
+                Some(Picture::SeeThrough { layer, .. }) if shown => (*layer, Shows::Lit),
                 _ => return None,
             };
             Some(Veil {
@@ -2143,7 +2158,7 @@ fn gather(
                 normals: face.corners.map(|corner| object.vertices[corner].normal),
                 layer,
                 uv: face.uv,
-                glows,
+                shows,
             })
         })
         .collect();
@@ -3470,7 +3485,7 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
             // What is seen through shows only its front, as a tornado's funnel does; a glow
             // shows from both sides.
             let normals = veil.normals.map(|n| to_place(normal(world, n)));
-            if !veil.glows && !model.sees_front(points, normals) {
+            if veil.shows != Shows::Glowing && !model.sees_front(points, normals) {
                 continue;
             }
             veils.extend((0..3).map(|n| {
@@ -3478,7 +3493,11 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
                 let [u, v] = veil.uv[n];
                 WorldVertex {
                     picture: [u + slide[0], v + slide[1], veil.layer as f32],
-                    level: if veil.glows { GLOW } else { LIT_SEEN_THROUGH },
+                    level: match veil.shows {
+                        Shows::Glowing => GLOW,
+                        Shows::Unlit => SEEN_THROUGH,
+                        Shows::Lit => LIT_SEEN_THROUGH,
+                    },
                     ..WorldVertex::shiny((x, y, z), place.normal(normals[n]), [1.0; 3], 0.0)
                 }
             }));
@@ -4169,7 +4188,10 @@ mod tests {
             let wind: Vec<&Part> = shape
                 .parts
                 .iter()
-                .filter(|part| part.veils.iter().any(|veil| veil.glows) && part.slide[0] > 0.0)
+                .filter(|part| {
+                    part.veils.iter().any(|veil| veil.shows == Shows::Glowing)
+                        && part.slide[0] > 0.0
+                })
                 .collect();
             assert!(wind.len() >= 2, "{name}: its two streams of wind");
         }
@@ -4278,8 +4300,8 @@ mod tests {
             assert!(
                 panels
                     .iter()
-                    .all(|part| part.veils.iter().all(|veil| !veil.glows)),
-                "{name}: they cover, not add"
+                    .all(|part| part.veils.iter().all(|veil| veil.shows == Shows::Unlit)),
+                "{name}: they cover, not add, in their own colors and not lit by the sun"
             );
         }
     }
@@ -4435,7 +4457,7 @@ mod tests {
             missile
                 .parts
                 .iter()
-                .any(|part| part.veils.iter().any(|veil| veil.glows))
+                .any(|part| part.veils.iter().any(|veil| veil.shows == Shows::Glowing))
         );
     }
 
@@ -4638,7 +4660,7 @@ mod tests {
             shape
                 .parts
                 .iter()
-                .any(|part| part.veils.iter().any(|veil| !veil.glows))
+                .any(|part| part.veils.iter().any(|veil| veil.shows != Shows::Glowing))
         );
     }
 

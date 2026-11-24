@@ -1634,6 +1634,14 @@ fn draw_battle(canvas: &mut Canvas, game: &Game) {
         game.width,
         game.height,
     );
+    // The ink inkvine catapults' shells left, where the player sees it.
+    let terrain = battlefield::terrain(game.battle_map);
+    for splat in &game.combat.splats {
+        let (x, _, z) = splat.at;
+        if game.sight_at(x, z) == Sight::Visible {
+            original::draw_splat(&mut canvas.decals, terrain, fog, splat);
+        }
+    }
     draw_map_objects(canvas, game);
     draw_combat(canvas, game, &view);
     draw_tower_ranges(canvas, game, &view);

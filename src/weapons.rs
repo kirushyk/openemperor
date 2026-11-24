@@ -1091,6 +1091,29 @@ impl Strike {
     }
 }
 
+/// Ink an inkvine catapult's shell left on the ground. It is only a sight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Splat {
+    pub at: Point,
+    /// Seconds since it landed.
+    pub age: f32,
+}
+
+/// The rules' `[InkVineSplat]`, which an inkvine catapult's shell leaves where it lands (its
+/// `InkVineExplosion`'s `ExplosionType`): its `Size` in squares, and its `Lifespan` and the
+/// `HomingDelay` it fades out over at the end of it, in updates.
+pub const SPLAT_SIZE: f32 = 3.0;
+const SPLAT_SECONDS: f32 = 1000.0 / UPDATES_PER_SECOND;
+const SPLAT_FADE_SECONDS: f32 = 100.0 / UPDATES_PER_SECOND;
+
+impl Splat {
+    /// How much of it shows, from 1 down to 0 as it fades at the end of its life.
+    pub fn shown(&self) -> f32 {
+        ((SPLAT_SECONDS - self.age) / SPLAT_FADE_SECONDS).clamp(0.0, 1.0)
+    }
+}
+
+/// What lingers where a superweapon fell.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PoisonZone {
     pub x: f32,
@@ -1146,6 +1169,8 @@ pub struct Combat {
     random: u32,
     pub strikes: Vec<Strike>,
     pub poison: Vec<PoisonZone>,
+    /// The ink an inkvine catapult's shells leave where they land.
+    pub splats: Vec<Splat>,
     /// What has been heard since they were last taken.
     pub noises: Vec<Noise>,
 }
@@ -1738,6 +1763,10 @@ impl Combat {
         self.bodies.retain_mut(|body| {
             body.age += dt;
             body.age < BODY_SECONDS
+        });
+        self.splats.retain_mut(|splat| {
+            splat.age += dt;
+            splat.age < SPLAT_SECONDS
         });
         self.shatters.retain_mut(|shatter| {
             shatter.age += dt;
@@ -2814,6 +2843,12 @@ impl Combat {
                 });
             } else {
                 self.explode(landing, blast_radius);
+            }
+            if shell.shooter.gun.role == Role::HkInkVine {
+                self.splats.push(Splat {
+                    at: landing,
+                    age: 0.0,
+                });
             }
             let (bx, by, bz) = shell.position_at((shell.elapsed - 0.05).max(0.0));
             let came = direction_to((bx, by, bz), landing);
@@ -6357,6 +6392,44 @@ mod tests {
         let mut combat = Combat::default();
         combat.advance(&mut units, &TEAMS, flat(), 0.05);
         assert_eq!(combat.shells[0].tracer(), None);
+    }
+
+    #[test]
+    fn an_inkvine_catapults_shell_leaves_ink_where_it_lands_for_the_rules_lifespan() {
+        let mut units = [hk_ink_vine_facing_east(), target_at(452.5, 2715.0)];
+        let mut combat = Combat::default();
+        while combat.splats.is_empty() {
+            combat.advance(&mut units, &TEAMS, flat(), 0.05);
+        }
+        let (x, _, z) = combat.splats[0].at;
+        assert!(
+            (x - 452.5).hypot(z - 2715.0) < 100.0,
+            "where the target was"
+        );
+        assert_eq!(combat.splats[0].shown(), 1.0);
+        units[0].alive = false;
+        let mut seconds = 0.0;
+        while combat.splats.first().is_some_and(|s| s.shown() == 1.0) {
+            combat.advance(&mut units, &TEAMS, flat(), 0.5);
+            seconds += 0.5;
+        }
+        assert!(
+            (35.5..=36.5).contains(&seconds),
+            "it fades over its last 4: {seconds}"
+        );
+        for _ in 0..10 {
+            combat.advance(&mut units, &TEAMS, flat(), 0.5);
+        }
+        assert!(combat.splats.is_empty(), "gone after 40");
+        // A mortar's shell leaves none.
+        let mut mortar = hk_ink_vine_facing_east();
+        mortar.role = Role::OrMortar;
+        let mut units = [mortar, target_at(452.5, 2715.0)];
+        let mut combat = Combat::default();
+        for _ in 0..200 {
+            combat.advance(&mut units, &TEAMS, flat(), 0.05);
+        }
+        assert!(combat.splats.is_empty());
     }
 
     #[test]

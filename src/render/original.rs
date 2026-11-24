@@ -17,8 +17,8 @@ use crate::units::{
     Prop, RisingWorm, Role, SurfaceWorm, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
 };
 use crate::weapons::{
-    BODY_SECONDS, BODY_SINK_SECONDS, Body, Effect, Gun, Made, Noise, REVEAL_SECONDS, Tornado,
-    WeaponKind,
+    BODY_SECONDS, BODY_SINK_SECONDS, Body, Effect, Gun, Made, Noise, REVEAL_SECONDS, SPLAT_SIZE,
+    Splat, Tornado, WeaponKind,
 };
 use crate::xbf::{self, Animation, Bending, Image, Object, Sequence, Slide};
 pub(super) use crate::xbf::{point, times};
@@ -282,6 +282,14 @@ const MODELS: &[(Role, Option<Faction>, &str)] = {
 const TORNADO: &str = "Units\\IN_Tornado_H0.xbf";
 /// The original's model of the starport's frigate, the rules' `[Frigate]`.
 const FRIGATE: &str = "Units\\G_Frigate_H0.xbf";
+/// The picture of the ink an inkvine catapult's shell leaves on the ground: the patch of its
+/// `InkVineSplat`'s model, `InkVineHit.xbf`.
+const INK: &str = "@inkvine.tga";
+/// How many pieces each way the ink is laid in, to lie over the ground's rises and dips, and
+/// how far above the ground.
+const INK_PIECES: usize = 3;
+const INK_LIFT: f32 = 0.5;
+
 /// The original's models of the sandworms: the rules' `[SurfaceWorm]`, and `[BigWorm]`, which
 /// comes up from below.
 const SURFACE_WORM: &str = "Units\\IN_SurfaceWorm_H0.xbf";
@@ -1002,6 +1010,8 @@ struct Original {
     /// Which of the pictures are the frames of the shimmer an invisible unit shows its own
     /// side, one after another.
     stealth: Vec<usize>,
+    /// Which of the pictures is the ink an inkvine catapult's shell leaves, if the disc has it.
+    ink: Option<usize>,
     pictures: Vec<u8>,
     /// How many pictures the models, spice and build buttons have, after which a map's own come.
     layers: usize,
@@ -1645,6 +1655,12 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             Some(layers - 1)
         })
         .collect();
+    let ink = archive.read(&format!("{TEXTURES}{INK}"));
+    let ink = ink.and_then(|data| xbf::tga(&data)).map(|image| {
+        pictures.extend(see_through(&image));
+        layers += 1;
+        layers - 1
+    });
     let mut give = |name: &str| {
         let image = xbf::tga(&archive.read(&format!("{TEXTURES}{name}.tga"))?)?;
         pictures.extend(square(&image, false));
@@ -1700,6 +1716,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         symbols,
         logos,
         stealth,
+        ink,
         pictures,
         layers,
         icons,
@@ -3338,6 +3355,49 @@ fn frigate_frame(shape: &Shape, frigate: &Frigate, time: f32) -> usize {
         (false, &[(first, last), ..]) => first + ((last - first) as f32 * frigate.share()) as usize,
         _ => 0,
     }
+}
+
+/// Lays the ink an inkvine catapult's shell left over the ground, as its `Size` of the rules
+/// has it, fading out at the end of its life. False without the disc's picture of it.
+pub(super) fn draw_splat(
+    decals: &mut Vec<WorldVertex>,
+    terrain: &Terrain,
+    fog: Option<&Fog>,
+    splat: &Splat,
+) -> bool {
+    let Some(layer) = ORIGINAL.get().and_then(|original| original.ink) else {
+        return false;
+    };
+    let (x0, _, z0) = splat.at;
+    let side = SPLAT_SIZE * CELL_SIDE;
+    let step = 1.0 / INK_PIECES as f32;
+    let corner = |i: usize, j: usize| {
+        let (u, v) = (i as f32 * step, j as f32 * step);
+        let (x, z) = (x0 + (u - 0.5) * side, z0 + (v - 0.5) * side);
+        WorldVertex {
+            x,
+            y: terrain.height_at(x, z) + INK_LIFT,
+            z,
+            normal: [0.0, 1.0, 0.0],
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            seen: battlefield::edge_light(terrain.extent(), x, z),
+            level: splat.shown(),
+            stain: [0.0; 3],
+            picture: [u, v, layer as f32],
+            team: [0.0; 3],
+            fog: battlefield::fog_at(fog, x, z),
+        }
+    };
+    for i in 0..INK_PIECES {
+        for j in 0..INK_PIECES {
+            let [a, b, c, d] =
+                [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(i, j)| corner(i, j));
+            decals.extend([a, b, c, a, c, d]);
+        }
+    }
+    true
 }
 
 /// Draws the original's surface worm as it is, if its model has been read: coming up, on its

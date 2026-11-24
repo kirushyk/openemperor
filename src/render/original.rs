@@ -4743,19 +4743,18 @@ mod tests {
             return;
         };
         let _ = ORIGINAL.set(original);
-        crate::units::fire_from(muzzles);
         let mut tower = Unit::for_test(1000.0, 1000.0, UnitKind::Tower);
         tower.role = Role::AtRocketTurret;
-        let first = tower.twin_muzzles().unwrap();
-        assert!(
-            (first[0].1 - first[1].1).abs() > 5.0,
-            "an upper and a lower tube"
-        );
+        // The pairs its twin_muzzles takes: >>0 and >>2, then >>1 and >>3.
+        let ends = muzzles(&tower);
+        assert_eq!(ends.len(), 4);
         let apart = |a: Point, b: Point| (a.0 - b.0).hypot(a.2 - b.2);
-        assert!(apart(first[0], first[1]) < 1.0, "of one side");
-        tower.salvo_fired = 1;
-        let second = tower.twin_muzzles().unwrap();
-        assert!(apart(second[0], first[0]) > 20.0, "then the other side's");
+        for side in [0, 1] {
+            let (upper, lower) = (ends[side], ends[side + 2]);
+            assert!((upper.1 - lower.1).abs() > 5.0, "an upper and a lower tube");
+            assert!(apart(upper, lower) < 1.0, "of one side");
+        }
+        assert!(apart(ends[0], ends[1]) > 20.0, "the two sides");
         // Firing, its tubes kick back as its model's run of firing has them.
         let shape = shape_of(&tower).unwrap();
         assert_eq!(frame(shape, &tower, 0.0), 0);

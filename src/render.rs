@@ -31,7 +31,7 @@ pub use original::names_icon;
 pub use original::{
     PICTURE_SIDE, Symbol, icon as original_icon, load as load_original_models,
     muzzles as original_muzzles, noise_sounds as original_noise_sounds,
-    pictures as original_pictures, symbol as original_symbol,
+    pictures as original_pictures, symbol as original_symbol, unit_sounds as original_unit_sounds,
     upgrade_icon as original_upgrade_icon, wash as original_wash,
     wormsign_sounds as original_wormsign_sounds,
 };
@@ -1810,6 +1810,7 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game) {
         .shatters
         .iter()
         .filter(|s| game.sight_at(s.unit.x, s.unit.z) == Sight::Visible)
+        .filter(|s| !original::falls_apart(&s.unit))
     {
         draw_shatter(canvas, game, &view, shatter);
     }

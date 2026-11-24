@@ -256,6 +256,9 @@ fn main() {
     // The battlefield's sounds of firing and dying, waiting their turn and playing.
     #[cfg(target_os = "macos")]
     let mut effects = sounds::Effects::default();
+    // The battle's time the units' own sounds have been heard up to.
+    #[cfg(target_os = "macos")]
+    let mut heard_until = 0.0;
     // Until when the mission's Mentat speaks, whom nothing else said cuts off; what the
     // Mentat says now; and the lines waiting their turn. A line already said or waiting is not
     // asked for again, as a script asks for one each update for as long as what it says holds.
@@ -285,6 +288,14 @@ fn main() {
             for noise in game.take_noises() {
                 effects.hear(render::original_noise_sounds(&noise));
             }
+            // What the units in sight play as they go: engines, footsteps, a Buzzsaw's saw.
+            let now = game.battle_time();
+            if game.in_battle && now > heard_until {
+                for unit in game.heard_units() {
+                    effects.hear(render::original_unit_sounds(unit, heard_until, now));
+                }
+            }
+            heard_until = now;
             for sign in game.worms.take_heard() {
                 effects.hear(render::original_wormsign_sounds(sign));
             }

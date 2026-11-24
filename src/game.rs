@@ -6114,6 +6114,22 @@ impl Game {
             .collect()
     }
 
+    /// The units the player hears: those on the screen that they can see.
+    pub fn heard_units(&self) -> Vec<&Unit> {
+        let view = self.view();
+        self.units
+            .iter()
+            .filter(|unit| {
+                let (x, y, z) = unit.center();
+                unit.alive
+                    && self.sight_at(x, z) == Sight::Visible
+                    && view.project(x, y, z).is_some_and(|(px, py)| {
+                        (0.0..=self.width).contains(&px) && (0.0..=self.height).contains(&py)
+                    })
+            })
+            .collect()
+    }
+
     pub fn take_reply(&mut self) -> Option<(Said, Vec<(Role, Faction)>)> {
         self.reply.take()
     }

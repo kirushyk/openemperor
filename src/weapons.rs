@@ -1598,6 +1598,10 @@ impl Combat {
             unit: *unit,
             age: 0.0,
         });
+        self.ruins.push(Ruin {
+            unit: *unit,
+            age: 0.0,
+        });
     }
 
     /// Leaves a dead soldier's body, to die as it was wounded: burnt or gassed if that is what

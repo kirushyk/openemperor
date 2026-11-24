@@ -2627,6 +2627,52 @@ pub fn noise_sounds(noise: &Noise) -> Vec<(f32, String)> {
     run.map_or_else(Vec::new, |ranges| sounds_in(&shape.sounds, ranges))
 }
 
+/// What a unit's model is heard playing between two times of the battle, as its animation
+/// comes to the frames its sounds are cued on: a Buzzsaw's saw as it starts, goes and stops,
+/// footsteps, engines, a windtrap's hum. Each comes with how many seconds on it plays. What it
+/// fires and how it dies are heard as they happen, by `noise_sounds`, so not here.
+pub fn unit_sounds(unit: &Unit, before: f32, now: f32) -> Vec<(f32, String)> {
+    let Some(shape) = shape_of(unit).filter(|_| unit.alive) else {
+        return Vec::new();
+    };
+    let (from, to) = (frame(shape, unit, before), frame(shape, unit, now));
+    if from == to {
+        return Vec::new();
+    }
+    // A few frames on in the same run, all those passed; otherwise only the one come to.
+    let passed = |cue: usize| {
+        if to > from && to - from <= FRAMES_PASSED_AT_MOST {
+            from < cue && cue <= to
+        } else {
+            cue == to
+        }
+    };
+    let heard_elsewhere = |cue: usize| {
+        shape.sequences.iter().any(|sequence| {
+            let name = sequence.name.as_str();
+            let elsewhere = name.contains("Fire")
+                || name == EXPLODE
+                || ["Shot", "Burnt", "Blow Up", "Gassed", "Run Over", "Death"]
+                    .iter()
+                    .any(|death| name.contains(death));
+            elsewhere
+                && sequence
+                    .ranges
+                    .iter()
+                    .any(|&(first, last)| (first..=last).contains(&cue))
+        })
+    };
+    shape
+        .sounds
+        .iter()
+        .filter(|&&(cue, _)| passed(cue) && !heard_elsewhere(cue))
+        .map(|(_, name)| (0.0, name.clone()))
+        .collect()
+}
+
+/// The most frames a unit's animation is taken to have gone on by between two looks.
+const FRAMES_PASSED_AT_MOST: usize = 4;
+
 /// Of a building's damaged models, the one for this share of its health left: the worst it
 /// is down to that there is, or none while it is still whole enough.
 fn as_damaged<T>(share: f32, shapes: &[Option<T>; 2]) -> Option<&T> {
@@ -3547,19 +3593,33 @@ pub(super) fn draw_surface_worm(canvas: &mut Canvas, worm: &SurfaceWorm, y: f32,
     draw_posed(canvas, shape, &posed(shape, body, frame, time), [0.0; 3]);
 }
 
-/// Draws a destroyed building or tower falling apart where it stood, as its destroyed model
-/// plays its `Explode` run once through. False if there is no such model, or it is over.
-pub(super) fn draw_ruin(canvas: &mut Canvas, ruin: &Ruin, team: [f32; 3]) -> bool {
-    let Some(shape) = model_name(&ruin.unit).and_then(|name| ORIGINAL.get()?.fallen.get(name))
-    else {
-        return false;
-    };
-    let Some(ranges) = shape
+/// The model a destroyed unit falls apart with, and its `Explode` run: a building's or a
+/// tower's destroyed model, or a machine's own; none if it has no such run.
+fn falling(unit: &Unit) -> Option<(&'static Shape, &'static [(usize, usize)])> {
+    let name = model_name(unit)?;
+    let original = ORIGINAL.get()?;
+    let shape = original
+        .fallen
+        .get(name)
+        .or_else(|| original.shapes.get(name))?;
+    let run = shape
         .sequences
         .iter()
-        .find(|sequence| sequence.name == EXPLODE)
-        .map(|sequence| sequence.ranges.as_slice())
-    else {
+        .find(|sequence| sequence.name == EXPLODE)?;
+    Some((shape, run.ranges.as_slice()))
+}
+
+/// Whether a destroyed unit falls apart as the original's model of it plays, rather than
+/// flying to pieces as ours does.
+pub fn falls_apart(unit: &Unit) -> bool {
+    unit.kind != UnitKind::Infantry && falling(unit).is_some()
+}
+
+/// Draws a destroyed building, tower or machine falling apart where it stood, as its model
+/// plays its `Explode` run once through: a building's destroyed model, a machine's own. False
+/// if there is no such run, or it is over.
+pub(super) fn draw_ruin(canvas: &mut Canvas, ruin: &Ruin, team: [f32; 3]) -> bool {
+    let Some((shape, ranges)) = falling(&ruin.unit) else {
         return false;
     };
     let Some(frame) = once(ranges, (ruin.age * FRAMES_PER_SECOND) as usize) else {
@@ -4665,6 +4725,43 @@ mod tests {
         }
         assert_eq!(normals[2], [0.0, 1.0, 0.0]);
         assert_eq!(normals[3], [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_buzzsaw_on_its_way_is_heard_sawing_but_not_firing() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        let mut saw = Unit::for_test(1000.0, 1000.0, UnitKind::Vehicle);
+        saw.role = Role::HkBuzzsaw;
+        saw.destination = (5000.0, 1000.0);
+        saw.heading = 0.0;
+        assert!(saw.is_moving() && saw.turning_on_the_spot().is_none());
+        let heard: Vec<String> = (0..120)
+            .flat_map(|step| unit_sounds(&saw, step as f32 / 30.0, (step + 1) as f32 / 30.0))
+            .map(|(_, name)| name)
+            .collect();
+        assert!(heard.iter().any(|name| name == "BuzzMoving"), "{heard:?}");
+        assert!(!heard.iter().any(|name| name.contains("MG")), "{heard:?}");
+        saw.destination = (saw.x, saw.z);
+        let still: Vec<_> = (0..60)
+            .flat_map(|step| unit_sounds(&saw, step as f32 / 30.0, (step + 1) as f32 / 30.0))
+            .collect();
+        assert!(!still.iter().any(|(_, name)| name == "BuzzMoving"));
+        // Destroyed, it falls apart as its own model plays its Explode run.
+        let mut canvas = Canvas::default();
+        assert!(falls_apart(&saw));
+        assert!(draw_ruin(
+            &mut canvas,
+            &Ruin {
+                unit: saw,
+                age: 0.1
+            },
+            [1.0; 3]
+        ));
+        assert!(!canvas.objects.is_empty());
     }
 
     #[test]

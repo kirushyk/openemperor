@@ -3723,6 +3723,7 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
     } = *posed;
     let pivot = shape.pivot.unwrap_or_default();
     let mut veils = Vec::new();
+    let mut screens = Vec::new();
     let mut model = Model::new(canvas, body);
     // A part shows if what it is in does, a set-up gun only once set up.
     let mut shown: Vec<bool> = Vec::with_capacity(shape.parts.len());
@@ -3787,6 +3788,12 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
                     ..WorldVertex::shiny((x, y, z), place.normal(normals[n]), [1.0; 3], 0.0)
                 }
             }));
+            // A skin seen through, a part that bends as a sandworm's does, hides what is inside
+            // it, as the original writes its depth; dust and sand clouds about a model hide
+            // nothing.
+            if part.bending.is_some() && veil.shows == Shows::Lit {
+                screens.extend_from_slice(&veils[veils.len() - 3..]);
+            }
         }
         for (f, face) in part.faces.iter().enumerate() {
             let color = std::array::from_fn(|i| face.color[i] + face.team * team[i]);
@@ -3817,9 +3824,6 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
             );
         }
     }
-    // The original writes the depth of a model's parts seen through, in the order of its parts,
-    // so that its skin hides what is inside it, as a sandworm's does its jaw.
-    let screens = veils.iter().filter(|v| v.level == LIT_SEEN_THROUGH);
     canvas.screens.extend(screens);
     canvas.decals.extend(veils);
 }

@@ -2148,7 +2148,11 @@ impl mission::Battle for Game {
         for &index in &team {
             units::send_to_spot(&mut self.units, index, to, terrain);
         }
-        units::arrive_together(&mut self.units, &team);
+        let ids: Vec<u32> = team.iter().map(|&i| self.units[i].id).collect();
+        self.script_teams
+            .retain(|other| !other.iter().any(|id| ids.contains(id)));
+        self.script_teams.push(ids);
+        self.keep_teams_abreast();
     }
 
     fn hunt(&mut self, side: i32) {
@@ -2688,10 +2692,20 @@ impl Game {
         }
     }
 
-    /// The units of the script's sides that it has given orders to.
+    /// The units of the script's sides that the computer does not run: those of a side it has
+    /// given orders to, and those of a side it has not handed to the computer at all, which
+    /// stand waiting for its orders, as the original's sides do until a script gives them an
+    /// AI (0x4283f0).
     fn on_script_orders(&self) -> Vec<u32> {
-        let ordered = |u: &&Unit| self.script_ordered.iter().any(|&s| self.is_of_side(u, s));
-        self.units.iter().filter(ordered).map(|u| u.id).collect()
+        let held = |u: &&Unit| {
+            self.script_side_of
+                .iter()
+                .find(|&&(id, _)| id == u.id)
+                .is_some_and(|&(_, side)| {
+                    self.script_ordered.contains(&side) || !self.script_ai.contains(&side)
+                })
+        };
+        self.units.iter().filter(held).map(|u| u.id).collect()
     }
 
     /// Hands a script's side to the computer to run.
@@ -2828,6 +2842,8 @@ pub struct Game {
     script_ai: Vec<i32>,
     /// The script's sides it has given orders to, see `under_orders`.
     script_ordered: Vec<i32>,
+    /// The teams a script has sent somewhere, by their units' ids, kept abreast on the way.
+    script_teams: Vec<Vec<u32>>,
     /// The text things show under the cursor in place of their names, by the number of an
     /// object tip, as the script gave them.
     script_tips: Vec<(u32, u16)>,
@@ -2997,6 +3013,7 @@ impl Game {
             script_leaving: Vec::new(),
             script_ai: Vec::new(),
             script_ordered: Vec::new(),
+            script_teams: Vec::new(),
             script_tips: Vec::new(),
             script_colors: Vec::new(),
             radar_given: false,
@@ -5296,6 +5313,7 @@ impl Game {
         self.script_leaving.clear();
         self.script_ai.clear();
         self.script_ordered.clear();
+        self.script_teams.clear();
         self.script_tips.clear();
         self.script_colors.clear();
         self.radar_given = false;
@@ -5914,8 +5932,24 @@ impl Game {
     }
 
     /// Moves the battle's world on by `dt`: its units, shots, bases and what the opponents do.
+    /// Paces each team a script has sent somewhere, as it goes, so that all of it gets there
+    /// at once, those held up on the way the others waiting for: the original moves such a
+    /// side as one team (0x44efc0). A team all there, or gone, is let be.
+    fn keep_teams_abreast(&mut self) {
+        let units = &mut self.units;
+        self.script_teams.retain(|ids| {
+            let team: Vec<usize> = (0..units.len())
+                .filter(|&i| units[i].alive && ids.contains(&units[i].id))
+                .collect();
+            // There, it is paced no more.
+            units::arrive_together(units, &team);
+            team.iter().any(|&i| units[i].is_moving())
+        });
+    }
+
     fn advance_world(&mut self, dt: f32) {
         let terrain = battlefield::terrain(self.battle_map);
+        self.keep_teams_abreast();
         units::advance(&mut self.units, terrain, &self.teams, dt);
         self.leave_the_map();
         units::tend_harvesters(&mut self.units, terrain, &mut self.money, dt);
@@ -7603,6 +7637,54 @@ mod tests {
         game.send(side, to);
         assert!(game.ai_runs(1));
         assert_eq!(game.on_script_orders(), [sent.unwrap()]);
+    }
+
+    #[test]
+    fn what_a_script_puts_down_waits_for_its_orders_till_its_side_is_given_to_the_computer() {
+        use mission::Battle;
+        let mut game = in_battle();
+        game.script = Some(Script::new(&[]));
+        let (waiting, run) = (game.new_side(), game.new_side());
+        for side in [waiting, run] {
+            game.relate(side, 0, true);
+        }
+        let (x, z) = game.home;
+        let idle = game.place(waiting, 2, (x + 1500.0, z + 1500.0), 0).unwrap();
+        let ruled = game.place(run, 2, (x + 1500.0, z + 1800.0), 0).unwrap();
+        game.ai_control(run);
+        assert!(game.ai_runs(1), "the computer runs the owner of both");
+        assert_eq!(
+            game.on_script_orders(),
+            [idle],
+            "but not the side it was not given"
+        );
+        assert!(!game.on_script_orders().contains(&ruled));
+    }
+
+    #[test]
+    fn a_team_a_script_sends_keeps_abreast_and_is_let_go_once_there() {
+        use mission::Battle;
+        let mut game = in_battle();
+        game.script = Some(Script::new(&[]));
+        let side = game.new_side();
+        game.relate(side, 0, true);
+        let (x, z) = game.home;
+        let near = game.place(side, 2, (x + 1500.0, z + 1500.0), 0).unwrap();
+        let far = game.place(side, 2, (x + 1500.0, z + 1900.0), 0).unwrap();
+        game.send(side, (x + 2500.0, z + 1500.0));
+        let unit = |game: &Game, id| *game.units.iter().find(|u| u.id == id).unwrap();
+        let left = |u: Unit| (u.destination.0 - u.x).hypot(u.destination.1 - u.z) / u.speed();
+        assert!((left(unit(&game, near)) - left(unit(&game, far))).abs() < 0.01);
+        // Held up on the way, the other waits for it.
+        let held = game.units.iter().position(|u| u.id == far).unwrap();
+        game.units[held].x -= 300.0;
+        game.keep_teams_abreast();
+        assert!((left(unit(&game, near)) - left(unit(&game, far))).abs() < 0.01);
+        for _ in 0..2000 {
+            game.update(0.05);
+        }
+        assert!(game.script_teams.is_empty(), "there, it is let be");
+        assert!(!unit(&game, near).is_moving());
     }
 
     #[test]

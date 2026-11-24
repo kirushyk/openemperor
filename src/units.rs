@@ -5299,16 +5299,16 @@ pub fn send_to_spot(units: &mut [Unit], index: usize, point: (f32, f32), terrain
 
 /// Paces these on the ground so that all come to where they are headed at once, the slowest
 /// at its own speed: a side the script sends somewhere goes as one team (0x44efc0), closing
-/// up on the way.
+/// up on the way. Those there already, or flying, go at their own pace.
 pub fn arrive_together(units: &mut [Unit], team: &[usize]) {
+    for &i in team {
+        units[i].pace = None;
+    }
     let walking: Vec<usize> = team
         .iter()
         .copied()
-        .filter(|&i| !units[i].keeps_to_the_air())
+        .filter(|&i| !units[i].keeps_to_the_air() && units[i].is_moving())
         .collect();
-    for &i in &walking {
-        units[i].pace = None;
-    }
     let way = |unit: &Unit| (unit.destination.0 - unit.x).hypot(unit.destination.1 - unit.z);
     let longest = walking
         .iter()
@@ -9043,7 +9043,7 @@ pub struct Worms {
     /// The signs that came up since they were last heard.
     heard: Vec<usize>,
     repelling: Vec<usize>,
-    updates: u32,
+    pub updates: u32,
     owed: f32,
     random: u32,
 }

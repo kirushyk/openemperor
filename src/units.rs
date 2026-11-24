@@ -206,13 +206,22 @@ const REFINERY_PADS: [(Faction, [(f32, f32); 3]); 3] = [
         [(-121.68, 15.25), (-0.93, 54.31), (122.47, 16.12)],
     ),
 ];
-/// Where a harvester stands to unload on a refinery's middle pad, as (across, ahead) like the
-/// pads: the middle of the six lights each house's model rings that pad with, past the foot of
-/// its ramp, so that its back only comes up to the ramp.
-const MIDDLE_DOCKS: [(Faction, (f32, f32)); 3] = [
-    (Faction::Atreides, (0.43, 83.96)),
-    (Faction::Harkonnen, (0.17, 81.9)),
-    (Faction::Ordos, (0.52, 81.52)),
+/// Where a harvester stands to unload on each of a refinery's pads, left, middle and right, as
+/// (across, ahead) like the pads: the middle of the six lights each house's model rings the
+/// pad with, the side ones slid out, so that its back only comes up to the refinery.
+const DOCKS: [(Faction, [(f32, f32); 3]); 3] = [
+    (
+        Faction::Atreides,
+        [(-134.8, 18.68), (0.43, 83.96), (135.5, 16.03)],
+    ),
+    (
+        Faction::Harkonnen,
+        [(-134.8, 18.68), (0.17, 81.9), (135.5, 16.03)],
+    ),
+    (
+        Faction::Ordos,
+        [(-134.8, 28.05), (0.52, 81.52), (135.5, 25.4)],
+    ),
 ];
 /// How far each of a refinery's pads is turned from straight ahead: the side ones 54 degrees
 /// out, as the models have them.
@@ -4282,17 +4291,15 @@ impl Unit {
         (self.x + x, self.z + z)
     }
 
-    /// Where a harvester stands on each of a refinery's pads: the middle of a side pad, and
-    /// out past the ramp on the middle one, the one it is built with.
+    /// Where a harvester stands on each of a refinery's pads, amid the pad's lights.
     pub fn refinery_pads(&self) -> [(f32, f32); 3] {
+        let docks = DOCKS
+            .iter()
+            .find(|&&(of, _)| of == self.house)
+            .unwrap_or(&DOCKS[0])
+            .1;
         std::array::from_fn(|pad| {
-            let middle = MIDDLE_DOCKS
-                .iter()
-                .find(|&&(of, _)| of == self.house)
-                .filter(|_| pad == REFINERY_PAD_ORDER[0])
-                .map(|&(_, dock)| dock);
-            let at = middle.unwrap_or_else(|| refinery_pad(self.house, pad).0);
-            let (x, z) = self.facing.turned(at);
+            let (x, z) = self.facing.turned(docks[pad]);
             (self.x + x, self.z + z)
         })
     }
@@ -9617,9 +9624,14 @@ mod tests {
                 (81.0..85.0).contains(&out),
                 "{house:?}: amid its pad's lights, {out}"
             );
-            let side = refinery_pad(house, 0).0;
-            let (sx, sz) = refinery.facing.turned(side);
-            assert_eq!(docks[0], (1000.0 + sx, 1000.0 + sz), "a side pad's middle");
+            // Out along a side pad from its middle too, amid its lights.
+            let ((px, pz), (wx, wz)) = refinery_pad(house, 0);
+            let (dx, dz) = (DOCKS[0].1[0].0 - px, DOCKS[0].1[0].1 - pz);
+            assert!(
+                dx * wx + dz * wz > 10.0,
+                "{house:?}: past the slid pad's middle"
+            );
+            assert_ne!(docks[0], docks[2]);
         }
     }
 

@@ -5116,7 +5116,14 @@ mod tests {
                     }
                     middles
                 };
-                let docks = refinery.refinery_pads();
+                // Each pad's middle, slid out: a harvester stands on it, further out amid its
+                // lights.
+                let docks: [(f32, f32); 3] = std::array::from_fn(|pad| {
+                    let (x, z) = refinery
+                        .facing
+                        .turned(crate::units::refinery_pad(house, pad).0);
+                    (refinery.x + x, refinery.z + z)
+                });
                 let near = |(x, z): (f32, f32), (dx, dz): (f32, f32)| (x - dx).hypot(z - dz) < 3.0;
                 let tucked = pads(&refinery);
                 assert!(

@@ -263,9 +263,11 @@ piece for how it joins its owner's walls beside it. Not done yet:
 
 - **What follows the original**: its `CAMERA.INI`. The camera stands 1290 from what it looks
   at, divided by its zoom, which goes from 0.5 out to 1.25 in. It looks 50° down, turned 45°,
-  and a battle opens from 0.35 out, turning 45° on its way in over 4 seconds.
+  and a battle opens from 0.35 out, turning 45° on its way in over 4 seconds. Its field of
+  view is the original's own (GAME.EXE 0x575d39, 0x41ff2f): a focal length of 1000 pixels on
+  a 640-wide screen, scaled with the width, so it sees about 35.5° across on any screen, and
+  down that angle scaled by the screen's height over its width.
 - **Not known yet**:
-  - its field of view: ours is about 40° from top to bottom;
   - the keys the original turns and resets the camera with. Its commands are Rotate Left,
     Rotate Right and Reset Camera, but their default keys are not in a text file. We use `,`
     and `.` to turn by 15° and `/` to reset, and two fingers turning on a trackpad;

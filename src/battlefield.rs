@@ -66,8 +66,11 @@ const ZOOM_PER_NOTCH: f32 = 0.05;
 const TURN_PER_PRESS_DEGREES: f32 = 15.0;
 /// How quickly the camera catches up with the wheel and the keys; higher is snappier.
 const ZOOM_EASING: f32 = 10.0;
-/// Vertical field of view, as the tangent of half its angle (about 40 degrees in total).
-const HALF_FOV_TAN: f32 = 0.364;
+/// The original's battlefield camera (0x575d39) has a focal length of 1000 pixels on a
+/// 640-pixel-wide screen, as long as the screen is wide. Its projection (0x41ff2f) then sees
+/// across `atan(320 / 1000)` to either side, about 35.5 degrees in all whatever the screen,
+/// and down that angle as many times smaller as the screen is wider than it is tall.
+const FOCAL_PER_WIDTH: f32 = 1000.0 / 640.0;
 const NEAR: f32 = 45.25;
 /// Nothing is farther than this from the camera.
 const FAR: f32 = 22630.0;
@@ -1353,6 +1356,16 @@ impl Camera {
     }
 }
 
+/// The focal lengths across and down for a screen this big, as the original's projection has
+/// them: across from its focal length, down from the angle across scaled to the screen.
+fn focal_lengths(width: f32, height: f32) -> (f32, f32) {
+    let (width, height) = (width.max(1.0), height.max(1.0));
+    let across = width * FOCAL_PER_WIDTH;
+    let half_across = (width / 2.0 / across).atan();
+    let half_down = half_across * height / width;
+    (across, height / 2.0 / half_down.tan())
+}
+
 /// A camera pose ready for projecting, for one frame on one screen.
 pub struct View {
     position: [f32; 3],
@@ -1363,7 +1376,8 @@ pub struct View {
     /// rolls.
     forward: [f32; 2],
     up: [f32; 2],
-    focal: f32,
+    /// How many pixels across and down a point one unit aside sees at one unit deep.
+    focal: (f32, f32),
     center: (f32, f32),
 }
 
@@ -1378,7 +1392,7 @@ impl View {
             down,
             forward: [-sin, -cos],
             up: [cos, -sin],
-            focal: height / (2.0 * HALF_FOV_TAN),
+            focal: focal_lengths(width, height),
             center: (width / 2.0, height / 2.0),
         }
     }
@@ -1386,7 +1400,7 @@ impl View {
     /// What the backend places the world with, by columns. It lands on the same pixels as
     /// `project`, with depth from 0 at the near limit to 1 at the far one.
     pub fn matrix(&self) -> [f32; 16] {
-        let (sx, sy) = (self.focal / self.center.0, self.focal / self.center.1);
+        let (sx, sy) = (self.focal.0 / self.center.0, self.focal.1 / self.center.1);
         let [px, py, pz] = self.position;
         let (a, b) = depth_terms();
         let [f0, f1] = self.forward;
@@ -1528,8 +1542,8 @@ impl View {
 
     fn to_screen(&self, side: f32, up: f32, depth: f32) -> (f32, f32) {
         (
-            self.center.0 + self.focal * side / depth,
-            self.center.1 - self.focal * up / depth,
+            self.center.0 + self.focal.0 * side / depth,
+            self.center.1 - self.focal.1 * up / depth,
         )
     }
 
@@ -1542,7 +1556,7 @@ impl View {
         }
         let depth = depth.max(NEAR);
         let (px, py) = self.to_screen(side, up, depth);
-        let pixels = self.focal * radius / depth;
+        let pixels = self.focal.0.max(self.focal.1) * radius / depth;
         let (width, height) = (self.center.0 * 2.0, self.center.1 * 2.0);
         let on = px + pixels >= 0.0
             && px - pixels <= width
@@ -1643,8 +1657,8 @@ impl View {
 
     /// The world (x, z) at some height under a screen point; `None` above the horizon.
     fn plane_at(&self, screen_x: f32, screen_y: f32, height: f32) -> Option<(f32, f32)> {
-        let side = (screen_x - self.center.0) / self.focal;
-        let lift = (self.center.1 - screen_y) / self.focal;
+        let side = (screen_x - self.center.0) / self.focal.0;
+        let lift = (self.center.1 - screen_y) / self.focal.1;
         let ray_y = self.forward[0] + lift * self.up[0];
         let ray_back = self.forward[1] + lift * self.up[1];
         if ray_y >= 0.0 {

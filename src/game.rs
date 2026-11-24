@@ -3670,7 +3670,7 @@ impl Game {
 
     /// Drops a crate now and then somewhere on the ground nobody stands on.
     fn drop_crate(&mut self, dt: f32) {
-        const CLEAR: f32 = 113.1;
+        const CLEAR: f32 = 200.0;
         let terrain = battlefield::terrain(self.battle_map);
         self.crate_wait -= dt;
         if self.crate_wait <= 0.0 {
@@ -8831,7 +8831,11 @@ mod tests {
     fn the_superweapon_recharges_and_starts_ready_each_battle() {
         let mut game = in_battle();
         pick_superweapon(&mut game);
-        click_at(&mut game, 400.0, H - 300.0);
+        // Far from the player's own palace, which would go with it.
+        let (x, z) = beside((game.camera.x, game.camera.z), -1500.0);
+        game.camera.look_at(x, z);
+        game.update_fog();
+        click_at(&mut game, W / 2.0, H / 2.0);
         assert!(game.strike_recharge > 0.0);
         let cell = game.superweapon_cell().unwrap();
         click_hud(&mut game, Action::BuildCell(cell));
@@ -9283,12 +9287,45 @@ mod tests {
         game.handle(Event::MouseUp);
     }
 
-    /// A box around the player's first group, which starts at the middle of the screen.
+    /// A box around the player's first group, which starts at the middle of the screen. A
+    /// box picks what is in the rectangle on the ground between its corners, so it is dragged
+    /// between the corners of the group's own rectangle there, with room to spare.
     fn around_first_group() -> ((f32, f32), (f32, f32)) {
-        (
-            (W / 2.0 - 480.0, H / 2.0 - 480.0),
-            (W / 2.0 + 480.0, H / 2.0 + 480.0),
-        )
+        let [north_west, _, south_east, _] = first_group_corners();
+        (north_west, south_east)
+    }
+
+    /// Where the corners of the player's first group's rectangle on the ground, with room to
+    /// spare, are seen: going round it from its least across and down.
+    fn first_group_corners() -> [(f32, f32); 4] {
+        const ROOM: f32 = 30.0;
+        let game = in_battle();
+        let view = game.view();
+        let terrain = battlefield::terrain(game.battle_map);
+        let near = |u: &&Unit| (u.x - game.camera.x).hypot(u.z - game.camera.z) < 600.0;
+        let on_ground: Vec<(f32, f32)> = game
+            .units
+            .iter()
+            .filter(|u| u.owner == 0 && u.is_selected_in_groups() && !u.kind.is_building())
+            .filter(near)
+            .map(|u| game.camera.across_and_down(u.x, u.z))
+            .collect();
+        let least =
+            |pick: fn(&(f32, f32)) -> f32| on_ground.iter().map(pick).fold(f32::MAX, f32::min);
+        let most =
+            |pick: fn(&(f32, f32)) -> f32| on_ground.iter().map(pick).fold(f32::MIN, f32::max);
+        let corner = |across: f32, down: f32| {
+            let (x, z) = game.camera.from_across_and_down(across, down);
+            view.project(x, terrain.height_at(x, z), z).unwrap()
+        };
+        let (west, north) = (least(|p| p.0) - ROOM, least(|p| p.1) - ROOM);
+        let (east, south) = (most(|p| p.0) + ROOM, most(|p| p.1) + ROOM);
+        [
+            corner(west, north),
+            corner(east, north),
+            corner(east, south),
+            corner(west, south),
+        ]
     }
 
     #[test]
@@ -9959,7 +9996,7 @@ mod tests {
 
     fn enemy_beside_first_group(game: &mut Game) -> (usize, (f32, f32)) {
         let index = game.units.iter().position(|u| u.owner == 1).unwrap();
-        let (x, z) = beside((game.camera.x, game.camera.z), 271.5);
+        let (x, z) = room_for_an_enemy(game);
         let unit = &mut game.units[index];
         (unit.x, unit.z, unit.destination) = (x, z, (x, z));
         let unit = game.units[index];
@@ -10051,7 +10088,8 @@ mod tests {
         let bullseye = |g: &Game| line_vertices(g, crate::render::ATTACK_CURSOR);
         assert!(bullseye(&game) > 0, "and it shows");
 
-        game.handle(Event::MouseMove(W / 2.0 - 800.0, H / 2.0 + 300.0));
+        let (cx, cy) = clear_spot_on_screen();
+        game.handle(Event::MouseMove(cx, cy));
         assert!(!game.cursor_means_attack(), "not over bare ground");
         assert_eq!(bullseye(&game), 0);
 
@@ -10176,7 +10214,8 @@ mod tests {
             "selected again, the target shows again"
         );
 
-        click_at(&mut game, W / 2.0 - 800.0, H / 2.0 + 300.0);
+        let (cx, cy) = clear_spot_on_screen();
+        click_at(&mut game, cx, cy);
         assert_eq!(line_vertices(&game, red), 0);
         assert!(
             line_vertices(&game, green) > 0,
@@ -10365,7 +10404,7 @@ mod tests {
     fn an_enemy_tower_can_be_clicked_and_destroyed_and_counts_as_a_building() {
         let mut game = in_battle();
         let tower = tower_of(&game, 1);
-        let (x, z) = beside((game.camera.x, game.camera.z), 271.5);
+        let (x, z) = beside((game.camera.x, game.camera.z), -271.5);
         (
             game.units[tower].x,
             game.units[tower].z,
@@ -12015,7 +12054,8 @@ mod tests {
             .unwrap();
         click_at(&mut game, x, y);
         assert!(game.units[before].selected);
-        click_at(&mut game, W / 2.0 - 800.0, H / 2.0 + 300.0);
+        let (cx, cy) = clear_spot_on_screen();
+        click_at(&mut game, cx, cy);
         assert!(game.units[before].is_moving());
     }
 
@@ -12075,7 +12115,7 @@ mod tests {
         // Disarmed, tough enough to outlast the player's own fire, and moved into view.
         game.units[tower].cooldown = 1e9;
         game.units[tower].health = 1e9;
-        let (x, z) = beside((game.camera.x, game.camera.z), 271.5);
+        let (x, z) = beside((game.camera.x, game.camera.z), -271.5);
         (
             game.units[tower].x,
             game.units[tower].z,
@@ -12288,7 +12328,8 @@ mod tests {
         assert_eq!(game.tip(), Some("Infantry"), "and enemies");
         assert!(!crate::render::build(&game).is_empty());
 
-        game.handle(Event::MouseMove(W / 2.0 - 800.0, H / 2.0 + 300.0));
+        let (cx, cy) = clear_spot_in(&mut game);
+        game.handle(Event::MouseMove(cx, cy));
         assert_eq!(game.tip(), None, "bare ground");
     }
 
@@ -12746,8 +12787,80 @@ mod tests {
         assert!(sand(&in_menu()) > sand(&game), "only the main menu has it");
     }
 
+    /// Where on the ground an enemy can stand to be pointed at on its own: seen on the screen
+    /// away from its edges and the HUD, on open ground, clear of what else is seen there and
+    /// of where `clear_spot_on_screen` is.
+    fn room_for_an_enemy(game: &Game) -> (f32, f32) {
+        // How far it is seen from anything else, and from the clear spot, in pixels.
+        const APART: f32 = 160.0;
+        let view = game.view();
+        let terrain = battlefield::terrain(game.battle_map);
+        let clear = clear_spot_on_screen();
+        let seen: Vec<(f32, f32)> = game
+            .units
+            .iter()
+            .filter(|u| u.alive)
+            .filter_map(|u| view.project(u.x, u.pick_height(), u.z))
+            .collect();
+        let wanted = (W / 2.0 + 300.0, H / 2.0 - 300.0);
+        let mut spots: Vec<(f32, f32)> = (4..45)
+            .flat_map(|i| (3..27).map(move |j| (i as f32 * W / 48.0, j as f32 * H / 30.0)))
+            .filter(|&(x, y)| !hud::covers(x, y, W, H))
+            .filter(|&(x, y)| (x - clear.0).hypot(y - clear.1) > APART)
+            .filter(|&(x, y)| seen.iter().all(|&(sx, sy)| (sx - x).hypot(sy - y) > APART))
+            .collect();
+        spots.sort_by(|a, b| {
+            let far = |p: &(f32, f32)| (p.0 - wanted.0).hypot(p.1 - wanted.1);
+            far(a).total_cmp(&far(b))
+        });
+        spots
+            .into_iter()
+            .filter_map(|(x, y)| view.ground_at(x, y))
+            .find(|&(x, z)| terrain.can_walk(x, z))
+            .expect("room for an enemy on the screen")
+    }
+
+    /// A point on the screen over open ground, away from the HUD and well away from
+    /// everything on the map: as near as there is one to the lower left of the middle.
     fn clear_spot_on_screen() -> (f32, f32) {
-        (W / 2.0 - 800.0, H / 2.0 + 300.0)
+        clear_spot_in(&mut in_battle())
+    }
+
+    /// The same in this battle, as it is seen now, where the cursor also picks nothing.
+    fn clear_spot_in(game: &mut Game) -> (f32, f32) {
+        // How far it is from anything on the map, past that thing's own reach.
+        const CLEAR: f32 = 200.0;
+        let view = game.view();
+        let wanted = (W / 2.0 - 800.0, H / 2.0 + 300.0);
+        let terrain = battlefield::terrain(game.battle_map);
+        // Kept off the screen's edges, where the cursor scrolls.
+        let mut spots: Vec<(f32, f32)> = (4..45)
+            .flat_map(|i| (3..27).map(move |j| (i as f32 * W / 48.0, j as f32 * H / 30.0)))
+            .filter(|&(x, y)| !hud::covers(x, y, W, H))
+            .collect();
+        spots.sort_by(|a, b| {
+            let far = |p: &(f32, f32)| (p.0 - wanted.0).hypot(p.1 - wanted.1);
+            far(a).total_cmp(&far(b))
+        });
+        let open: Vec<(f32, f32)> = spots
+            .into_iter()
+            .filter(|&(x, y)| {
+                view.ground_at(x, y).is_some_and(|(gx, gz)| {
+                    terrain.can_walk(gx, gz)
+                        && game
+                            .units
+                            .iter()
+                            .all(|u| (u.x - gx).hypot(u.z - gz) > CLEAR + u.radius())
+                })
+            })
+            .collect();
+        let mouse = game.mouse;
+        let found = open.into_iter().find(|&spot| {
+            game.mouse = spot;
+            game.unit_near_cursor(|_| true).is_none()
+        });
+        game.mouse = mouse;
+        found.expect("a clear spot on the screen")
     }
 
     /// A point on the screen over rock clear enough for a building, away from the HUD.
@@ -13107,7 +13220,7 @@ mod tests {
         game.units.insert(enemy, unit);
 
         select_first_group(&mut game);
-        let (x, z) = beside((game.camera.x, game.camera.z), 271.5);
+        let (x, z) = beside((game.camera.x, game.camera.z), -271.5);
         let unit = &mut game.units[enemy];
         (unit.x, unit.z, unit.destination, unit.cooldown) = (x, z, (x, z), 1e9);
         let unit = game.units[enemy];
@@ -13268,15 +13381,13 @@ mod tests {
         select_first_group(&mut game);
 
         // A box around nothing.
-        shift_drag_select(
-            &mut game,
-            (W / 2.0 - 800.0, H / 2.0 + 300.0),
-            (W / 2.0 - 700.0, H / 2.0 + 400.0),
-        );
+        let (cx, cy) = clear_spot_on_screen();
+        shift_drag_select(&mut game, (cx - 50.0, cy - 50.0), (cx + 50.0, cy + 50.0));
         assert_eq!(selected_count(&game), FIRST_GROUP);
 
         // A click on bare ground.
-        game.handle(Event::MouseMove(W / 2.0 - 800.0, H / 2.0 + 300.0));
+        let (cx, cy) = clear_spot_on_screen();
+        game.handle(Event::MouseMove(cx, cy));
         game.handle(Event::MouseDown);
         game.handle(Event::ShiftMouseUp);
         assert_eq!(selected_count(&game), FIRST_GROUP);
@@ -13314,13 +13425,8 @@ mod tests {
 
     #[test]
     fn a_box_works_dragged_in_any_direction() {
-        let (a, b) = around_first_group();
-        for (from, to) in [
-            (a, b),
-            (b, a),
-            ((a.0, b.1), (b.0, a.1)),
-            ((b.0, a.1), (a.0, b.1)),
-        ] {
+        let [a, b, c, d] = first_group_corners();
+        for (from, to) in [(a, c), (c, a), (d, b), (b, d)] {
             let mut game = in_battle();
             drag_select(&mut game, from, to);
             assert_eq!(selected_count(&game), FIRST_GROUP);
@@ -13405,7 +13511,7 @@ mod tests {
     fn a_click_sends_the_selected_units_to_separate_spots_there() {
         let mut game = in_battle();
         select_first_group(&mut game);
-        let clicked = (W / 2.0 - 800.0, H / 2.0 + 300.0);
+        let clicked = clear_spot_on_screen();
         let target = game.view().ground_at(clicked.0, clicked.1).unwrap();
         click_at(&mut game, clicked.0, clicked.1);
         assert_eq!(selected_count(&game), FIRST_GROUP, "they stay selected");
@@ -13450,7 +13556,7 @@ mod tests {
         let mut game = in_battle();
         select_first_group(&mut game);
         game.camera.zoom_by(4.0);
-        let clicked = (W / 2.0 - 800.0, H / 2.0 + 300.0);
+        let clicked = clear_spot_on_screen();
         game.handle(Event::MouseMove(clicked.0, clicked.1));
         game.handle(Event::MouseDown);
         game.update(0.05);
@@ -13463,7 +13569,8 @@ mod tests {
     fn the_right_button_deselects_and_units_keep_their_orders() {
         let mut game = in_battle();
         select_first_group(&mut game);
-        click_at(&mut game, W / 2.0 - 800.0, H / 2.0 + 300.0);
+        let (cx, cy) = clear_spot_on_screen();
+        click_at(&mut game, cx, cy);
         let sent: Vec<(f32, f32)> = game.units.iter().map(|u| u.destination).collect();
 
         game.handle(Event::RightDown);
@@ -13511,7 +13618,8 @@ mod tests {
     #[test]
     fn a_click_with_nothing_selected_sends_nobody() {
         let mut game = in_battle();
-        click_at(&mut game, W / 2.0 - 800.0, H / 2.0 + 300.0);
+        let (cx, cy) = clear_spot_on_screen();
+        click_at(&mut game, cx, cy);
         assert!(
             game.units
                 .iter()
@@ -13561,7 +13669,8 @@ mod tests {
     fn units_stand_still_while_the_game_is_paused() {
         let mut game = in_battle();
         select_first_group(&mut game);
-        click_at(&mut game, W / 2.0 - 800.0, H / 2.0 + 300.0);
+        let (cx, cy) = clear_spot_on_screen();
+        click_at(&mut game, cx, cy);
         game.handle(Event::KeyDown(Key::Escape));
         let before: Vec<(f32, f32)> = game.units.iter().map(|u| (u.x, u.z)).collect();
         game.update(1.0);
@@ -13573,7 +13682,8 @@ mod tests {
     fn units_keep_going_when_the_screen_scrolls_away_or_they_are_deselected() {
         let mut game = in_battle();
         select_first_group(&mut game);
-        click_at(&mut game, W / 2.0 - 800.0, H / 2.0 + 300.0);
+        let (cx, cy) = clear_spot_on_screen();
+        click_at(&mut game, cx, cy);
         drag_select(&mut game, (200.0, H - 400.0), (500.0, H - 200.0));
         assert_eq!(selected_count(&game), 0);
         let walking = game

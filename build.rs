@@ -32,6 +32,7 @@ fn main() {
 }
 
 fn build_macos(out: &Path) {
+    embed_shaders(out);
     let obj = out.join("macos_metal.o");
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
         "aarch64" => "arm64",
@@ -46,7 +47,9 @@ fn build_macos(out: &Path) {
             "-Wall",
             "-Wextra",
         ])
-        .args(["-arch", arch, "-mmacosx-version-min=11.0", "-Ishim", "-o"])
+        .args(["-arch", arch, "-mmacosx-version-min=11.0", "-Ishim", "-I"])
+        .arg(out)
+        .arg("-o")
         .arg(&obj));
     let movie = out.join("movie_ffmpeg.o");
     let ffmpeg = ffmpeg_flags();
@@ -77,6 +80,19 @@ fn build_macos(out: &Path) {
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
+}
+
+/// Writes the Metal shaders out as a C string the shim compiles at startup, as
+/// `kShaderSource` in `macos_shaders.h`.
+fn embed_shaders(out: &Path) {
+    let source = fs::read_to_string("shim/shaders/macos.metal").unwrap();
+    let mut header = String::from("static const char kShaderSource[] =\n");
+    for line in source.lines() {
+        let escaped = line.replace('\\', "\\\\").replace('"', "\\\"");
+        writeln!(header, "    \"{escaped}\\n\"").unwrap();
+    }
+    header.push_str("    ;\n");
+    fs::write(out.join("macos_shaders.h"), header).unwrap();
 }
 
 /// Where FFmpeg's headers and libraries are, as compiler and linker flags: as pkg-config says,

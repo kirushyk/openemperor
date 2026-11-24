@@ -18,8 +18,8 @@ use crate::units::{
     Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
 };
 use crate::weapons::{
-    BODY_SECONDS, BODY_SINK_SECONDS, Body, Effect, Gun, Made, Noise, REVEAL_SECONDS, SPLAT_SIZE,
-    Splat, Tornado, WeaponKind,
+    BODY_SECONDS, BODY_SINK_SECONDS, Body, Effect, Gun, Made, Noise, REVEAL_SECONDS, Ruin,
+    SPLAT_SIZE, Splat, Tornado, WeaponKind,
 };
 use crate::xbf::{self, Animation, Bending, Image, Object, Sequence, Slide};
 pub(super) use crate::xbf::{point, times};
@@ -983,7 +983,8 @@ const MOVE: &str = "Move";
 const FRAMES_APART: usize = 13;
 /// How many points of its picture a face's color is taken from on each side.
 const SAMPLE_STEPS: usize = 3;
-/// Less of a face than this showing through its picture and it is left out.
+/// Less of a face than this showing through its picture and it is left out, unless its
+/// picture is one with holes.
 const LEAST_COVER: f32 = 0.5;
 
 pub(super) const IDENTITY: [[f32; 4]; 4] = [
@@ -1007,6 +1008,9 @@ struct Original {
     /// What a building or a tower sounds like as it is destroyed, by the name of its whole
     /// model: what its ruin's model plays as it goes up.
     ruins: HashMap<&'static str, Vec<(f32, String)>>,
+    /// The model a building or a tower falls apart with, its destroyed one, by the name of its
+    /// whole one.
+    fallen: HashMap<&'static str, Shape>,
     /// Which of the pictures each house's logo is, by its name.
     logos: HashMap<&'static str, usize>,
     /// Which of the pictures are the frames of the shimmer an invisible unit shows its own
@@ -1660,6 +1664,15 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             (name, DAMAGED.map(shape))
         })
         .collect();
+    let fallen = buildings
+        .iter()
+        .filter_map(|&name| {
+            Some((
+                name,
+                read_shape(&archive, &variant(name, DESTROYED)?, &mut pictures)?,
+            ))
+        })
+        .collect();
     let ruins = buildings
         .iter()
         .filter_map(|&name| {
@@ -1767,6 +1780,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         shapes,
         damaged,
         ruins,
+        fallen,
         symbols,
         logos,
         stealth,
@@ -2467,8 +2481,10 @@ fn to_place([x, y, z]: [f32; 3]) -> [f32; 3] {
 /// A face's color and its share of house color, from points spread over its picture under
 /// it; `None` if the picture is a glow, or mostly shows what is behind it.
 fn paint(face: &xbf::Face, picture: Option<&Picture>) -> Option<([f32; 3], f32)> {
-    let (image, house) = match picture {
-        Some(Picture::Painted { image, team, .. }) => (image, *team),
+    let (image, house, holes) = match picture {
+        Some(Picture::Painted {
+            image, team, holes, ..
+        }) => (image, *team, *holes),
         Some(Picture::Glow { .. } | Picture::SeeThrough { .. }) => return None,
         Some(Picture::Missing) | None => return Some((UNPAINTED, 0.0)),
     };
@@ -2493,7 +2509,9 @@ fn paint(face: &xbf::Face, picture: Option<&Picture>) -> Option<([f32; 3], f32)>
             }
         }
     }
-    if cover < LEAST_COVER * samples {
+    // One painted with holes shows what is not a hole, as a destroyed building's burnt
+    // girders do, however little that is.
+    if cover < LEAST_COVER * samples && !(holes && cover > 0.0) {
         return None;
     }
     Some((color.map(|c| c / cover), team / cover))
@@ -3529,6 +3547,37 @@ pub(super) fn draw_surface_worm(canvas: &mut Canvas, worm: &SurfaceWorm, y: f32,
     draw_posed(canvas, shape, &posed(shape, body, frame, time), [0.0; 3]);
 }
 
+/// Draws a destroyed building or tower falling apart where it stood, as its destroyed model
+/// plays its `Explode` run once through. False if there is no such model, or it is over.
+pub(super) fn draw_ruin(canvas: &mut Canvas, ruin: &Ruin, team: [f32; 3]) -> bool {
+    let Some(shape) = model_name(&ruin.unit).and_then(|name| ORIGINAL.get()?.fallen.get(name))
+    else {
+        return false;
+    };
+    let Some(ranges) = shape
+        .sequences
+        .iter()
+        .find(|sequence| sequence.name == EXPLODE)
+        .map(|sequence| sequence.ranges.as_slice())
+    else {
+        return false;
+    };
+    let Some(frame) = once(ranges, (ruin.age * FRAMES_PER_SECOND) as usize) else {
+        return false;
+    };
+    let (body, head) = places(shape, &ruin.unit);
+    let posed = Posed {
+        body,
+        head,
+        frame,
+        slid: ruin.age * FRAMES_PER_SECOND,
+        worlds: pose_by(shape, 0.0, 0.0, |_| frame),
+        set_up: true,
+    };
+    draw_posed(canvas, shape, &posed, team);
+    true
+}
+
 /// Draws the original's big worm coming up from below, its model played once through.
 pub(super) fn draw_rising_worm(canvas: &mut Canvas, worm: &RisingWorm, y: f32) {
     let Some(shape) = ORIGINAL.get().and_then(|o| o.shapes.get(BIG_WORM)) else {
@@ -3967,7 +4016,10 @@ mod tests {
         while combat.tornados.is_empty() {
             combat.stir_tornados(&terrain, 1.0);
         }
-        assert!(!draw_tornado(&mut canvas, &combat.tornados[0], 0.0));
+        // Other tests may have read the disc's models first.
+        if ORIGINAL.get().is_none() {
+            assert!(!draw_tornado(&mut canvas, &combat.tornados[0], 0.0));
+        }
     }
 
     #[test]
@@ -4609,6 +4661,28 @@ mod tests {
         }
         assert_eq!(normals[2], [0.0, 1.0, 0.0]);
         assert_eq!(normals[3], [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_destroyed_building_falls_apart_as_its_destroyed_model_plays_its_explode_run() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        let mut refinery = Unit::for_test(1000.0, 1000.0, UnitKind::Building);
+        refinery.role = Role::Refinery;
+        let ruin = |age| Ruin {
+            unit: refinery,
+            age,
+        };
+        let mut canvas = Canvas::default();
+        assert!(draw_ruin(&mut canvas, &ruin(0.5), [1.0; 3]));
+        assert!(!canvas.objects.is_empty());
+        assert!(
+            !draw_ruin(&mut Canvas::default(), &ruin(60.0), [1.0; 3]),
+            "and is gone"
+        );
     }
 
     #[test]

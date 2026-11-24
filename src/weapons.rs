@@ -1095,6 +1095,19 @@ impl Strike {
     }
 }
 
+/// A building or a tower destroyed, its model falling apart where it stood.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ruin {
+    /// The building or tower as it was when it was destroyed.
+    pub unit: Unit,
+    /// Seconds since.
+    pub age: f32,
+}
+
+/// The longest a destroyed building's model goes on falling apart: its `Explode` run ends
+/// sooner.
+const RUIN_SECONDS: f32 = 10.0;
+
 /// Ink an inkvine catapult's shell left on the ground. It is only a sight.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Splat {
@@ -1175,6 +1188,8 @@ pub struct Combat {
     pub poison: Vec<PoisonZone>,
     /// The ink an inkvine catapult's shells leave where they land.
     pub splats: Vec<Splat>,
+    /// Buildings and towers destroyed, falling apart.
+    pub ruins: Vec<Ruin>,
     /// What has been heard since they were last taken.
     pub noises: Vec<Noise>,
 }
@@ -1361,6 +1376,16 @@ impl Combat {
 
     /// What is left of a unit going up, more of it the harder it was hit past dead: one blast
     /// that grows with that, and smaller ones around it.
+    /// A building or a tower is destroyed: it falls apart where it stood, as its explosion
+    /// goes up, the harder it was hit past dead the bigger.
+    pub fn fall(&mut self, unit: &Unit) {
+        self.ruins.push(Ruin {
+            unit: *unit,
+            age: 0.0,
+        });
+        self.explode_destroyed(unit.center(), unit.radius() * 2.0, unit.overkill());
+    }
+
     pub fn explode_destroyed(&mut self, at: Point, radius: f32, overkill: f32) {
         const MOST_OVERKILL: f32 = 2.0;
         let overkill = overkill.min(MOST_OVERKILL);
@@ -1773,6 +1798,10 @@ impl Combat {
         self.splats.retain_mut(|splat| {
             splat.age += dt;
             splat.age < SPLAT_SECONDS
+        });
+        self.ruins.retain_mut(|ruin| {
+            ruin.age += dt;
+            ruin.age < RUIN_SECONDS
         });
         self.shatters.retain_mut(|shatter| {
             shatter.age += dt;

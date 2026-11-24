@@ -5019,8 +5019,12 @@ impl Game {
             } else if unit.kind.flies() && !unit.is_grounded() && overkill < OVERKILL_BLOWS_APART {
                 self.combat.shoot_down(unit);
             } else {
-                self.combat
-                    .explode_destroyed(unit.center(), unit.radius() * 2.0, overkill);
+                if unit.kind.is_building() {
+                    self.combat.fall(unit);
+                } else {
+                    self.combat
+                        .explode_destroyed(unit.center(), unit.radius() * 2.0, overkill);
+                }
                 let made = Made::Died {
                     wound: unit.wound,
                     second: false,
@@ -5045,8 +5049,46 @@ impl Game {
                 self.killed.infantry += aboard;
             }
         }
+        // Out of a building destroyed come its soldiers, unless it went up with its side.
+        let survivors: Vec<(Unit, Option<i32>)> = self
+            .units
+            .iter()
+            .filter(|u| {
+                !u.alive
+                    && u.kind.is_building()
+                    && u.wound != units::Wound::Eaten
+                    && !self
+                        .reported_defeated
+                        .get(u.owner)
+                        .copied()
+                        .unwrap_or(false)
+            })
+            .map(|u| (*u, self.script_side(u)))
+            .collect();
         self.units.retain(|u| u.alive);
         units::join_walls(&mut self.units);
+        let terrain = battlefield::terrain(self.battle_map);
+        for (building, side) in survivors {
+            let role = Role::survivor(building.house);
+            for _ in 0..building.role.infantry_when_gone(building.house) {
+                let id = self.next_unit_id;
+                let placed = units::put(
+                    &mut self.units,
+                    terrain,
+                    (building.x, building.z),
+                    (role, building.house),
+                    (building.owner, building.color),
+                    (false, None, units::Anchor::Nearest),
+                    id,
+                );
+                if let Some(placed) = placed {
+                    self.next_unit_id += 1;
+                    if let Some(side) = side.filter(|&side| side != 0) {
+                        self.script_side_of.push((placed, side));
+                    }
+                }
+            }
+        }
         for name in lost_names {
             self.post_chat(format!("{name} lost"));
         }
@@ -5104,6 +5146,16 @@ impl Game {
             if beaten && !self.reported_defeated[owner] {
                 self.reported_defeated[owner] = true;
                 self.post_chat(format!("{} defeated", row.name));
+                // What it has left standing, its windtraps and walls, goes up with it.
+                for unit in self.units.iter_mut().filter(|u| {
+                    u.owner == owner
+                        && u.alive
+                        && u.kind.is_building()
+                        && !matches!(u.role, Role::Prop(_) | Role::Extra(_))
+                        && !u.role.is_incidental()
+                }) {
+                    unit.alive = false;
+                }
             }
         }
     }
@@ -7191,11 +7243,14 @@ mod tests {
     }
 
     /// Kills every unit of the given owners and lets the game notice.
+    /// Wipes these owners out, the soldiers their buildings let out as they go too.
     fn kill_owners(game: &mut Game, owners: &[usize]) {
-        for unit in game.units.iter_mut().filter(|u| owners.contains(&u.owner)) {
-            unit.alive = false;
+        for _ in 0..2 {
+            for unit in game.units.iter_mut().filter(|u| owners.contains(&u.owner)) {
+                unit.alive = false;
+            }
+            game.update(0.01);
         }
-        game.update(0.01);
     }
 
     fn all_enemies(game: &Game) -> Vec<usize> {
@@ -7879,15 +7934,85 @@ mod tests {
         );
     }
 
+    /// Puts a building of this role up for the opponent, where one of its towers stands.
+    fn opponents_building(game: &mut Game, role: Role) -> usize {
+        let mut building = *game
+            .units
+            .iter()
+            .find(|u| u.owner == 1 && u.kind.is_building())
+            .unwrap();
+        (building.role, building.kind, building.id) = (role, UnitKind::Building, game.next_unit_id);
+        building.health = building.max_health();
+        game.next_unit_id += 1;
+        game.units.push(building);
+        game.units.len() - 1
+    }
+
+    #[test]
+    fn a_destroyed_building_falls_apart_and_lets_its_soldiers_out() {
+        let mut game = in_battle();
+        let refinery = opponents_building(&mut game, Role::Refinery);
+        let (house, at) = (game.units[refinery].house, game.units[refinery].center());
+        game.units[refinery].alive = false;
+        let before = game.units.len();
+        game.update(0.01);
+        assert_eq!(game.combat.ruins.len(), 1, "it falls apart");
+        assert_eq!(game.combat.ruins[0].unit.role, Role::Refinery);
+        let out: Vec<&Unit> = game.units[before - 1..]
+            .iter()
+            .filter(|u| u.owner == 1 && u.role == Role::survivor(house))
+            .collect();
+        assert_eq!(out.len(), 3, "its NumInfantryWhenGone");
+        assert!(out.iter().all(|u| (u.x - at.0).hypot(u.z - at.2) < 300.0));
+    }
+
+    #[test]
+    fn what_a_beaten_side_has_left_standing_goes_up_with_it() {
+        let mut game = in_battle();
+        let windtrap = opponents_building(&mut game, Role::Windtrap);
+        let id = game.units[windtrap].id;
+        // All it has that counts, and the soldiers its towers let out as they go.
+        for _ in 0..2 {
+            for unit in game
+                .units
+                .iter_mut()
+                .filter(|u| u.owner == 1 && u.role.counts_for_losing())
+            {
+                unit.alive = false;
+            }
+            game.update(0.01);
+        }
+        assert!(
+            game.units.iter().any(|u| u.id == id),
+            "standing till its side is beaten"
+        );
+        game.update(0.01);
+        assert!(
+            !game.units.iter().any(|u| u.id == id),
+            "its windtrap goes too"
+        );
+        assert!(game.combat.ruins.iter().any(|r| r.unit.id == id));
+        assert!(
+            !game.units.iter().any(|u| u.owner == 1 && u.alive),
+            "and no one comes out of what goes up with its side"
+        );
+    }
+
     #[test]
     fn statistics_count_kills_and_losses_by_kind_but_not_allies() {
         let mut game = in_battle();
         game.teams[2] = game.teams[0];
+        // Its soldiers, and those its buildings let out as they go.
         let enemy_infantry = game
             .units
             .iter()
-            .filter(|u| u.owner == 1 && u.kind == UnitKind::Infantry)
-            .count() as i32;
+            .filter(|u| u.owner == 1)
+            .map(|u| match u.kind {
+                UnitKind::Infantry => 1,
+                _ if u.kind.is_building() => u.role.infantry_when_gone(u.house) as i32,
+                _ => 0,
+            })
+            .sum::<i32>();
         let lost_infantry = game
             .units
             .iter()
@@ -9052,7 +9177,11 @@ mod tests {
             }
         }
         assert_eq!(game.outcome, Some(Outcome::Victory));
-        assert_eq!(game.killed.infantry, enemies);
+        assert_eq!(
+            game.killed.infantry,
+            enemies + 2,
+            "the soldier out of each tower too"
+        );
         assert_eq!(game.killed.buildings, 2, "its towers fell too");
     }
 

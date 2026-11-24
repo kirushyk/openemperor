@@ -2067,6 +2067,30 @@ impl Role {
         }
     }
 
+    /// How many soldiers come out of it as it is destroyed, its rules' `NumInfantryWhenGone`,
+    /// for one of this house.
+    pub fn infantry_when_gone(self, house: Faction) -> usize {
+        match self {
+            Role::Mcv | Role::Refinery | Role::Factory | Role::Hanger | Role::Starport => 3,
+            Role::Barracks if house == Faction::Harkonnen => 2,
+            Role::Barracks => 3,
+            Role::Palace(_) => 4,
+            Role::Outpost | Role::TlFleshVat | Role::ImBarracks | Role::FrCamp => 2,
+            Role::Windtrap | Role::Helipad => 1,
+            role if role.kind() == UnitKind::Tower => 1,
+            _ => 0,
+        }
+    }
+
+    /// The soldier who comes out of a destroyed building of this house: its light infantry.
+    pub fn survivor(house: Faction) -> Role {
+        match house {
+            Faction::Atreides => Role::AtInfantry,
+            Faction::Harkonnen => Role::HkLightInf,
+            Faction::Ordos => Role::OrChemical,
+        }
+    }
+
     /// Whether a side with nothing else left still stands while it has one: not so a wall, as
     /// the original's `ExcludeFromSkirmishLose`.
     pub fn counts_for_losing(self) -> bool {

@@ -1742,6 +1742,15 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game) {
         draw_group_number(canvas, game, &view, unit);
         draw_primary(canvas, game, &view, unit);
     });
+    for ruin in game
+        .combat
+        .ruins
+        .iter()
+        .filter(|r| game.sight_at(r.unit.x, r.unit.z) == Sight::Visible)
+    {
+        let [r, g, b, _] = team_color(ruin.unit.color);
+        original::draw_ruin(canvas, ruin, [r, g, b]);
+    }
     for wreck in game
         .combat
         .wrecks

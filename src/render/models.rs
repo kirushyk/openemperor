@@ -209,6 +209,9 @@ impl Place {
     pub(super) fn flying(unit: &Unit) -> Self {
         let mut place = Place::level(unit);
         place.origin[1] += unit.altitude;
+        if unit.role.lands() {
+            place.origin[1] += crate::units::AIRCRAFT_HEIGHT_OFFSET;
+        }
         place.banked(unit.bank)
     }
 

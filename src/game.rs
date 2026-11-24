@@ -10805,7 +10805,7 @@ mod tests {
             "the pad is not picked instead"
         );
         assert!(!game.units[pad].selected);
-        assert_eq!(game.units[machine].destination, (at.x, at.z));
+        assert_eq!(game.units[machine].destination, at.landing_spot());
         // An enemy's pad is no place to land.
         game.units[pad].owner = 1;
         assert_ne!(game.cursor_look(), CursorLook::Land);

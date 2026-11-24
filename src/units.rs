@@ -244,6 +244,18 @@ pub fn pad_top() -> f32 {
     PAD_ROOF
 }
 const PAD_ROOF: f32 = 72.0;
+/// Where on a landing pad what lands on it comes down, in the original's model of the pad as
+/// its x and z: the middle of the ring of lights on its deck, ahead of the pad's middle, the
+/// trolley behind it. The Harkonnen pad's ring lies a little farther back; a house with no
+/// pad of its own on the disc has the Atreides'.
+const PAD_LANDING: [(Faction, (f32, f32)); 2] = [
+    (Faction::Atreides, (-0.49, -21.6)),
+    (Faction::Harkonnen, (-1.27, -18.92)),
+];
+/// How far above where it stands an aircraft's model is: the rules' `HeightOffset` of every
+/// ornithopter and gunship, which the original adds to the ground, or to a pad's
+/// `RoofHeight`, to set one down (0x441a1a, 0x569385).
+pub const AIRCRAFT_HEIGHT_OFFSET: f32 = 8.0;
 /// How far a landing pad's deck reaches each way from its middle, across and ahead: it is
 /// longer from front to back, as the original's two squares by three.
 pub const PAD_DECK: (f32, f32) = (0.68, 1.0);
@@ -3332,6 +3344,30 @@ impl Unit {
         self.facing.turn() + FRAC_PI_2
     }
 
+    /// Where on this landing pad what lands on it comes down.
+    pub fn landing_spot(&self) -> (f32, f32) {
+        let pad = self.as_pad();
+        (pad.x, pad.z)
+    }
+
+    /// This landing pad as what lands on it is sent to: where on its deck it comes down, as
+    /// its model has it turned the way the pad faces, and the way the deck lies.
+    fn as_pad(&self) -> Pad {
+        let (x, z) = PAD_LANDING
+            .iter()
+            .find(|&&(house, _)| house == self.house)
+            .map_or(PAD_LANDING[0].1, |&(_, at)| at);
+        // The model's -z is along the deck, its x across it.
+        let (sin, cos) = self.deck_heading().sin_cos();
+        let (along, across) = (-z, x);
+        Pad {
+            id: self.id,
+            x: self.x + cos * along - sin * across,
+            z: self.z + sin * along + cos * across,
+            deck: self.deck_heading(),
+        }
+    }
+
     /// How far from where it was sent it circles, if it never stops: as tight as it can turn.
     fn circle_radius(&self) -> f32 {
         self.speed() / self.role.turn_rate()
@@ -5564,12 +5600,7 @@ pub fn unload(units: &mut Vec<Unit>, terrain: &Terrain, apc: usize) {
 /// on it, unless another machine has it already, and the rest wait beside it.
 pub fn order_land(units: &mut [Unit], pad: usize) {
     let pad_unit = units[pad];
-    let pad = Pad {
-        id: pad_unit.id,
-        x: pad_unit.x,
-        z: pad_unit.z,
-        deck: pad_unit.deck_heading(),
-    };
+    let pad = pad_unit.as_pad();
     let mut taken = units
         .iter()
         .any(|u| u.alive && !u.selected && u.pad.is_some_and(|used| used.id == pad.id));
@@ -7360,12 +7391,7 @@ fn tend_pads(units: &mut [Unit], terrain: &Terrain, dt: f32) {
                         .any(|u| u.alive && u.pad.is_some_and(|pad| pad.id == id))
                 };
                 let away = |u: &Unit| (u.x - unit.x).hypot(u.z - unit.z);
-                let as_pad = |u: &Unit| Pad {
-                    id: u.id,
-                    x: u.x,
-                    z: u.z,
-                    deck: u.deck_heading(),
-                };
+                let as_pad = Unit::as_pad;
                 let nearest_of = |free: bool| {
                     units
                         .iter()
@@ -7416,12 +7442,7 @@ fn go_home_after_a_mission(units: &mut [Unit], i: usize, terrain: &Terrain) {
             .any(|u| u.alive && u.pad.is_some_and(|pad| pad.id == id))
     };
     let pads = || units.iter().filter(|u| is_pad_of(u, unit.owner));
-    let as_pad = |u: &Unit| Pad {
-        id: u.id,
-        x: u.x,
-        z: u.z,
-        deck: u.deck_heading(),
-    };
+    let as_pad = Unit::as_pad;
     let nearest = |of: &mut dyn Iterator<Item = &Unit>| {
         of.min_by(|a, b| away(a).total_cmp(&away(b))).copied()
     };
@@ -12575,6 +12596,25 @@ mod tests {
     }
 
     #[test]
+    fn a_pad_is_landed_on_at_the_ring_of_lights_ahead_of_its_middle_as_its_house_has_it() {
+        let [_, mut pad] = machine_and_pad(Role::AtOrni);
+        for (house, ahead) in [(Faction::Atreides, 21.6), (Faction::Harkonnen, 18.92)] {
+            pad.house = house;
+            for facing in [Facing::numbered(0), Facing::numbered(2)] {
+                pad.facing = facing;
+                let (x, z) = pad.landing_spot();
+                let (sin, cos) = pad.deck_heading().sin_cos();
+                let along = (x - pad.x) * cos + (z - pad.z) * sin;
+                assert!(
+                    (along - ahead).abs() < 0.01,
+                    "{house:?} {facing:?}: {along}"
+                );
+                assert!((x - pad.x).hypot(z - pad.z) < ahead + 1.5);
+            }
+        }
+    }
+
+    #[test]
     fn a_machine_sent_to_a_pad_lands_there_and_loads_and_the_next_waits_beside_it() {
         let terrain = open_map();
         let [mut first, pad] = machine_and_pad(Role::AtOrni);
@@ -12587,7 +12627,7 @@ mod tests {
         order_land(&mut units, 1);
         assert_eq!(
             units[0].destination,
-            (MAP_MIDDLE_X + 362.0, 2263.0),
+            units[1].landing_spot(),
             "the nearer lands"
         );
         assert_ne!(

@@ -206,6 +206,14 @@ const REFINERY_PADS: [(Faction, [(f32, f32); 3]); 3] = [
         [(-121.68, 15.25), (-0.93, 54.31), (122.47, 16.12)],
     ),
 ];
+/// Where a harvester stands to unload on a refinery's middle pad, as (across, ahead) like the
+/// pads: the middle of the six lights each house's model rings that pad with, past the foot of
+/// its ramp, so that its back only comes up to the ramp.
+const MIDDLE_DOCKS: [(Faction, (f32, f32)); 3] = [
+    (Faction::Atreides, (0.43, 83.96)),
+    (Faction::Harkonnen, (0.17, 81.9)),
+    (Faction::Ordos, (0.52, 81.52)),
+];
 /// How far each of a refinery's pads is turned from straight ahead: the side ones 54 degrees
 /// out, as the models have them.
 pub const REFINERY_PAD_TURNS: [f32; 3] = [-0.942_477_8, 0.0, 0.942_477_8];
@@ -4238,10 +4246,17 @@ impl Unit {
         (self.x + x, self.z + z)
     }
 
-    /// Where the middle of each of a refinery's pads is.
+    /// Where a harvester stands on each of a refinery's pads: the middle of a side pad, and
+    /// out past the ramp on the middle one, the one it is built with.
     pub fn refinery_pads(&self) -> [(f32, f32); 3] {
         std::array::from_fn(|pad| {
-            let (x, z) = self.facing.turned(refinery_pad(self.house, pad).0);
+            let middle = MIDDLE_DOCKS
+                .iter()
+                .find(|&&(of, _)| of == self.house)
+                .filter(|_| pad == REFINERY_PAD_ORDER[0])
+                .map(|&(_, dock)| dock);
+            let at = middle.unwrap_or_else(|| refinery_pad(self.house, pad).0);
+            let (x, z) = self.facing.turned(at);
             (self.x + x, self.z + z)
         })
     }
@@ -9476,6 +9491,24 @@ mod tests {
             (times[1] - slowest).abs() < 1e-3,
             "the last there goes at its own speed"
         );
+    }
+
+    #[test]
+    fn a_harvester_stands_out_past_a_refinerys_ramp_on_its_middle_pad() {
+        for house in [Faction::Atreides, Faction::Harkonnen, Faction::Ordos] {
+            let mut refinery = unit_at(1000.0, 1000.0, UnitKind::Building);
+            (refinery.role, refinery.house) = (Role::Refinery, house);
+            let docks = refinery.refinery_pads();
+            let (x, z) = docks[REFINERY_PAD_ORDER[0]];
+            let out = (x - 1000.0).hypot(z - 1000.0);
+            assert!(
+                (81.0..85.0).contains(&out),
+                "{house:?}: amid its pad's lights, {out}"
+            );
+            let side = refinery_pad(house, 0).0;
+            let (sx, sz) = refinery.facing.turned(side);
+            assert_eq!(docks[0], (1000.0 + sx, 1000.0 + sz), "a side pad's middle");
+        }
     }
 
     #[test]

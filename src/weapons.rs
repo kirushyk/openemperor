@@ -2220,6 +2220,7 @@ impl Combat {
                 || units[i].unpowered
                 || units[i].is_under_construction()
                 || units[i].theft.is_some()
+                || units[i].caught.is_some()
                 || !units[i].can_launch()
                 || (units[i].is_moving() && !units[i].weapon.fires_on_move())
             {

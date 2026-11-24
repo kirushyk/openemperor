@@ -265,8 +265,16 @@ impl Strategy {
         Some((base.0 + dx / away * ahead, base.1 + dz / away * ahead))
     }
 
-    /// Gives its army its orders, once a second.
-    pub fn think(&mut self, units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) {
+    /// Gives its army its orders, once a second: all of its armed units but those `held` to
+    /// other orders, a script's.
+    pub fn think(
+        &mut self,
+        units: &mut [Unit],
+        terrain: &Terrain,
+        teams: &[usize],
+        held: &[u32],
+        dt: f32,
+    ) {
         self.think_in -= dt;
         self.first_attack_in -= dt;
         if self.think_in > 0.0 {
@@ -284,6 +292,7 @@ impl Strategy {
         let soldier = |u: &Unit| {
             u.alive
                 && u.owner == owner
+                && !held.contains(&u.id)
                 && !u.deployed
                 && !u.kind.is_building()
                 && u.weapon.is_armed()
@@ -468,7 +477,7 @@ mod tests {
     fn think_for(strategy: &mut Strategy, units: &mut [Unit], seconds: usize) {
         let terrain = crate::battlefield::terrain(0);
         for _ in 0..seconds {
-            strategy.think(units, terrain, &TEAMS, THINK_SECONDS);
+            strategy.think(units, terrain, &TEAMS, &[], THINK_SECONDS);
         }
     }
 
@@ -502,6 +511,22 @@ mod tests {
     }
 
     #[test]
+    fn what_a_script_holds_to_its_orders_is_neither_rallied_nor_sent_after_intruders() {
+        let mut units = or_kobra_at(452.5);
+        units[1].role = Role::AtMongoose;
+        units[1].x += 2000.0;
+        units[2].x += 2000.0;
+        let (sent, at) = (units[1].destination, (units[1].x, units[1].z));
+        let mut strategy = Strategy::new(1, OpponentKind::Competent);
+        let terrain = crate::battlefield::terrain(0);
+        for _ in 0..5 {
+            strategy.think(&mut units, terrain, &TEAMS, &[2], THINK_SECONDS);
+        }
+        assert_eq!(units[1].target, None);
+        assert_eq!(units[1].destination, sent, "it was at {at:?}");
+    }
+
+    #[test]
     fn a_kobra_with_nobody_in_reach_stays_on_its_tracks() {
         let mut units = or_kobra_at(WeaponKind::Siege.range() + 45.25);
         let mut strategy = Strategy::new(1, OpponentKind::Competent);
@@ -520,6 +545,7 @@ mod tests {
             &mut units,
             crate::battlefield::terrain(0),
             &TEAMS,
+            &[],
             THINK_SECONDS,
         );
         assert_eq!(units[1].destination, stays);

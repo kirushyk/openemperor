@@ -2135,6 +2135,7 @@ impl mission::Battle for Game {
     }
 
     fn send(&mut self, side: i32, to: (f32, f32)) {
+        self.under_orders(side);
         let terrain = battlefield::terrain(self.battle_map);
         for index in 0..self.units.len() {
             let unit = &self.units[index];
@@ -2149,12 +2150,14 @@ impl mission::Battle for Game {
     }
 
     fn hunt_towards(&mut self, side: i32, quarry: i32) {
+        self.under_orders(side);
         self.script_hunting.retain(|&(hunting, _)| hunting != side);
         self.script_hunting.push((side, quarry));
         self.go_hunting(side, quarry);
     }
 
     fn stop(&mut self, side: i32) {
+        self.under_orders(side);
         self.script_hunting.retain(|&(hunting, _)| hunting != side);
         for index in 0..self.units.len() {
             if self.is_of_side(&self.units[index], side) {
@@ -2165,6 +2168,7 @@ impl mission::Battle for Game {
 
     /// Each that can fire on it goes after it; the rest stop.
     fn attack(&mut self, side: i32, thing: Option<u32>) {
+        self.under_orders(side);
         self.stop(side);
         let Some(target) = self
             .units
@@ -2184,6 +2188,7 @@ impl mission::Battle for Game {
 
     /// Each that can fight goes to a spot near it and stands guard there.
     fn guard(&mut self, side: i32, thing: Option<u32>) {
+        self.under_orders(side);
         self.stop(side);
         let Some(at) = self.place_of(thing) else {
             return;
@@ -2204,6 +2209,7 @@ impl mission::Battle for Game {
 
     /// Each unit heads for the entrance nearest it, and goes once there.
     fn exit_map(&mut self, side: i32) {
+        self.under_orders(side);
         self.stop(side);
         if !self.script_leaving.contains(&side) {
             self.script_leaving.push(side);
@@ -2667,6 +2673,21 @@ impl Game {
     /// player's side, and for a side the player's enemies are the enemies of; the enemy's for
     /// one the player's are; and nobody's for the rest, as the prisoners of a camp, whom
     /// neither side fires at.
+    /// A script's side has been given an order, which its units keep to: the computer that
+    /// runs their owner does not gather them or send them anywhere of its own accord, as the
+    /// original's AI player for a side carries out its script's orders (0x4283f0).
+    fn under_orders(&mut self, side: i32) {
+        if !self.script_ordered.contains(&side) {
+            self.script_ordered.push(side);
+        }
+    }
+
+    /// The units of the script's sides that it has given orders to.
+    fn on_script_orders(&self) -> Vec<u32> {
+        let ordered = |u: &&Unit| self.script_ordered.iter().any(|&s| self.is_of_side(u, s));
+        self.units.iter().filter(ordered).map(|u| u.id).collect()
+    }
+
     /// Hands a script's side to the computer to run.
     fn hand_to_ai(&mut self, side: i32) {
         if !self.script_ai.contains(&side) {
@@ -2799,6 +2820,8 @@ pub struct Game {
     /// The script's sides handed to the computer to run, by `SideAIControl` or any `SideAI`
     /// order, as the original hands a side over before its first (0x4283f0).
     script_ai: Vec<i32>,
+    /// The script's sides it has given orders to, see `under_orders`.
+    script_ordered: Vec<i32>,
     /// The text things show under the cursor in place of their names, by the number of an
     /// object tip, as the script gave them.
     script_tips: Vec<(u32, u16)>,
@@ -2965,6 +2988,7 @@ impl Game {
             script_hunting: Vec::new(),
             script_leaving: Vec::new(),
             script_ai: Vec::new(),
+            script_ordered: Vec::new(),
             script_tips: Vec::new(),
             script_colors: Vec::new(),
             radar_given: false,
@@ -4961,7 +4985,9 @@ impl Game {
             // Up in the air and not hit hard, it comes down in one piece. Otherwise it goes up
             // here, the harder it was hit past dead the more so.
             let overkill = unit.overkill();
-            if unit.kind == UnitKind::Infantry {
+            if unit.wound == units::Wound::Eaten {
+                // What a worm swallowed is gone whole, as the original takes it off the map.
+            } else if unit.kind == UnitKind::Infantry {
                 self.combat.drop_body(unit);
             } else if unit.kind == UnitKind::Vehicle {
                 self.combat.blow_up_vehicle(unit);
@@ -5192,6 +5218,7 @@ impl Game {
         self.script_hunting.clear();
         self.script_leaving.clear();
         self.script_ai.clear();
+        self.script_ordered.clear();
         self.script_tips.clear();
         self.script_colors.clear();
         self.radar_given = false;
@@ -5845,6 +5872,7 @@ impl Game {
                     let run: Vec<bool> = (0..=self.strategies.len())
                         .map(|owner| self.ai_runs(owner))
                         .collect();
+                    let held = self.on_script_orders();
                     for (owner, plan) in (1..).zip(&mut self.strategies) {
                         if !run[owner] {
                             continue;
@@ -5856,7 +5884,7 @@ impl Game {
                             self.units.push(building);
                             self.next_unit_id += 1;
                         }
-                        plan.think(&mut self.units, terrain, &self.teams, dt);
+                        plan.think(&mut self.units, terrain, &self.teams, &held, dt);
                     }
                 }
                 units::settle_power(&mut self.units);
@@ -7455,12 +7483,41 @@ mod tests {
         let near = game.bring(side, 2, (at.0 + 100.0, at.1));
         let far = game.bring(side, 2, (at.0 + 400.0, at.1));
         game.worm_strike(at);
+        let caught = |game: &Game, thing| {
+            game.units
+                .iter()
+                .any(|u| Some(u.id) == thing && u.caught.is_some())
+        };
+        assert!(
+            caught(&game, near),
+            "within half the big worm's twelve squares"
+        );
+        assert!(!caught(&game, far));
+        let terrain = battlefield::terrain(game.battle_map);
+        game.worms.advance(&mut game.units, terrain, 4.1);
+        game.settle_casualties();
         let alive = |game: &Game, thing| game.units.iter().any(|u| Some(u.id) == thing && u.alive);
         assert!(
             !alive(&game, near),
-            "within half the big worm's twelve squares"
+            "swallowed once the worm's mouth closes"
         );
         assert!(alive(&game, far));
+    }
+
+    #[test]
+    fn a_side_the_script_sends_somewhere_goes_there_and_not_where_its_owner_rallies() {
+        use mission::Battle;
+        let mut game = in_battle();
+        game.script = Some(Script::new(&[]));
+        let side = game.new_side();
+        game.relate(side, 0, true);
+        let (x, z) = game.home;
+        let sent = game.place(side, 2, (x + 1500.0, z + 1500.0), 0);
+        let to = (x + 2500.0, z + 1500.0);
+        game.ai_control(side);
+        game.send(side, to);
+        assert!(game.ai_runs(1));
+        assert_eq!(game.on_script_orders(), [sent.unwrap()]);
     }
 
     #[test]

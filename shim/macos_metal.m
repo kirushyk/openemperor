@@ -32,6 +32,8 @@ static id<MTLRenderPipelineState> g_pipeline;
 static id<MTLRenderPipelineState> g_effect_pipeline;
 static id<MTLRenderPipelineState> g_world_pipeline;
 static id<MTLRenderPipelineState> g_decal_pipeline;
+/* The models' see-through parts, into the depth only. */
+static id<MTLRenderPipelineState> g_screen_pipeline;
 static id<MTLRenderPipelineState> g_shadow_pipeline;
 static id<MTLRenderPipelineState> g_image_pipeline;
 static id<MTLTexture> g_backdrop;
@@ -118,11 +120,13 @@ static BOOL make_pipelines(id<MTLLibrary> library) {
     if (g_effect_pipeline) g_world_pipeline = [g_device newRenderPipelineStateWithDescriptor:desc error:&error];
     blend_premultiplied(desc.colorAttachments[0]);
     if (g_world_pipeline) g_decal_pipeline = [g_device newRenderPipelineStateWithDescriptor:desc error:&error];
+    desc.colorAttachments[0].writeMask = MTLColorWriteMaskNone;
+    if (g_decal_pipeline) g_screen_pipeline = [g_device newRenderPipelineStateWithDescriptor:desc error:&error];
 
     desc = [MTLRenderPipelineDescriptor new];
     desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
     desc.vertexFunction = [library newFunctionWithName:@"vs_shadow"];
-    if (g_decal_pipeline) g_shadow_pipeline = [g_device newRenderPipelineStateWithDescriptor:desc error:&error];
+    if (g_screen_pipeline) g_shadow_pipeline = [g_device newRenderPipelineStateWithDescriptor:desc error:&error];
 
     desc = [MTLRenderPipelineDescriptor new];
     desc.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float;
@@ -428,7 +432,7 @@ typedef struct {
     OePointLight lights[OE_MAX_LIGHTS];
 } OeSky;
 
-enum { LISTS = 7 };
+enum { LISTS = 8 };
 
 /* Fills a slot's buffer with these lists, one after another, and notes their offsets. */
 static id<MTLBuffer> fill_buffer(uint32_t slot, const void *const lists[LISTS],
@@ -555,14 +559,15 @@ static void encode_mirror(id<MTLCommandBuffer> commands, id<MTLBuffer> buffer,
 static void encode_world(id<MTLCommandBuffer> commands, id<MTLTexture> target, uint32_t slot,
                          const OeWorld *world, float r, float g, float b) {
     const void *const lists[LISTS] = {world->ground, world->objects, world->casters, world->effects,
-                                      world->over,   world->decals,  world->water};
+                                      world->over,   world->decals,  world->water,   world->screens};
     const NSUInteger bytes[LISTS] = {world->ground_count * sizeof(OeWorldVertex),
                                      world->objects_count * sizeof(OeWorldVertex),
                                      world->casters_count * sizeof(OeWorldVertex),
                                      world->effects_count * sizeof(OeEffectVertex),
                                      world->over_count * sizeof(OeVertex),
                                      world->decals_count * sizeof(OeWorldVertex),
-                                     world->water_count * sizeof(OeWorldVertex)};
+                                     world->water_count * sizeof(OeWorldVertex),
+                                     world->screens_count * sizeof(OeWorldVertex)};
     NSUInteger offsets[LISTS];
     id<MTLBuffer> buffer = fill_buffer(slot, lists, bytes, offsets);
     float size[2] = {(float)target.width, (float)target.height};
@@ -613,6 +618,12 @@ static void encode_world(id<MTLCommandBuffer> commands, id<MTLTexture> target, u
             draw_list(encoder, buffer, offsets[6], world->water_count);
         }
         bind_world(encoder, empty_texture(), models_lit(&sky, world), MATERIAL_OBJECTS);
+        /* What is seen through hides what is behind it, as the original writes its depth. */
+        if (world->screens_count) {
+            [encoder setRenderPipelineState:g_screen_pipeline];
+            draw_list(encoder, buffer, offsets[7], world->screens_count);
+            [encoder setRenderPipelineState:g_world_pipeline];
+        }
         draw_list(encoder, buffer, offsets[1], world->objects_count);
         /* After all that is solid, which hides what lies behind it, and writing no depth. Drawn
          * a little nearer than they are, the more so the more they slant away, so that where a

@@ -194,6 +194,9 @@ pub struct Frame {
     pub objects: Vec<WorldVertex>,
     /// What casts a shadow without being drawn as solid.
     pub casters: Vec<WorldVertex>,
+    /// What hides what is behind it, drawn into the depth only, before what is solid: models'
+    /// parts seen through, which are drawn among the decals.
+    pub screens: Vec<WorldVertex>,
     pub effects: Vec<EffectVertex>,
     /// What goes over all of it, on the screen.
     pub over: Vec<Vertex>,
@@ -330,6 +333,8 @@ struct RawWorld {
     objects_count: u32,
     casters: *const WorldVertex,
     casters_count: u32,
+    screens: *const WorldVertex,
+    screens_count: u32,
     effects: *const EffectVertex,
     effects_count: u32,
     over: *const Vertex,
@@ -446,6 +451,8 @@ impl Platform {
             objects_count: frame.objects.len() as u32,
             casters: frame.casters.as_ptr(),
             casters_count: frame.casters.len() as u32,
+            screens: frame.screens.as_ptr(),
+            screens_count: frame.screens.len() as u32,
             effects: frame.effects.as_ptr(),
             effects_count: frame.effects.len() as u32,
             over: frame.over.as_ptr(),
@@ -622,6 +629,7 @@ mod tests {
             material: Material::Pictured,
             objects: Vec::new(),
             casters: Vec::new(),
+            screens: Vec::new(),
             effects: Vec::new(),
             over: vec![over],
             lights: Vec::new(),

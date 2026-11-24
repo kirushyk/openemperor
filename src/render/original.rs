@@ -3232,6 +3232,8 @@ fn death_run<'a>(shape: &'a Shape, body: &Body) -> Option<&'a [(usize, usize)]> 
         Wound::Burnt => "Burnt",
         Wound::Gassed => "Gassed",
         Wound::RunOver => "Run Over",
+        // What a worm swallowed leaves no body.
+        Wound::Eaten => return None,
     };
     let (first, second) = (format!("{wound} 1"), format!("{wound} 2"));
     let names = [
@@ -3737,6 +3739,10 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
             );
         }
     }
+    // The original writes the depth of a model's parts seen through, in the order of its parts,
+    // so that its skin hides what is inside it, as a sandworm's does its jaw.
+    let screens = veils.iter().filter(|v| v.level == LIT_SEEN_THROUGH);
+    canvas.screens.extend(screens);
     canvas.decals.extend(veils);
 }
 
@@ -4566,6 +4572,13 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_ne!(skin_at(25), skin_at(45), "its skin moves as it bends");
+        let mut canvas = Canvas::default();
+        let body = Place::turned([0.0; 3], 0.0);
+        draw_posed(&mut canvas, &shape, &posed(&shape, body, 25, 0.0), [0.0; 3]);
+        assert!(
+            !canvas.screens.is_empty(),
+            "its skin hides its insides, as the original writes its depth"
+        );
     }
 
     #[test]
@@ -5051,5 +5064,33 @@ mod tests {
         let g = lettering.letter('g').unwrap();
         assert!(g.below > 0.0, "a g reaches below the line");
         assert_eq!(pictures.len(), layers * PICTURE_SIDE * PICTURE_SIDE * 4);
+    }
+
+    #[test]
+    fn no_wormsign_on_the_disc_reaches_past_a_few_squares() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        for sign in 0..WORMSIGNS.len() {
+            // The longest, the big worm's, plays 101 frames.
+            for frame in 0..101 {
+                let mut canvas = Canvas::default();
+                let age = frame as f32 / FRAMES_PER_SECOND;
+                let at = (1000.0, 1000.0);
+                draw_wormsign(&mut canvas, &Wormsign { sign, at, age }, 0.0);
+                let far = canvas
+                    .decals
+                    .iter()
+                    .chain(&canvas.objects)
+                    .map(|v| (v.x - at.0).abs().max((v.z - at.1).abs()))
+                    .fold(0.0, f32::max);
+                assert!(
+                    far < 12.0 * CELL_SIDE,
+                    "sign {sign} at frame {frame}: {far}"
+                );
+            }
+        }
     }
 }

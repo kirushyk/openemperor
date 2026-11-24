@@ -111,6 +111,9 @@ const VERTEX_LIGHTS: i32 = 1;
 const FACE_FLAGS: i32 = 2;
 const VERTEX_ANIMATION: i32 = 4;
 const OBJECT_ANIMATION: i32 = 8;
+/// Farther than any part of any model reaches from its middle: a map is less than 300 squares
+/// across.
+const FARTHEST: f32 = 10_000.0;
 /// How deep objects may sit inside one another before the file is taken to be broken.
 const DEEPEST: usize = 64;
 
@@ -539,6 +542,17 @@ fn object(reader: &mut Reader, depth: usize) -> Option<Object> {
     }
     if let Some(first) = animation.as_ref().and_then(|animation| animation.at(0)) {
         transform = *first;
+    }
+    // A part whose corners lie farther out than any model reaches holds no shape, but numbers
+    // that are not where they belong, as two of the bolts of each small wormsign do: it is
+    // left without faces.
+    let wild = |point: &[f32; 3]| point.iter().any(|c| !(c.abs() <= FARTHEST));
+    if vertices.iter().any(|v| wild(&v.position))
+        || bending
+            .as_ref()
+            .is_some_and(|b: &Bending| b.kept.iter().flatten().any(wild))
+    {
+        faces.clear();
     }
     Some(Object {
         name,

@@ -104,6 +104,8 @@ typedef struct {
     uint32_t objects_count;
     const OeWorldVertex *casters;
     uint32_t casters_count;
+    const OeWorldVertex *screens; /* drawn into the depth only, before the objects */
+    uint32_t screens_count;
     const OeEffectVertex *effects;
     uint32_t effects_count;
     const OeVertex *over;

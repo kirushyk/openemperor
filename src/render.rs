@@ -172,6 +172,8 @@ struct Canvas {
     objects: Vec<WorldVertex>,
     /// What casts a shadow without being drawn as solid.
     casters: Vec<WorldVertex>,
+    /// What hides what is behind it without being drawn there: models' parts seen through.
+    screens: Vec<WorldVertex>,
     /// What is see-through, hidden by whatever solid is in front of it.
     effects: Vec<EffectVertex>,
     /// What looks at the models being made, so that faces none of it sees are left out; none
@@ -830,6 +832,7 @@ pub fn build_frame(game: &Game) -> Frame {
         material: terrain.material(),
         objects: canvas.objects,
         casters: canvas.casters,
+        screens: canvas.screens,
         effects: canvas.effects,
         over: canvas.vertices,
         time: game.battle_time(),
@@ -1862,6 +1865,7 @@ fn draw_on_threads<T: Sync>(
     for mut share in shares {
         canvas.objects.append(&mut share.objects);
         canvas.casters.append(&mut share.casters);
+        canvas.screens.append(&mut share.screens);
         canvas.effects.append(&mut share.effects);
         canvas.decals.append(&mut share.decals);
         canvas.vertices.append(&mut share.vertices);

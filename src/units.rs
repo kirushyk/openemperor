@@ -3009,6 +3009,8 @@ pub enum Wound {
     Burnt,
     Gassed,
     RunOver,
+    /// Swallowed by a worm, gone whole.
+    Eaten,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3131,6 +3133,9 @@ pub struct Unit {
     pub deployment: Deployment,
     /// How far a NIAB tank is with going through its portal.
     pub teleport: Teleport,
+    /// Seconds since a worm coming up from below caught it: it stands still where it is,
+    /// sinking, until the worm swallows it.
+    pub caught: Option<f32>,
     /// Whether what lands has had something to go after since it was last sent anywhere: once
     /// that is over, it goes home instead of sitting down where it is.
     on_mission: bool,
@@ -4032,6 +4037,7 @@ impl Unit {
     pub fn can_attack_when_told(&self, other: &Unit, teams: &[usize]) -> bool {
         self.alive
             && other.alive
+            && other.caught.is_none()
             && !other.hidden_from(self.owner, teams)
             && self.has_rockets()
             && (are_enemies(teams, self.owner, other.owner) || other.owner == NEUTRAL)
@@ -4404,6 +4410,7 @@ impl Unit {
             facing: Facing::default(),
             deployment: Deployment::Idle,
             teleport: Teleport::Ready,
+            caught: None,
             reloading: 0.0,
             theft: None,
             primary: false,
@@ -4572,6 +4579,7 @@ fn place_unit(
         facing: Facing::default(),
         deployment: Deployment::Idle,
         teleport: Teleport::Ready,
+        caught: None,
         reloading: 0.0,
         theft: None,
         primary: false,
@@ -6322,7 +6330,7 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &[usize]) {
         let Some(target) = units[i].target else {
             continue;
         };
-        if !units[i].alive {
+        if !units[i].alive || units[i].caught.is_some() {
             continue;
         }
         let (x, z) = (units[i].x, units[i].z);
@@ -8328,6 +8336,13 @@ pub fn open_crates(
 /// Advances every unit by `dt` seconds. Units killed meanwhile are left marked as not alive.
 pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) {
     for unit in units.iter_mut() {
+        // What a worm has caught goes nowhere and does nothing, whatever it is told.
+        if unit.caught.is_some() {
+            unit.destination = (unit.x, unit.z);
+            unit.target = None;
+            unit.guard = None;
+            unit.way = None;
+        }
         unit.constructing = (unit.constructing - dt).max(0.0);
         go_on_deploying(unit, dt);
         set_up_or_pack(unit, dt);
@@ -8768,6 +8783,10 @@ const WORM_BITE_RELOAD: u32 = 100;
 /// swallows unseen (0x46cc50, 0x46d420).
 pub const BIG_WORM_SIZE: f32 = 12.0;
 pub const SMALL_WORM_SIZE: f32 = 5.0;
+/// How many updates into coming up a worm from below closes its mouth on all in its square
+/// (0x566f10, 0x566fd0), and how far what it caught sinks each update meanwhile (0x55f446).
+const SWALLOWS_AT_UPDATE: u32 = 100;
+const SINKS_PER_UPDATE: f32 = 0.3;
 /// The squares of the map a worm from below sizes up what is tasty in, 8 a side (0x46cb70),
 /// and how strongly what it picks must draw it (0x46cd70).
 const PULL_CELL: f32 = 8.0 * CELL_SIDE;
@@ -8917,6 +8936,8 @@ pub struct SurfaceWorm {
 pub struct RisingWorm {
     pub at: (f32, f32),
     pub age: f32,
+    /// Updates since it struck.
+    updates: u32,
 }
 
 /// A worm's sign in the sand: the rules' `WormSign0` to `WormSign3`, by number, where it
@@ -8966,6 +8987,48 @@ pub fn worm_fits(terrain: &Terrain, (x, z): (f32, f32), size: f32) -> bool {
     })
 }
 
+/// Whether a worm this many squares across, here, has this under it: what stands on the
+/// ground, not a building, within the square it takes (0x46cf40, 0x566fd0).
+fn in_square(unit: &Unit, (x, z): (f32, f32), size: f32) -> bool {
+    let half = size * CELL_SIDE / 2.0;
+    unit.alive
+        && !unit.kind.is_building()
+        && !unit.kind.flies()
+        && (unit.x - x).abs() < half
+        && (unit.z - z).abs() < half
+}
+
+/// A surface worm on its way swallows whatever it goes over: what is on the ground nearer it
+/// than its half and the thing's own half, as the original's worm runs things over (0x55cf80),
+/// but for what is of an owner it shuns.
+fn swallow_under(
+    worm: &SurfaceWorm,
+    units: &mut [Unit],
+    shunned: &[usize],
+    news: &mut Vec<WormNews>,
+) {
+    let reach = SURFACE_WORM_SIZE * CELL_SIDE / 2.0;
+    for unit in units.iter_mut().filter(|u| {
+        u.alive
+            && !shunned.contains(&u.owner)
+            && !u.kind.is_building()
+            && !u.kind.flies()
+            && u.is_grounded()
+            && (u.x - worm.x).hypot(u.z - worm.z) < reach + u.radius()
+    }) {
+        eat(unit, news);
+    }
+}
+
+/// A worm swallows this unit: it is gone whole, with no wreck.
+fn eat(unit: &mut Unit, news: &mut Vec<WormNews>) {
+    unit.health = 0.0;
+    unit.alive = false;
+    unit.selected = false;
+    unit.wound = Wound::Eaten;
+    news.push(WormNews::Ate(unit.owner, (unit.x, unit.z)));
+}
+
 impl Worms {
     /// Worms for a battle, their dice set going by this seed.
     pub fn new(seed: u32) -> Self {
@@ -9002,6 +9065,7 @@ impl Worms {
     /// the ground on sand, and of an owner worms are drawn to (0x451b50).
     fn is_prey(&self, unit: &Unit, terrain: &Terrain) -> bool {
         unit.alive
+            && unit.caught.is_none()
             && !unit.kind.is_building()
             && !unit.kind.flies()
             && unit.is_grounded()
@@ -9033,6 +9097,7 @@ impl Worms {
         while self.owed >= 1.0 {
             self.owed -= 1.0;
             self.updates += 1;
+            self.swallow(units, seconds, &mut news);
             if self.updates >= WORMS_FROM_UPDATE {
                 if self.roll(SURFACE_WORM_CHANCE) == 0 {
                     self.surface_one(terrain, &mut news);
@@ -9048,6 +9113,32 @@ impl Worms {
                 .retain(|w| w.doing != WormDoing::Sinking || w.since < SINKING_SECONDS);
         }
         news
+    }
+
+    /// One update of what a worm from below caught: it sinks, and once the worm has been up
+    /// its 100 updates, the worm swallows all in its square. What the small worm caught, which
+    /// does not come up, goes as long after.
+    fn swallow(&mut self, units: &mut [Unit], seconds: f32, news: &mut Vec<WormNews>) {
+        let closing = self.rising.as_mut().and_then(|rising| {
+            rising.updates += 1;
+            (rising.updates == SWALLOWS_AT_UPDATE).then_some(rising.at)
+        });
+        let after = SWALLOWS_AT_UPDATE as f32 * seconds;
+        for unit in units.iter_mut() {
+            let Some(caught) = unit.caught.filter(|_| unit.alive) else {
+                continue;
+            };
+            unit.caught = Some(caught + seconds);
+            unit.y -= SINKS_PER_UPDATE;
+            if caught + seconds >= after - seconds / 2.0 {
+                eat(unit, news);
+            }
+        }
+        if let Some(at) = closing {
+            for unit in units.iter_mut().filter(|u| in_square(u, at, BIG_WORM_SIZE)) {
+                eat(unit, news);
+            }
+        }
     }
 
     /// A surface worm comes up somewhere in the middle half of the map, if there is room for
@@ -9113,7 +9204,11 @@ impl Worms {
                 }
                 self.hunt(&mut worm, units, terrain, news);
                 if worm.doing == WormDoing::Roaming {
+                    let was = (worm.x, worm.z);
                     self.crawl(&mut worm, terrain);
+                    if (worm.x, worm.z) != was {
+                        swallow_under(&worm, units, &self.repelling, news);
+                    }
                 }
             }
         }
@@ -9278,24 +9373,20 @@ impl Worms {
     ) {
         let big = worm_fits(terrain, (x, z), BIG_WORM_SIZE);
         let size = if big { BIG_WORM_SIZE } else { SMALL_WORM_SIZE };
-        let half = size * CELL_SIDE / 2.0;
-        for unit in units.iter_mut().filter(|u| {
-            u.alive
-                && !u.kind.is_building()
-                && !u.kind.flies()
-                && (u.x - x).abs() < half
-                && (u.z - z).abs() < half
-        }) {
-            unit.health = 0.0;
-            unit.alive = false;
+        for unit in units
+            .iter_mut()
+            .filter(|u| in_square(u, (x, z), size) && u.caught.is_none())
+        {
+            unit.caught = Some(0.0);
             unit.selected = false;
-            news.push(WormNews::Ate(unit.owner, (unit.x, unit.z)));
+            unit.stop();
         }
         if big {
             self.sign(3, (x, z));
             self.rising = Some(RisingWorm {
                 at: (x, z),
                 age: 0.0,
+                updates: 0,
             });
             news.push(WormNews::Sign((x, z)));
         }
@@ -14619,17 +14710,69 @@ mod tests {
         let mut worms = Worms::new(1);
         let mut news = Vec::new();
         worms.strike(&mut units, terrain, at, &mut news);
-        assert!(!units[0].alive, "within half its twelve squares");
-        assert!(units[1].alive, "past them");
+        assert!(units[0].caught.is_some(), "within half its twelve squares");
+        assert!(units[0].alive, "held, not yet swallowed");
+        assert!(units[1].caught.is_none() && units[1].alive, "past them");
         assert!(worms.rising.is_some());
         assert!(worms.signs.iter().any(|s| s.sign == 3));
         assert!(news.contains(&WormNews::Sign(at)));
+        let stood = units[0].y;
+        let update = 1.0 / UPDATES_PER_SECOND;
+        for _ in 1..SWALLOWS_AT_UPDATE {
+            worms.advance(&mut units, terrain, update);
+        }
+        assert!(units[0].alive, "till its mouth closes");
+        assert!(units[0].y < stood - 25.0, "sinking: {}", units[0].y);
+        // What wanders into its square meanwhile goes with it.
+        units[1].x = 104.0 * CELL_SIDE;
+        let news = worms.advance(&mut units, terrain, update);
+        assert!(units.iter().all(|u| !u.alive && u.wound == Wound::Eaten));
+        assert!(news.contains(&WormNews::Ate(0, (units[0].x, units[0].z))));
         let cramped = &Terrain::open().with_ground(Ground::Rock, (104, 90), (10, 20));
         let mut units = [tank_on(102.0, 100.0, 0, 1)];
         let mut worms = Worms::new(1);
         worms.strike(&mut units, cramped, at, &mut Vec::new());
-        assert!(!units[0].alive, "the small one swallows");
+        assert!(units[0].caught.is_some(), "the small one catches");
         assert!(worms.rising.is_none() && worms.signs.is_empty(), "unseen");
+        for _ in 0..SWALLOWS_AT_UPDATE {
+            worms.advance(&mut units, cramped, update);
+        }
+        assert!(!units[0].alive, "and swallows as long after");
+    }
+
+    #[test]
+    fn what_a_worm_from_below_caught_neither_moves_nor_fires_nor_is_fired_on() {
+        let terrain = &Terrain::open();
+        let mut units = [tank_on(100.0, 100.0, 0, 1), tank_on(104.0, 100.0, 1, 2)];
+        let mut worms = Worms::new(1);
+        let at = (units[0].x, units[0].z);
+        worms.strike(&mut units[..1], terrain, at, &mut Vec::new());
+        units[0].selected = true;
+        order_move(&mut units, (at.0 + 800.0, at.1), terrain, &[0, 1]);
+        for _ in 0..20 {
+            advance(&mut units, terrain, &[0, 1], 0.04);
+        }
+        assert_eq!((units[0].x, units[0].z), at, "it stays put");
+        assert!(
+            !units[1].can_attack(&units[0], &[0, 1]),
+            "nobody fires on it"
+        );
+        assert!(!units[0].can_attack(&units[1], &[0, 1]) || units[0].caught.is_some());
+    }
+
+    #[test]
+    fn a_surface_worm_swallows_whole_what_it_goes_over() {
+        let terrain = &Terrain::open();
+        let mut worms = worm_at(100.0, 100.0, 5000);
+        worms.surface[0].goal = Some((110.5 * CELL_SIDE, 100.5 * CELL_SIDE));
+        worms.surface[0].reload = WORM_BITE_RELOAD;
+        let mut tank = tank_on(102.0, 100.0, 0, 1);
+        tank.owner = 1;
+        let mut units = [tank];
+        let news = worms.advance(&mut units, terrain, 1.0 / UPDATES_PER_SECOND);
+        assert!(!units[0].alive, "within its half and the tank's, unbitten");
+        assert_eq!(units[0].wound, Wound::Eaten, "whole");
+        assert!(news.contains(&WormNews::Ate(1, (units[0].x, units[0].z))));
     }
 
     #[test]
@@ -14642,7 +14785,7 @@ mod tests {
         let mut moving = still;
         moving[0].destination = (moving[0].x + 500.0, moving[0].z);
         worms.call_up(&mut moving, terrain, &mut Vec::new());
-        assert!(!moving[0].alive, "fourteen moving is");
+        assert!(moving[0].caught.is_some(), "fourteen moving is");
     }
 
     /// A NIAB tank of the player's, selected, on open ground.

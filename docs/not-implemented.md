@@ -21,7 +21,8 @@ these is in the original's executable is in [game-exe.md](game-exe.md).
 - **The effects block of a model**: we read its animation runs, its picture slides (kind 7)
   and its sounds (kind 9), each at its frame. The rest is not used. That is:
   - its effect definitions: `Dlight`, the smoke (`sm`), `GFlash`, `fire`, `Engine`;
-  - its other event kinds: 1–6, 8, 10–12.
+  - its other event kinds: 1–5, 8, 10–12. Kind 6, which gives a part a new picture from a
+    frame on, is read: a Buzzsaw's blades blur as it moves.
 
   So the model's smoke, fire and flashes don't play, and its lights cast no light.
 - **How the effects block is laid out** is only partly worked out. Ahead of the effects is a
@@ -368,8 +369,8 @@ Surface worms, worms from below and their wormsigns follow the original's worm m
 - **Shooting a worm**: units neither fire on a surface worm by themselves nor can be told to,
   so its health only goes down by the rules if something else hurts it.
 - **What a worm eats leaves no wreck or body** in the original; ours die as if shot.
-- **Which way the surface worm's model faces** is taken to be along its z; and its
-  wormsign trail's timings beyond the one-in-30 chance each update are a guess.
+- **The surface worm's wormsign trail**: its timings beyond the one-in-30 chance each update
+  are a guess.
 - **Where a surface worm surfaces**: the original places it near its random square if that
   square is not sand (0x5953e0); ours then waits for another roll.
 

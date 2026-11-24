@@ -5334,6 +5334,82 @@ pub fn arrive_together(units: &mut [Unit], team: &[usize]) {
     }
 }
 
+/// What each house starts a skirmish with, the first as many as the setup's `Units` of
+/// these, by the rules' names: the original's lists at 0x5f02e0, 0x5f0308 and 0x5f0330 that
+/// its `AddSkirmishGameStartingUnits` takes them from. Past its ten, ours goes round the list
+/// again.
+const SKIRMISH_UNITS: [(Faction, [&str; 10]); 3] = [
+    (
+        Faction::Atreides,
+        [
+            "ATMinotaurus",
+            "ATKindjal",
+            "ATKindjal",
+            "ATTrike",
+            "ATSniper",
+            "ATInfantry",
+            "ATMongoose",
+            "ATKindjal",
+            "ATMongoose",
+            "ATSniper",
+        ],
+    ),
+    (
+        Faction::Ordos,
+        [
+            "ORKobra",
+            "ORAATrooper",
+            "ORAATrooper",
+            "ORDustScout",
+            "ORMortar",
+            "ORChemical",
+            "ORLaserTank",
+            "ORAATrooper",
+            "ORLaserTank",
+            "ORMortar",
+        ],
+    ),
+    (
+        Faction::Harkonnen,
+        [
+            "HKMissile",
+            "HKTrooper",
+            "HKTrooper",
+            "HKBuzzsaw",
+            "HKFlamer",
+            "HKLightInf",
+            "HKAssault",
+            "HKTrooper",
+            "HKAssault",
+            "HKFlamer",
+        ],
+    ),
+];
+/// How far past its start a side's starting units are put down, along z, and how much
+/// further each at random, short of: 4 squares, and 2 more (0x481217).
+const SKIRMISH_UNITS_OUT: f32 = 128.0;
+const SKIRMISH_UNITS_SPREAD: u32 = 64;
+
+/// The first `count` of the units a house starts a skirmish with.
+pub fn skirmish_units(house: Faction, count: usize) -> Vec<(Role, Faction)> {
+    SKIRMISH_UNITS
+        .iter()
+        .find(|&&(of, _)| of == house)
+        .map_or(&[][..], |(_, names)| &names[..])
+        .iter()
+        .cycle()
+        .take(count)
+        .filter_map(|&name| Role::named(name))
+        .collect()
+}
+
+/// Where a side's starting unit is put down, near its start: 4 squares on along z and up to 2
+/// more at random, on the nearest free spot (0x481217).
+pub fn skirmish_unit_spot((x, z): (f32, f32), random: &mut u32) -> (f32, f32) {
+    let more = (next_random(random) * SKIRMISH_UNITS_SPREAD as f32).floor();
+    (x, z + SKIRMISH_UNITS_OUT + more)
+}
+
 /// A place someone stands or is headed, and how wide they are about it.
 type Taken = ((f32, f32), f32);
 

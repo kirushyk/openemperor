@@ -320,6 +320,17 @@ fn vehicle_order(house: Faction) -> &'static [Entry] {
 
 /// What each house's Buildings menu lists, in the order of the original's `[BuildingTypes]`.
 /// Ordos have no landing pad. A refinery's further pads are among the upgrades.
+/// The base a skirmish side starts with about its construction yard when the setup asks for
+/// a prebuilt one: power, a refinery, which brings its harvester, and somewhere to make
+/// soldiers and machines. The original has no such start; these are ours.
+const PREBUILT_BASE: [Role; 5] = [
+    Role::Windtrap,
+    Role::Windtrap,
+    Role::Refinery,
+    Role::Barracks,
+    Role::Factory,
+];
+
 fn building_order(house: Faction) -> impl Iterator<Item = Role> {
     let [lesser, greater] = Role::towers_of(house);
     [
@@ -5517,6 +5528,56 @@ impl Game {
         battlefield::terrain(self.battle_map).extent()
     }
 
+    /// What each side of a skirmish starts with besides its MCV: a base built about it, dug in,
+    /// if the setup asks for a prebuilt one; and the setup's number of its house's starting
+    /// units, as the original puts them down by its start (0x480e80).
+    fn set_up_skirmish_starts(&mut self) {
+        let terrain = battlefield::terrain(self.battle_map);
+        let mcvs: Vec<Unit> = self.units.clone();
+        for mcv in mcvs {
+            let side = (mcv.owner, mcv.color);
+            let start = (mcv.x, mcv.z);
+            if self.skirmish.prebuilt_base
+                && let Some(yard) = self.units.iter_mut().find(|u| u.id == mcv.id)
+                && units::can_deploy_here(yard, terrain)
+            {
+                units::switch_deployed(yard);
+                for role in PREBUILT_BASE {
+                    let id = self.next_unit_id;
+                    let placed = units::put(
+                        &mut self.units,
+                        terrain,
+                        start,
+                        (role, mcv.house),
+                        side,
+                        (false, Some(Facing::default()), units::Anchor::Nearest),
+                        id,
+                    );
+                    if placed.is_some() {
+                        self.next_unit_id += 1;
+                    }
+                }
+            }
+            let count = self.skirmish.units.max(0) as usize;
+            for (role, house) in units::skirmish_units(mcv.house, count) {
+                let at = units::skirmish_unit_spot(start, &mut self.start_random);
+                let id = self.next_unit_id;
+                let placed = units::put(
+                    &mut self.units,
+                    terrain,
+                    at,
+                    (role, house),
+                    side,
+                    (false, None, units::Anchor::Nearest),
+                    id,
+                );
+                if placed.is_some() {
+                    self.next_unit_id += 1;
+                }
+            }
+        }
+    }
+
     fn start_battle(&mut self, map: usize, faction: Option<Faction>, kind: BattleKind) {
         let skirmish = kind == BattleKind::Skirmish;
         self.battle_map = map;
@@ -5560,6 +5621,9 @@ impl Game {
             unit.house = houses[unit.owner];
         }
         self.next_unit_id = self.units.len() as u32;
+        if skirmish {
+            self.set_up_skirmish_starts();
+        }
         self.fog = self.fog_allowed().then(Fog::new);
         self.update_fog();
         self.carried.clear();
@@ -11910,6 +11974,7 @@ mod tests {
     #[test]
     fn a_battle_starts_with_one_packed_up_mcv_each_and_opponents_grow_a_base_from_theirs() {
         let mut game = in_setup();
+        game.skirmish.units = 0;
         click_widget(&mut game, Action::StartBattle);
         game.update(LOADING_SECONDS);
         let owners = game.teams.len();
@@ -16991,5 +17056,52 @@ mod tests {
             .iter()
             .any(|light| light.color == crate::render::SEARCHLIGHT_COLOR);
         assert!(!pale, "{:?}", frame.lights);
+    }
+
+    #[test]
+    fn a_skirmish_starts_each_side_with_its_houses_units_and_a_prebuilt_base_if_asked() {
+        let mut game = in_setup();
+        game.skirmish.units = 3;
+        game.skirmish.prebuilt_base = true;
+        click_widget(&mut game, Action::StartBattle);
+        game.update(LOADING_SECONDS);
+        for owner in 0..game.teams.len() {
+            let house = game.faction_of(owner);
+            let mine: Vec<&Unit> = game.units.iter().filter(|u| u.owner == owner).collect();
+            assert!(
+                mine.iter().any(|u| u.role == Role::Mcv && u.deployed),
+                "{house:?} dug in"
+            );
+            for role in PREBUILT_BASE {
+                assert!(mine.iter().any(|u| u.role == role), "{house:?} {role:?}");
+            }
+            let made: Vec<Role> = units::skirmish_units(house, 3)
+                .iter()
+                .map(|r| r.0)
+                .collect();
+            let started: Vec<Role> = mine
+                .iter()
+                .filter(|u| !u.kind.is_building() && u.role != Role::Mcv)
+                .map(|u| u.role)
+                .collect();
+            assert_eq!(started, made, "{house:?}: the first three of its list");
+        }
+        assert_eq!(
+            units::skirmish_units(Faction::Atreides, 2)
+                .iter()
+                .map(|r| r.0)
+                .collect::<Vec<_>>(),
+            [Role::AtMinotaurus, Role::AtKindjal]
+        );
+        // Without, an MCV alone and no one else.
+        let mut game = in_setup();
+        game.skirmish.units = 0;
+        click_widget(&mut game, Action::StartBattle);
+        game.update(LOADING_SECONDS);
+        assert!(
+            game.units
+                .iter()
+                .all(|u| u.role == Role::Mcv && !u.deployed)
+        );
     }
 }

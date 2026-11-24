@@ -1575,8 +1575,9 @@ impl Combat {
         });
     }
 
-    /// Leaves a dead soldier's body, to die as it was wounded: blown up by an explosion that
-    /// has only just gone off around it, and otherwise as it was last hurt. It lies where it
+    /// Leaves a dead soldier's body, to die as it was wounded: burnt or gassed if that is what
+    /// last hurt it, else blown up by an explosion that has only just gone off around it, and
+    /// otherwise as it was last hurt. It lies where it
     /// fell until it is gone.
     pub fn drop_body(&mut self, unit: &Unit) {
         const FRESH_BLAST: f32 = 0.7;
@@ -1594,7 +1595,8 @@ impl Combat {
         if self.bodies.len() >= BODIES_AT_MOST {
             self.bodies.remove(0);
         }
-        let wound = if blast.is_some() {
+        // Burnt or gassed, it dies so, blast or none: its bullet says so.
+        let wound = if blast.is_some() && !matches!(unit.wound, Wound::Burnt | Wound::Gassed) {
             Wound::BlownUp
         } else {
             unit.wound
@@ -2856,7 +2858,12 @@ impl Combat {
                 shell.landing
             };
             let blast_radius = shell.shooter.bullet.blast.unwrap_or(SHELL_BLAST_RADIUS);
-            let wound = shell.weapon.wound();
+            // An inkvine catapult's shell burns, its `InkVine_B` being `Burnt`.
+            let wound = if shell.shooter.gun.role == Role::HkInkVine {
+                Wound::Burnt
+            } else {
+                shell.weapon.wound()
+            };
             let caught = Caught {
                 struck: None,
                 hurts_all: shell.hurts_all,
@@ -4243,12 +4250,20 @@ mod tests {
         combat.drop_body(&burnt);
         assert_eq!(combat.bodies[0].wound, Wound::Burnt);
         combat.explode((176.5, 13.58, 2715.0), 135.8);
-        combat.drop_body(&burnt);
+        let mut shot = burnt;
+        shot.wound = Wound::Shot;
+        combat.drop_body(&shot);
         assert_eq!(combat.bodies[1].wound, Wound::BlownUp);
+        combat.drop_body(&burnt);
+        assert_eq!(
+            combat.bodies[2].wound,
+            Wound::Burnt,
+            "what burnt it says so"
+        );
         assert!(combat.ragdolls.is_empty(), "no ragdoll any more");
         let mut units: [Unit; 0] = [];
         run(&mut combat, &mut units, BODY_SECONDS - 1.0);
-        assert_eq!(combat.bodies.len(), 2, "it lies there");
+        assert_eq!(combat.bodies.len(), 3, "it lies there");
         run(&mut combat, &mut units, 1.5);
         assert!(combat.bodies.is_empty(), "and is gone in time");
     }
@@ -6438,6 +6453,24 @@ mod tests {
                 .blasts
                 .iter()
                 .all(|b| b.radius <= WeaponKind::Bombard.bullet().blast.unwrap())
+        );
+    }
+
+    #[test]
+    fn a_soldier_an_inkvine_catapults_shell_kills_dies_burning() {
+        let mut target = target_at(452.5, 2715.0);
+        target.health = 1.0;
+        let mut units = [hk_ink_vine_facing_east(), target];
+        let mut combat = Combat::default();
+        while units[1].alive {
+            combat.advance(&mut units, &TEAMS, flat(), 0.05);
+        }
+        assert_eq!(units[1].wound, Wound::Burnt, "its InkVine_B is Burnt");
+        combat.drop_body(&units[1]);
+        assert_eq!(
+            combat.bodies[0].wound,
+            Wound::Burnt,
+            "though its shell bursts"
         );
     }
 

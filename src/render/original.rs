@@ -1258,6 +1258,47 @@ enum Shows {
 }
 
 impl Part {
+    /// Where its corners are at this frame of its bending, and which way each faces there:
+    /// as the original lights a mesh, the mean of the ways all the faces at it face
+    /// (0x424b55), so that it shows as smooth as it does still.
+    fn bent(&self, bending: &Bending, frame: usize) -> (Vec<[[f32; 3]; 3]>, Vec<[f32; 3]>) {
+        let corners = self.faces.iter().map(|f| (f.corners, f.points, f.normals));
+        let corners = corners.chain(self.veils.iter().map(|v| (v.corners, v.points, v.normals)));
+        let mut sums: Vec<[f32; 3]> = Vec::new();
+        let mut points = Vec::new();
+        for (corners, mut at, said) in corners {
+            for (point, &corner) in at.iter_mut().zip(&corners) {
+                *point = bending.at(frame, corner).unwrap_or(*point);
+            }
+            let way = winding_normal(&at);
+            let said: [f32; 3] = std::array::from_fn(|i| said.iter().map(|n| n[i]).sum());
+            let facing: f32 = way.iter().zip(said).map(|(a, b)| a * b).sum();
+            let length = way.iter().map(|c| c * c).sum::<f32>().sqrt();
+            if length > 0.0 {
+                let way = way.map(|c| c * facing.signum() / length);
+                for &corner in &corners {
+                    if sums.len() <= corner {
+                        sums.resize(corner + 1, [0.0; 3]);
+                    }
+                    sums[corner] = std::array::from_fn(|i| sums[corner][i] + way[i]);
+                }
+            }
+            points.push(at);
+        }
+        let normals = sums
+            .into_iter()
+            .map(|sum| {
+                let length = sum.iter().map(|c| c * c).sum::<f32>().sqrt();
+                if length > 0.0 {
+                    sum.map(|c| c / length)
+                } else {
+                    [0.0, 1.0, 0.0]
+                }
+            })
+            .collect();
+        (points, normals)
+    }
+
     /// Whether it shows at this frame of its model's animation.
     fn shows_at(&self, frame: usize) -> bool {
         self.shown_in.as_ref().is_none_or(|runs| {
@@ -3657,21 +3698,17 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
         let slide = part.slide.map(|step| (step * slid).fract());
         let repainted = part.repainted(frame);
         let place = if part.head { head } else { body };
-        for veil in &part.veils {
-            // A part that bends has its corners where the frame has them, its face as flat.
-            let (local, normals) = match &part.bending {
-                Some(bending) => {
-                    let mut points = veil.points;
-                    for (point, &corner) in points.iter_mut().zip(&veil.corners) {
-                        *point = bending.at(frame, corner).unwrap_or(*point);
-                    }
-                    let way = winding_normal(&points);
-                    let said: [f32; 3] =
-                        std::array::from_fn(|i| veil.normals.iter().map(|n| n[i]).sum::<f32>());
-                    let facing = way.iter().zip(said).map(|(a, b)| a * b).sum::<f32>();
-                    let way = way.map(|c| if facing < 0.0 { -c } else { c });
-                    (points, [way; 3])
-                }
+        // A part that bends has its corners where the frame has them.
+        let bent = part
+            .bending
+            .as_ref()
+            .map(|bending| part.bent(bending, frame));
+        for (v, veil) in part.veils.iter().enumerate() {
+            let (local, normals) = match &bent {
+                Some((points, normals)) => (
+                    points[part.faces.len() + v],
+                    veil.corners.map(|corner| normals[corner]),
+                ),
                 None => (veil.points, veil.normals),
             };
             let points = local.map(|p| {
@@ -3702,18 +3739,10 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
                 }
             }));
         }
-        for face in &part.faces {
+        for (f, face) in part.faces.iter().enumerate() {
             let color = std::array::from_fn(|i| face.color[i] + face.team * team[i]);
-            // A part that bends has its corners where the frame has them, its face as flat.
-            let (local, normals) = match &part.bending {
-                Some(bending) => {
-                    let mut points = face.points;
-                    for (point, &corner) in points.iter_mut().zip(&face.corners) {
-                        *point = bending.at(frame, corner).unwrap_or(*point);
-                    }
-                    let way = winding_normal(&points).map(|c| c * face.winding);
-                    (points, [way; 3])
-                }
+            let (local, normals) = match &bent {
+                Some((points, normals)) => (points[f], face.corners.map(|corner| normals[corner])),
                 None => (face.points, face.normals),
             };
             let points = local.map(|p| {
@@ -4538,6 +4567,48 @@ mod tests {
         assert_eq!(wheels.len(), 1);
         assert_eq!(wheels[0].repainted(run("Move")), spinning);
         assert_eq!(wheels[0].repainted(run("Stationary")), still);
+    }
+
+    #[test]
+    fn a_part_that_bends_is_lit_smooth_across_the_corners_its_faces_share() {
+        // A fold: one face lying flat, one standing up, sharing the edge from 0 to 1.
+        let at = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let face = |corners: [usize; 3], normal: [f32; 3]| Face {
+            points: corners.map(|c| at[c]),
+            normals: [normal; 3],
+            color: [1.0; 3],
+            team: 0.0,
+            picture: None,
+            uv: [[0.0; 2]; 3],
+            two_sided: false,
+            corners,
+            winding: 1.0,
+        };
+        let part = Part {
+            faces: vec![
+                face([0, 1, 2], [0.0, 1.0, 0.0]),
+                face([1, 0, 3], [0.0, 0.0, 1.0]),
+            ],
+            ..Part::default()
+        };
+        let bending = Bending {
+            kept: vec![at.to_vec()],
+            frames: vec![(0, 0, 0.0)],
+        };
+        let (points, normals) = part.bent(&bending, 0);
+        assert_eq!(points[1], [at[1], at[0], at[3]]);
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        for shared in [0, 1] {
+            let [x, y, z] = normals[shared];
+            assert!(x.abs() < 1e-6 && (y - half).abs() < 1e-6 && (z - half).abs() < 1e-6);
+        }
+        assert_eq!(normals[2], [0.0, 1.0, 0.0]);
+        assert_eq!(normals[3], [0.0, 0.0, 1.0]);
     }
 
     #[test]

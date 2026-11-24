@@ -2042,9 +2042,11 @@ impl Role {
     /// What else its builder must have standing besides a construction yard, as the original's
     /// `Rules.txt` has it: armed towers a barracks, a hangar a factory, a landing pad a hangar,
     /// a mini-house's main building a factory, or one that trains soldiers a barracks. A palace
-    /// needs a starport, and a starport a hangar.
+    /// needs a starport, and a starport a hangar. Of what is made, the Devastator and the
+    /// Atreides and Ordos air defence platforms need a starport, their `SecondaryBuilding`.
     pub fn needs(self) -> Option<Role> {
         match self {
+            Role::HkDevastator | Role::AtAdp | Role::OrAdp => Some(Role::Starport),
             Role::TlFleshVat | Role::IxResCentre | Role::GuPalace | Role::Hanger => {
                 Some(Role::Factory)
             }

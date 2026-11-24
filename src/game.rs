@@ -16504,6 +16504,29 @@ mod tests {
     }
 
     #[test]
+    fn a_devastator_is_made_only_once_its_maker_has_a_starport_standing() {
+        let mut game = in_battle_as(Faction::Harkonnen);
+        assert!(
+            game.can_produce(Role::HkDevastator),
+            "with a starport, as a base has one"
+        );
+        let starports: Vec<usize> = (0..game.units.len())
+            .filter(|&i| game.units[i].owner == 0 && game.units[i].role == Role::Starport)
+            .collect();
+        for &i in &starports {
+            game.units[i].alive = false;
+        }
+        assert!(
+            !game.can_produce(Role::HkDevastator),
+            "its SecondaryBuilding"
+        );
+        game.units[starports[0]].alive = true;
+        assert!(game.can_produce(Role::HkDevastator));
+        assert_eq!(Role::AtAdp.needs(), Some(Role::Starport));
+        assert_eq!(Role::OrAdp.needs(), Some(Role::Starport));
+    }
+
+    #[test]
     fn a_starport_sells_at_moving_prices_what_it_has_and_a_frigate_brings_the_order() {
         let mut game = in_battle();
         assert_eq!(Role::Starport.needs(), Some(Role::Hanger));

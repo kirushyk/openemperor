@@ -1,9 +1,10 @@
 ---
 id: TASK-193
 title: Machine gun turret's rate from the rules
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-24T18:51:00Z'
+updated_date: '2026-11-24T19:21:00Z'
 labels: []
 dependencies: []
 ordinal: 388000

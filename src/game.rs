@@ -6507,7 +6507,7 @@ impl Game {
                 }
                 (Screen::InGame, Key::Char('h' | 'H')) if !self.key_paused => {
                     let home = self.home();
-                    units::order_move(
+                    units::order_home(
                         &mut self.units,
                         home,
                         battlefield::terrain(self.battle_map),

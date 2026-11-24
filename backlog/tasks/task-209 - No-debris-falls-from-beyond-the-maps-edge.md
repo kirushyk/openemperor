@@ -1,9 +1,10 @@
 ---
 id: TASK-209
 title: No debris falls from beyond the map's edge
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-24T22:24:00Z'
+updated_date: '2026-11-24T22:48:00Z'
 labels: []
 dependencies: []
 ordinal: 404000

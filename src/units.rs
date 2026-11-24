@@ -6447,6 +6447,27 @@ pub fn order_dump(units: &mut [Unit], refinery: usize) {
     }
 }
 
+/// Sends the selected home: each to its own spot about the base, as `order_move` does; but a
+/// harvester goes on with its work, back to a refinery to unload what it carries, and then
+/// out to its sand again.
+pub fn order_home(units: &mut [Unit], home: (f32, f32), terrain: &Terrain, teams: &[usize]) {
+    let harvesters: Vec<usize> = (0..units.len())
+        .filter(|&i| units[i].selected && units[i].role == Role::Harvester)
+        .collect();
+    for &i in &harvesters {
+        units[i].selected = false;
+        if units[i].load > 0.0 && !units[i].harvest.is_docked() {
+            units[i].harvest = Harvest::Returning;
+            units[i].target = None;
+            units[i].reset_progress();
+        }
+    }
+    order_move(units, home, terrain, teams);
+    for i in harvesters {
+        units[i].selected = true;
+    }
+}
+
 /// Tells every selected building that makes units where to send them.
 pub fn set_gathering(units: &mut [Unit], point: (f32, f32)) {
     for unit in units
@@ -9643,6 +9664,32 @@ mod tests {
             );
             assert_ne!(docks[0], docks[2]);
         }
+    }
+
+    #[test]
+    fn a_harvester_sent_home_goes_on_with_its_work_as_the_rest_go_home() {
+        let terrain = &Terrain::open();
+        let mut full = unit_at(1000.0, 1000.0, UnitKind::Vehicle);
+        turn_into(&mut full, Role::Harvester);
+        (full.load, full.harvest, full.selected) = (500.0, Harvest::Collecting, true);
+        let mut empty = full;
+        (empty.id, empty.x, empty.load) = (2, 1200.0, 0.0);
+        let mut tank = unit_at(1400.0, 1000.0, UnitKind::Vehicle);
+        (tank.id, tank.selected) = (3, true);
+        let mut units = [full, empty, tank];
+        order_home(&mut units, (3000.0, 3000.0), terrain, &[0]);
+        assert_eq!(
+            units[0].harvest,
+            Harvest::Returning,
+            "to unload what it carries"
+        );
+        assert_eq!(
+            units[1].harvest,
+            Harvest::Collecting,
+            "and an empty one goes on"
+        );
+        assert!(units[0].selected && units[1].selected, "still picked");
+        assert!((units[2].destination.0 - 3000.0).hypot(units[2].destination.1 - 3000.0) < 300.0);
     }
 
     #[test]

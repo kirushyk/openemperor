@@ -13,8 +13,9 @@ use crate::fog::Fog;
 use crate::game::{CursorLook, Faction};
 use crate::platform::{NO_PICTURE, Vertex, WorldVertex};
 use crate::units::{
-    CrateKind, DUMP_SECONDS, EAT_SECONDS, Flight, Frigate, Gender, HARVESTER_LOAD, Harvest, Point,
-    Prop, RisingWorm, Role, SurfaceWorm, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
+    CrateKind, DUMP_SECONDS, EAT_SECONDS, Flight, Frigate, Gender, HARVESTER_LOAD, Harvest,
+    PORTAL_IN_SECONDS, PORTAL_OUT_SECONDS, Point, Prop, RisingWorm, Role, SurfaceWorm, Teleport,
+    Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
 };
 use crate::weapons::{
     BODY_SECONDS, BODY_SINK_SECONDS, Body, Effect, Gun, Made, Noise, REVEAL_SECONDS, SPLAT_SIZE,
@@ -275,6 +276,7 @@ const MODELS: &[(Role, Option<Faction>, &str)] = {
         (Role::TlContaminator, None, "Units\\TL_Contaminator_H0.xbf"),
         (Role::IxInfiltrator, None, "Units\\IX_Infiltrator_H0.xbf"),
         (Role::GuMaker, None, "Units\\GU_Maker_H0.xbf"),
+        (Role::GuNiabTank, None, "Units\\gu_niabtank_h0.xbf"),
     ]
 };
 
@@ -671,6 +673,7 @@ const ICONS: &[(Role, Option<Faction>, &str, &str)] = {
             "grey_IX_Infiltrator",
         ),
         (Role::GuMaker, None, "GU_Maker", "grey_GU_Maker"),
+        (Role::GuNiabTank, None, "GU_NIABTank", "grey_GU_NIABTank"),
         (Role::ImSardaukar, None, "IM_Sardaukar", "grey_IM_Sardaukar"),
         (Role::FrFremen, None, "FR_Fremen", "Grey_FR_Fremen"),
     ]
@@ -764,7 +767,6 @@ const EXTRAS: &[(&str, &str)] = &[
     ("ATINBrancastle", "Buildings\\at_in_brancastle_h0.xbf"),
     ("BeaconFlare", "Buildings\\beaconflare_h0.xbf"),
     ("FakeHarvester", "Units\\g_harvester_h0.xbf"),
-    ("GUNIABTank", "Units\\gu_niabtank_h0.xbf"),
     ("GURefinery", "Buildings\\gu_refinery_h0.xbf"),
     ("GUWormhead", "Buildings\\gu_wormhead_h0.xbf"),
     ("GUbubble", "Buildings\\gu_bubble_h0.xbf"),
@@ -1209,6 +1211,9 @@ struct Part {
     /// The pictures its model's animation puts on it from a frame on, by the frame and the
     /// backend's layer of the picture, in order.
     repaints: Vec<(usize, usize)>,
+    /// For a mark that shows only while its model plays what it is for, the runs of frames
+    /// it shows in: those its own effects are set off in, as a NIAB tank's portal and bolt.
+    shown_in: Option<Vec<(usize, usize)>>,
     /// Whether it is a searchlight's beam, whose far end lights the ground.
     beam: bool,
     /// Where in it a light shines, for a box that only marks where, as the starports' landing
@@ -1253,6 +1258,14 @@ enum Shows {
 }
 
 impl Part {
+    /// Whether it shows at this frame of its model's animation.
+    fn shows_at(&self, frame: usize) -> bool {
+        self.shown_in.as_ref().is_none_or(|runs| {
+            runs.iter()
+                .any(|&(first, last)| (first..=last).contains(&frame))
+        })
+    }
+
     /// The layer of the picture its model's animation has put on it by this frame, if any.
     fn repainted(&self, frame: usize) -> Option<usize> {
         self.repaints
@@ -2027,7 +2040,13 @@ fn read_shape(
     for object in &model.objects {
         gather(object, None, &IDENTITY, false, &used, &mut shape);
     }
-    repaint(archive, &model, pictures, &mut shape.parts);
+    repaint(
+        archive,
+        &model,
+        &shape.sequences.clone(),
+        pictures,
+        &mut shape.parts,
+    );
     take_turns(&mut shape.parts);
     // With no part to lift its barrel, it is what holds the end of its first weapon that does.
     if !shape.parts.iter().any(|part| part.lift)
@@ -2042,11 +2061,13 @@ fn read_shape(
     Some(shape)
 }
 
-/// Gives each part the pictures its model's animation puts on it, read as the others are. The
-/// parts were gathered from the model's objects each before what is inside it.
+/// Gives each part the pictures its model's animation puts on it, read as the others are, and
+/// a mark the runs it shows in. The parts were gathered from the model's objects each before
+/// what is inside it.
 fn repaint(
     archive: &Archive,
     model: &xbf::Model,
+    sequences: &[xbf::Sequence],
     pictures: &mut HashMap<String, Picture>,
     parts: &mut [Part],
 ) {
@@ -2075,8 +2096,35 @@ fn repaint(
             part.repaints.push((repaint.frame, layer));
         }
     }
-    for part in parts {
+    for part in parts.iter_mut() {
         part.repaints.sort_by_key(|&(frame, _)| frame);
+    }
+    // A mark, `?`, with effects of its own shows only in the runs they are set off in.
+    let ranges: Vec<(usize, usize)> = sequences
+        .iter()
+        .flat_map(|sequence| sequence.ranges.iter().copied())
+        .collect();
+    for (part, name) in parts.iter_mut().zip(&order) {
+        if !name.starts_with(LIGHT_FACE_MARK) {
+            continue;
+        }
+        let shown: Vec<(usize, usize)> = model
+            .cues
+            .iter()
+            .filter(|(_, of)| of == name)
+            .flat_map(|&(frame, _)| {
+                ranges
+                    .iter()
+                    .copied()
+                    .filter(move |&(first, last)| (first..=last).contains(&frame))
+            })
+            .collect();
+        if !shown.is_empty() {
+            let mut shown = shown;
+            shown.sort();
+            shown.dedup();
+            part.shown_in = Some(shown);
+        }
     }
 }
 
@@ -2199,7 +2247,8 @@ fn gather(
     // and what is seen through, unless it only shows when something has happened to the
     // unit, as the mark of a leech in it does.
     let flows = shape.slides.iter().any(|slide| slide.part == object.name);
-    let lit = is_light(&object.name) || flows || shape.glows;
+    // A part that bends glows as its frames have it, as a NIAB tank's portal opening.
+    let lit = is_light(&object.name) || flows || shape.glows || object.bending.is_some();
     // A shot's, a flash's or a hit's box that only marks where an effect plays shows nothing.
     let shown =
         !object.name.contains(CONDITION_MARK) && !(shape.glows && object.name.contains(GLINT_MARK));
@@ -2290,6 +2339,7 @@ fn gather(
             .split_once(SLIDING_PAD)
             .and_then(|(_, number)| number.parse().ok()),
         repaints: Vec::new(),
+        shown_in: None,
     });
     let this = shape.parts.len() - 1;
     for child in &object.children {
@@ -2607,6 +2657,17 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
         return find("Stationary").map_or(0, |ranges| {
             looped(ranges, played + unit.id as usize * FRAMES_APART)
         });
+    }
+    // A NIAB tank going into its portal, or coming out of it, as far as it has got.
+    let portal = match unit.teleport {
+        Teleport::Leaving { since, .. } => Some(("Enter Portal", since / PORTAL_IN_SECONDS)),
+        Teleport::Arriving(since) => Some(("Exit Portal", since / PORTAL_OUT_SECONDS)),
+        _ => None,
+    };
+    if let Some((name, share)) = portal
+        && let Some(&[(first, last), ..]) = find(name)
+    {
+        return first + ((last - first) as f32 * share.min(1.0)) as usize;
     }
     // Setting up what it deploys, or packing it up, as far as it has got.
     if unit.is_setting_up_or_packing() {
@@ -3583,6 +3644,7 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
         .zip(worlds)
         .zip(&shown)
         .filter(|(_, shown)| **shown)
+        .filter(|((part, _), _)| part.shows_at(frame))
     {
         let (mut model, from) = if part.head {
             (model.at(head), pivot)

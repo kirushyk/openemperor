@@ -544,6 +544,8 @@ const SUB_HOUSE_SMALL: [Level; 3] = harder_then_armoured([4, 8, 16]);
 const SARDAUKAR: [Level; 3] = harder_then_armoured([6, 16, 32]);
 const FREMEN: [Level; 3] = harder_then_armoured([4, 14, 28]);
 const GU_NIAB_TANK: [Level; 3] = harder_then_armoured([18, 20, 40]);
+/// What the NIAB tank mends itself by each update from the first, its rules' `CanSelfRepair`.
+const NIAB_SELF_REPAIR: f32 = 1.0;
 const SM_QUAD: [Level; 3] = harder_then_armoured([6, 14, 28]);
 
 /// What killing one of these earns, the rules' `Score`, for those the rules name and that are
@@ -587,7 +589,7 @@ const SCORES: [(&str, u32); 35] = [
 ];
 
 /// Every role but the palaces, which are one a house.
-const ALL_ROLES: [Role; 63] = [
+const ALL_ROLES: [Role; 64] = [
     Role::AtInfantry,
     Role::Scout,
     Role::AtSniper,
@@ -651,6 +653,7 @@ const ALL_ROLES: [Role; 63] = [
     Role::TlContaminator,
     Role::IxInfiltrator,
     Role::GuMaker,
+    Role::GuNiabTank,
 ];
 
 /// Every kind there is: our roles, the props and scenery, and the extras.
@@ -816,7 +819,7 @@ struct ExtraKind {
 }
 
 #[rustfmt::skip]
-const EXTRAS: [ExtraKind; 50] = [
+const EXTRAS: [ExtraKind; 49] = [
     ExtraKind { rules_name: "INYak", name: "Yak", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakHauder", name: "Yak Hauler", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakRider", name: "Yak Rider", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
@@ -826,7 +829,6 @@ const EXTRAS: [ExtraKind; 50] = [
     ExtraKind { rules_name: "ATINBrancastle", name: "Bran Castle", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (6, 6), roof: 80.0 },
     ExtraKind { rules_name: "BeaconFlare", name: "Beacon Flare", kind: UnitKind::Building, house: None, incidental: true, health: 3200.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "FakeHarvester", name: "Harvester", kind: UnitKind::Vehicle, house: None, incidental: false, health: 4500.0, speed: 4.0, turn: 0.15, armour: Armour::Harvester, view: 4.0, crushes: true, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "GUNIABTank", name: "NIAB Tank", kind: UnitKind::Vehicle, house: None, incidental: false, health: 3000.0, speed: 12.0, turn: 0.3, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "GURefinery", name: "Guild Refinery", kind: UnitKind::Building, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (7, 9), roof: 80.0 },
     ExtraKind { rules_name: "GUWormhead", name: "Worm Head", kind: UnitKind::Building, house: None, incidental: false, health: 50000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (7, 19), roof: 80.0 },
     ExtraKind { rules_name: "GUbubble", name: "Guild Bubble", kind: UnitKind::Building, house: None, incidental: false, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 5), roof: 80.0 },
@@ -1148,6 +1150,9 @@ pub enum Role {
     IxInfiltrator,
     /// The Guild's machine, lobbing a heavy shell far off.
     GuMaker,
+    /// The Guild's hover tank: an electrical bolt, and deployed, a portal that takes it
+    /// anywhere on the map.
+    GuNiabTank,
 }
 
 /// What a unit is made of, as the original's `[ArmourTypes]`, in its order: each warhead
@@ -1244,6 +1249,27 @@ pub enum Deployment {
     /// Going down on its legs inside its scaffolding, boring its drill in.
     Drilling,
 }
+
+/// Where a NIAB tank is with going through its portal, which it has open while deployed.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Teleport {
+    /// Ready to go wherever it is sent.
+    #[default]
+    Ready,
+    /// Going into its portal, this many seconds in, to come out here.
+    Leaving { to: (f32, f32), since: f32 },
+    /// Coming out of it where it was sent, this many seconds in.
+    Arriving(f32),
+    /// Come through, it cannot be used again for this many seconds more.
+    Asleep(f32),
+}
+
+/// How long a NIAB tank takes going into its portal and coming out, as its model's "Enter
+/// Portal" and "Exit Portal" play, 16 and 26 frames; and how long after it cannot be used,
+/// the rules' `TeleportSleepTime` of 93 updates.
+pub const PORTAL_IN_SECONDS: f32 = 16.0 / UPDATES_PER_SECOND;
+pub const PORTAL_OUT_SECONDS: f32 = 26.0 / UPDATES_PER_SECOND;
+const TELEPORT_SLEEP_SECONDS: f32 = 93.0 / UPDATES_PER_SECOND;
 
 /// How an MCV's drill stands.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1414,7 +1440,8 @@ impl Role {
             | Role::AtMongoose
             | Role::AtMinotaurus
             | Role::IxInfiltrator
-            | Role::GuMaker => UnitKind::Vehicle,
+            | Role::GuMaker
+            | Role::GuNiabTank => UnitKind::Vehicle,
             Role::AdvCarryall
             | Role::Carryall
             | Role::HkAdp
@@ -1519,6 +1546,7 @@ impl Role {
             Role::TlContaminator => "Tleilaxu Contaminator",
             Role::IxInfiltrator => "Ixian Infiltrator",
             Role::GuMaker => "Guild Maker",
+            Role::GuNiabTank => "NIAB Tank",
         }
     }
 
@@ -1564,6 +1592,7 @@ impl Role {
             Role::ImSardaukar => WeaponKind::Bullet,
             Role::TlContaminator => WeaponKind::Pistol,
             Role::GuMaker => WeaponKind::Mortar,
+            Role::GuNiabTank => WeaponKind::Bullet,
             Role::AtSniper => WeaponKind::Sniper,
             Role::Engineer | Role::AtKindjal => WeaponKind::Pistol,
             Role::HkAssault => WeaponKind::Cannon,
@@ -1651,6 +1680,7 @@ impl Role {
             Role::OrChemical => 575.0,
             Role::ImSardaukar => 900.0,
             Role::TlContaminator | Role::GuMaker | Role::Wall => 1000.0,
+            Role::GuNiabTank => 3000.0,
             Role::Prop(prop) => prop.health(),
             Role::Windtrap => 1500.0,
             Role::HkAssault => 2400.0,
@@ -1785,6 +1815,7 @@ impl Role {
             Role::ImSardaukar => &SARDAUKAR,
             Role::FrFremen | Role::FrAdvFremen => &FREMEN,
             Role::GuMaker => &SARDAUKAR,
+            Role::GuNiabTank => &GU_NIAB_TANK,
             Role::Extra(extra) => match extra.rules_name() {
                 "ORAATrooper" => &OR_MORTAR,
                 "ATGeneral" | "DukeAchillus" => &GENERAL,
@@ -1793,7 +1824,6 @@ impl Role {
                 "TLLeech" | "IXProjector" => &SUB_HOUSE_SMALL,
                 "IMTank" => &HK_TANK,
                 "IMADVSardaukar" => &SARDAUKAR,
-                "GUNIABTank" => &GU_NIAB_TANK,
                 "GUNIAP" => &AT_ADP,
                 "SMQuad" => &SM_QUAD,
                 _ => return None,
@@ -1824,7 +1854,8 @@ impl Role {
             | Role::HkFlame
             | Role::OrLaserTank
             | Role::AtApc
-            | Role::GuMaker => Armour::Medium,
+            | Role::GuMaker
+            | Role::GuNiabTank => Armour::Medium,
             Role::Harvester => Armour::Harvester,
             Role::HkAdp | Role::AtAdp | Role::AtOrni | Role::HkGunship => Armour::Aircraft,
             Role::Palace(_) | Role::GuPalace => Armour::Cy,
@@ -1854,6 +1885,7 @@ impl Role {
             Role::TlContaminator => 3.5,
             Role::IxInfiltrator => 7.0,
             Role::GuMaker => 4.0,
+            Role::GuNiabTank => 12.0,
             Role::Engineer
             | Role::AtKindjal
             | Role::HkLightInf
@@ -1931,6 +1963,8 @@ impl Role {
             // Brought by missions, never made.
             Role::FrAdvFremen | Role::Civilian(_) | Role::HkGeneral => 11.0,
             Role::GuMaker => 15.0,
+            // The original's 720, against a Devastator's 648.
+            Role::GuNiabTank => 50.0,
             Role::Outpost => 20.0,
             Role::Barracks => 15.0,
             Role::Factory | Role::Hanger => 20.0,
@@ -2001,6 +2035,7 @@ impl Role {
             Role::ImSardaukar | Role::TlContaminator => 300,
             Role::IxInfiltrator => 500,
             Role::GuMaker => 1000,
+            Role::GuNiabTank => 2000,
         }
     }
 
@@ -2150,6 +2185,7 @@ impl Role {
                 | Role::AtOrni
                 | Role::OrEits
                 | Role::AdvCarryall
+                | Role::GuNiabTank
         )
     }
 
@@ -2196,6 +2232,7 @@ impl Role {
         match self {
             Role::OrKobra => Some(OR_KOBRA_SETS_UP),
             Role::AtKindjal => Some(AT_KINDJAL_SETS_UP),
+            Role::GuNiabTank => Some(GU_NIAB_SETS_UP),
             _ => None,
         }
     }
@@ -2218,6 +2255,7 @@ impl Role {
                 | Role::Mcv
                 | Role::OrEits
                 | Role::IxInfiltrator
+                | Role::GuNiabTank
         )
     }
 
@@ -2395,6 +2433,9 @@ impl Role {
     /// What the original's rules call it, for a unit of this house: its own name, which our
     /// name for it is in Rust's case, or for one every house has, its house's letters before it.
     pub fn rules_name(self, house: Faction) -> String {
+        if self == Role::GuNiabTank {
+            return "GUNIABTank".to_string();
+        }
         let name = format!("{self:?}");
         match name.get(..2) {
             Some(own @ ("At" | "Hk" | "Or" | "Tl" | "Ix" | "Gu" | "Im" | "Fr")) => {
@@ -2469,7 +2510,7 @@ impl Role {
                     rows as f32 * CELL_SIDE,
                 ]
             }
-            Role::Extra(_) => [1.0, 1.0, 1.0],
+            Role::Extra(_) | Role::GuNiabTank => [1.0, 1.0, 1.0],
             Role::Prop(prop) => {
                 let (cols, rows) = prop.plot_size(house);
                 [
@@ -2619,7 +2660,7 @@ impl Role {
             // Risen, with its gun out.
             Role::OrGasTurret => [1.0, 0.645, 1.0],
             Role::OrPopUpTurret => [1.0, 0.63, 1.0],
-            Role::Wall | Role::Prop(_) | Role::Extra(_) => [1.0, 1.0, 1.0],
+            Role::Wall | Role::Prop(_) | Role::Extra(_) | Role::GuNiabTank => [1.0, 1.0, 1.0],
             Role::Windtrap => [1.0, 1.4, 1.0],
             // The plain block drawn for a building with no model of its own.
             Role::Starport => [2.2, 0.86, 1.824],
@@ -2783,7 +2824,7 @@ impl Role {
             (Role::ImSardaukar, _) => Some(Role::ImBarracks),
             (Role::TlContaminator, _) => Some(Role::TlFleshVat),
             (Role::IxInfiltrator, _) => Some(Role::IxResCentre),
-            (Role::GuMaker, _) => Some(Role::GuPalace),
+            (Role::GuMaker | Role::GuNiabTank, _) => Some(Role::GuPalace),
             (_, UnitKind::Infantry) => Some(Role::Barracks),
             (_, UnitKind::Vehicle) => Some(Role::Factory),
             (_, UnitKind::Aircraft) => Some(Role::Hanger),
@@ -2915,6 +2956,9 @@ const OR_KOBRA_SETS_UP: (f32, f32) = (2.0, 1.6);
 /// How many seconds a Kindjal takes to set its gun up, and to pack it up again: 62 and 74
 /// frames.
 const AT_KINDJAL_SETS_UP: (f32, f32) = (2.48, 2.96);
+/// How many seconds a NIAB tank takes to open its portal, and to close it again: its
+/// "Deploy Gun" and "Undeploy Gun", 4 and 8 frames.
+const GU_NIAB_SETS_UP: (f32, f32) = (4.0 / UPDATES_PER_SECOND, 8.0 / UPDATES_PER_SECOND);
 
 /// How far ahead of a Kobra's middle the top of its leg is, which its raised cannon swings
 /// round on.
@@ -3085,6 +3129,8 @@ pub struct Unit {
     pub facing: Facing,
     /// How far along an MCV is with deploying.
     pub deployment: Deployment,
+    /// How far a NIAB tank is with going through its portal.
+    pub teleport: Teleport,
     /// Whether what lands has had something to go after since it was last sent anywhere: once
     /// that is over, it goes home instead of sitting down where it is.
     on_mission: bool,
@@ -3391,6 +3437,7 @@ impl Unit {
             (Role::TlContaminator, WeaponKind::Pistol) => Some(1.0),
             (Role::FrAdvFremen, WeaponKind::Sniper) => Some(5.0),
             (Role::GuMaker, WeaponKind::Mortar) => Some(9.0),
+            (Role::GuNiabTank, WeaponKind::Bullet) => Some(9.0),
             (Role::Extra(extra), WeaponKind::Missile) if extra.rules_name() == "GUNIAP" => {
                 Some(7.0)
             }
@@ -3494,7 +3541,13 @@ impl Unit {
 
     /// The health it wins back by itself each second, from its levels.
     pub fn self_repair(&self) -> f32 {
-        self.from_levels(|level| level.repair).unwrap_or(0.0) * UPDATES_PER_SECOND
+        let own = if self.role == Role::GuNiabTank {
+            NIAB_SELF_REPAIR
+        } else {
+            0.0
+        };
+        let levels = self.from_levels(|level| level.repair).unwrap_or(0.0);
+        own.max(levels) * UPDATES_PER_SECOND
     }
 
     /// What it is made of: a deployed MCV as the original's construction yard. It keeps the
@@ -4350,6 +4403,7 @@ impl Unit {
             constructing: 0.0,
             facing: Facing::default(),
             deployment: Deployment::Idle,
+            teleport: Teleport::Ready,
             reloading: 0.0,
             theft: None,
             primary: false,
@@ -4517,6 +4571,7 @@ fn place_unit(
         constructing: 0.0,
         facing: Facing::default(),
         deployment: Deployment::Idle,
+        teleport: Teleport::Ready,
         reloading: 0.0,
         theft: None,
         primary: false,
@@ -5546,7 +5601,7 @@ pub fn toggle_deploy(units: &mut Vec<Unit>, terrain: &Terrain) -> bool {
     let mut refused = false;
     for unit in units
         .iter_mut()
-        .filter(|u| u.selected && u.role.can_deploy())
+        .filter(|u| u.selected && u.role.can_deploy() && u.teleport == Teleport::Ready)
     {
         if can_deploy_here(unit, terrain) {
             start_deploying(unit);
@@ -5661,6 +5716,9 @@ pub fn switch_deployed(unit: &mut Unit) {
         (Role::OrSaboteur | Role::HkDevastator | Role::OrEits | Role::IxInfiltrator, _) => {
             WeaponKind::Unarmed
         }
+        // Its gun is off while its portal is open, as `TurretDisableIfUnitDeployed` has it.
+        (Role::GuNiabTank, true) => WeaponKind::Unarmed,
+        (Role::GuNiabTank, false) => WeaponKind::Bullet,
         _ => WeaponKind::Pistol,
     };
     unit.destination = (unit.x, unit.z);
@@ -5859,6 +5917,7 @@ fn find_slots(
 /// The air and the ground reserve their spots separately, since they cannot get in each
 /// other's way. What lands needs a spot on the ground.
 pub fn order_move(units: &mut [Unit], target: (f32, f32), terrain: &Terrain, teams: &[usize]) {
+    teleport_selected(units, target);
     for flying in [false, true] {
         order_layer(units, target, terrain, teams, flying);
     }
@@ -8285,6 +8344,7 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) 
             unit.popped = (unit.popped + dt / REFINERY_PAD_SLIDES).min(1.0);
         }
     }
+    go_through_portals(units, terrain, dt);
     tend_pads(units, terrain, dt);
     alert_landers(units, teams);
     rush_to_the_hurt(units, teams);
@@ -8303,6 +8363,54 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) 
         step(units, terrain, teams, step_seconds);
         chase_targets(units, terrain, teams);
     }
+}
+
+/// NIAB tanks go on through their portals: into it, then out of it where they were sent, as
+/// long as they can stand there, then asleep for a while.
+fn go_through_portals(units: &mut [Unit], terrain: &Terrain, dt: f32) {
+    for unit in units.iter_mut().filter(|u| u.alive) {
+        unit.teleport = match unit.teleport {
+            Teleport::Leaving { to, since } if since + dt >= PORTAL_IN_SECONDS => {
+                if terrain.can_walk(to.0, to.1) {
+                    (unit.x, unit.z) = to;
+                    unit.y = terrain.height_at(to.0, to.1);
+                }
+                unit.destination = (unit.x, unit.z);
+                unit.reset_progress();
+                Teleport::Arriving(0.0)
+            }
+            Teleport::Leaving { to, since } => Teleport::Leaving {
+                to,
+                since: since + dt,
+            },
+            Teleport::Arriving(since) if since + dt >= PORTAL_OUT_SECONDS => {
+                Teleport::Asleep(TELEPORT_SLEEP_SECONDS)
+            }
+            Teleport::Arriving(since) => Teleport::Arriving(since + dt),
+            Teleport::Asleep(left) if left <= dt => Teleport::Ready,
+            Teleport::Asleep(left) => Teleport::Asleep(left - dt),
+            Teleport::Ready => Teleport::Ready,
+        };
+    }
+}
+
+/// Sends the selected NIAB tanks with their portals open there at once, through them, if they
+/// are ready; and says whether any was sent.
+fn teleport_selected(units: &mut [Unit], target: (f32, f32)) -> bool {
+    let mut sent = false;
+    for unit in units
+        .iter_mut()
+        .filter(|u| u.alive && u.selected && u.role == Role::GuNiabTank && u.deployed)
+    {
+        if unit.teleport == Teleport::Ready {
+            unit.teleport = Teleport::Leaving {
+                to: target,
+                since: 0.0,
+            };
+            sent = true;
+        }
+    }
+    sent
 }
 
 /// Whether a point on the ground, as far across the screen and down it as
@@ -13923,6 +14031,7 @@ mod tests {
         assert_eq!(role("HKGeneral"), Some(Role::HkGeneral));
         assert_eq!(role("StoryFRFremen"), Some(Role::FrFremen));
         assert_eq!(role("StoryFRADVFremen"), Some(Role::FrAdvFremen));
+        assert_eq!(role("GUNIABTank"), Some(Role::GuNiabTank));
         assert_eq!(Role::Civilian(Gender::Male).weapon(), WeaponKind::Unarmed);
         // Freed, a prisoner is a Fremen whole, with nothing to do.
         let mut prisoner = unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry);
@@ -14534,5 +14643,72 @@ mod tests {
         moving[0].destination = (moving[0].x + 500.0, moving[0].z);
         worms.call_up(&mut moving, terrain, &mut Vec::new());
         assert!(!moving[0].alive, "fourteen moving is");
+    }
+
+    /// A NIAB tank of the player's, selected, on open ground.
+    fn niab_at(x: f32, z: f32) -> Unit {
+        let mut tank = Unit::for_test(x, z, UnitKind::Vehicle);
+        turn_into(&mut tank, Role::GuNiabTank);
+        tank.selected = true;
+        tank
+    }
+
+    #[test]
+    fn a_niab_tank_with_its_portal_open_goes_through_it_to_where_it_is_sent_then_sleeps() {
+        let terrain = &Terrain::open();
+        let mut units = [niab_at(1000.0, 1000.0)];
+        assert_eq!(units[0].weapon, WeaponKind::Bullet);
+        assert!(!toggle_deploy(&mut units.to_vec(), terrain));
+        start_deploying(&mut units[0]);
+        assert!(units[0].deployed);
+        assert_eq!(units[0].weapon, WeaponKind::Unarmed, "its gun is off");
+        let far = (4000.0, 3000.0);
+        order_move(&mut units, far, terrain, &[0]);
+        assert!(matches!(units[0].teleport, Teleport::Leaving { .. }));
+        advance(&mut units, terrain, &[0], PORTAL_IN_SECONDS / 2.0);
+        assert_eq!((units[0].x, units[0].z), (1000.0, 1000.0), "still going in");
+        advance(&mut units, terrain, &[0], PORTAL_IN_SECONDS / 2.0 + 0.01);
+        assert_eq!((units[0].x, units[0].z), far, "there at once");
+        assert!(matches!(units[0].teleport, Teleport::Arriving(_)));
+        advance(&mut units, terrain, &[0], PORTAL_OUT_SECONDS);
+        assert!(matches!(units[0].teleport, Teleport::Asleep(_)));
+        // Asleep, it is sent nowhere, nor packs up.
+        order_move(&mut units, (1000.0, 1000.0), terrain, &[0]);
+        let mut all = units.to_vec();
+        toggle_deploy(&mut all, terrain);
+        assert!(all[0].deployed);
+        for _ in 0..30 {
+            advance(&mut units, terrain, &[0], 0.1);
+        }
+        assert_eq!((units[0].x, units[0].z), far);
+        assert!(units[0].deployed, "its portal stays open");
+        assert!(
+            matches!(units[0].teleport, Teleport::Asleep(_)),
+            "93 updates in all"
+        );
+        for _ in 0..10 {
+            advance(&mut units, terrain, &[0], 0.1);
+        }
+        assert_eq!(units[0].teleport, Teleport::Ready);
+        order_move(&mut units, (1000.0, 1000.0), terrain, &[0]);
+        assert!(
+            matches!(units[0].teleport, Teleport::Leaving { .. }),
+            "ready again"
+        );
+    }
+
+    #[test]
+    fn a_niab_tank_with_its_portal_shut_drives_and_one_sent_nowhere_it_can_stand_stays() {
+        let terrain = &Terrain::open().with_ground(Ground::Cliff, (100, 100), (4, 4));
+        let mut units = [niab_at(1000.0, 1000.0)];
+        order_move(&mut units, (2000.0, 1000.0), terrain, &[0]);
+        assert_eq!(units[0].teleport, Teleport::Ready);
+        assert!(units[0].is_moving());
+        let mut units = [niab_at(1000.0, 1000.0)];
+        start_deploying(&mut units[0]);
+        let cliff = (101.5 * CELL_SIDE, 101.5 * CELL_SIDE);
+        order_move(&mut units, cliff, terrain, &[0]);
+        advance(&mut units, terrain, &[0], PORTAL_IN_SECONDS + 0.01);
+        assert_eq!((units[0].x, units[0].z), (1000.0, 1000.0));
     }
 }

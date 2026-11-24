@@ -630,6 +630,8 @@ pub fn bullet_of(unit: &Unit) -> Bullet {
                 .friendly(50),
         ),
         (Role::GuMaker, _) => Some(Bullet::new(600, Howitzer, 30).bursts(96.0).even()),
+        // Its `GUNIABTankGun` fires `NiabBullet_B`, which strikes at once.
+        (Role::GuNiabTank, WeaponKind::Bullet) => Some(Bullet::new(1250, Heat, 100)),
         (Role::OrKobra, WeaponKind::Cannon) => {
             Some(Bullet::new(300, Howitzer, 30).bursts(64.0).friendly(50))
         }

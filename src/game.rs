@@ -715,6 +715,14 @@ impl Ally {
         }
     }
 
+    /// What it can make once its main building is upgraded too: the Guild's NIAB tank.
+    pub fn upgraded_unit(self) -> Option<Role> {
+        match self {
+            Ally::Guild => Some(Role::GuNiabTank),
+            _ => None,
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
             Ally::None => Ally::Tleilaxu,
@@ -3252,6 +3260,7 @@ impl Game {
                 .iter()
                 .copied()
                 .chain(allies.iter().filter_map(|ally| ally.unit()))
+                .chain(allies.iter().filter_map(|ally| ally.upgraded_unit()))
                 .map(Entry::Make)
                 .collect(),
             BuildTab::Vehicles => vehicle_order(house).to_vec(),
@@ -4581,16 +4590,18 @@ impl Game {
             .filter(|&at| units::has_substance(terrain, at))
     }
 
-    /// Whether a click here would send somewhere any of what is selected: whatever can move, or
-    /// a building that makes units, whose gathering point it would be.
+    /// Whether a click here would send somewhere any of what is selected: whatever can move, a
+    /// NIAB tank with its portal open and ready, or a building that makes units, whose
+    /// gathering point it would be.
     fn would_go_here(&self) -> bool {
         let goes = |u: &&Unit| {
-            !u.deployed
-                && match u.kind {
-                    UnitKind::Tower => false,
-                    UnitKind::Building => u.role.takes_gathering_point(),
-                    _ => u.role.goes_where_told(),
-                }
+            (u.deployed && u.role == Role::GuNiabTank && u.teleport == units::Teleport::Ready)
+                || !u.deployed
+                    && match u.kind {
+                        UnitKind::Tower => false,
+                        UnitKind::Building => u.role.takes_gathering_point(),
+                        _ => u.role.goes_where_told(),
+                    }
         };
         self.can_order_attack_here()
             && self.selected_units().iter().any(goes)
@@ -9469,7 +9480,8 @@ mod tests {
                 Ally::Fremen,
                 Ally::Sardaukar,
             ] {
-                for role in [ally.main_building(), ally.unit()].into_iter().flatten() {
+                let roles = [ally.main_building(), ally.unit(), ally.upgraded_unit()];
+                for role in roles.into_iter().flatten() {
                     assert!(crate::render::names_icon(role, house), "{house:?} {role:?}");
                 }
             }
@@ -11880,6 +11892,12 @@ mod tests {
             );
             assert_eq!(ally.unit(), Some(role));
             assert_eq!(role.made_in(), Some(building));
+            if let Some(upgraded) = ally.upgraded_unit() {
+                assert_eq!(upgraded, Role::GuNiabTank);
+                assert_eq!(upgraded.made_in(), Some(building));
+                assert!(upgraded.needs_upgraded_maker());
+                assert!(!offers(&game, BuildTab::Infantry, upgraded));
+            }
             assert!(!game.can_produce(role), "{role:?} needs its {building:?}");
             // Its main building, up and standing beside the player's barracks.
             let mut made_in = *game

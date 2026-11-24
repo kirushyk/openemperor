@@ -189,7 +189,11 @@ done:
   the model has them. The rules' `DeployTile` and `DeployAngle` (45 degrees) are not used:
   the models' side pads stand 54 degrees out.
 - **The mini-houses' upgraded units** (`IXProjector`, `TLLeech`, `IMADVSardaukar`,
-  `FRADVFremen`, `GUNIABTank`): their buildings can be upgraded, but we have none of these.
+  `FRADVFremen`): their buildings can be upgraded, but we have none of these. The Guild's
+  `GUNIABTank` is made at an upgraded palace. Deployed, it opens its portal and turns its gun
+  off; sent anywhere then, it goes in and comes out there, and cannot be used for its
+  `TeleportSleepTime`. Not done: its bolt hurting all it passes through (it hits its target
+  only), its `Land` run, and opponents sending it through its portal.
 - **The power gauge** round the minimap shows the share of power to spare and the number;
   the original's bar is its own model (`Power%02d`).
 

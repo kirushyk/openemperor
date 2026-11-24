@@ -145,7 +145,7 @@ we have no upgrades yet (TASK-16). The drop ship is called in, not built.
 | Fremen | FRFremen | Fremen Warrior: unseen until it fires, with a sniper's rifle | FRCamp | Fremen Camp | Barracks |
 | Fremen | FRADVFremen, WormRider | — (needs an upgrade) | | | |
 | Guild | GUMaker | Guild Maker: lobs a heavy shell far off | GUPalace | Guild Palace | Factory |
-| Guild | GUNIABTank | — (needs an upgrade) | | | |
+| Guild | GUNIABTank | NIAB Tank: an electrical bolt; deployed, a portal to anywhere | GUPalace (upgraded) | Guild Palace | Factory |
 
 ## Campaign, neutral and scenery units
 

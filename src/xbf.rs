@@ -12,6 +12,9 @@ pub struct Model {
     pub sounds: Vec<(usize, String)>,
     /// The pictures its animation puts on its parts as it goes.
     pub repaints: Vec<Repaint>,
+    /// The frames its animation sets something off on a part at, by the part's name: a
+    /// picture put on it, or its picture set sliding.
+    pub cues: Vec<(usize, String)>,
 }
 
 /// A picture a model's animation puts on one of its parts from a frame on, in place of the
@@ -169,6 +172,7 @@ pub fn parse(data: &[u8]) -> Option<Model> {
     let effects = reader.bytes(effects)?;
     let (sequences, slides, sounds) = (sequences(effects), slides(effects), sounds(effects));
     let repaints = repaints(effects);
+    let cues = cues(effects);
     let names = reader.count()?;
     // Some names have a 2 in front of them; empty ones stand between the rest.
     let textures = reader
@@ -193,6 +197,7 @@ pub fn parse(data: &[u8]) -> Option<Model> {
         slides,
         sounds,
         repaints,
+        cues,
     })
 }
 
@@ -345,6 +350,16 @@ fn repaints(effects: &[u8]) -> Vec<Repaint> {
                 picture,
             })
         })
+        .collect()
+}
+
+/// The frames a model's animation puts a picture on a part at, or sets its picture sliding,
+/// each with the part's name.
+fn cues(effects: &[u8]) -> Vec<(usize, String)> {
+    timed(effects)
+        .into_iter()
+        .filter(|(_, kind, _)| [REPAINT, SLIDES].contains(kind))
+        .filter_map(|(frame, _, names)| Some((frame, names.into_iter().next()?)))
         .collect()
 }
 

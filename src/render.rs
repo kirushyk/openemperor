@@ -4597,6 +4597,7 @@ fn short_name(role: Role) -> &'static str {
         Role::TlContaminator => "Contam",
         Role::IxInfiltrator => "Infiltr",
         Role::GuMaker => "Maker",
+        Role::GuNiabTank => "NIAB",
         Role::AtRocketTurret => "R Turret",
         Role::HkGunTurret => "Gun Trt",
         Role::AtPillbox => "MG Post",

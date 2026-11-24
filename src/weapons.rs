@@ -49,8 +49,11 @@ const TRACER_SECONDS: f32 = 0.2;
 
 /// How long a missile tank takes to reload once its whole salvo has gone, in seconds.
 const ROCKET_RELOAD_SECONDS: f32 = 8.0;
-/// How long a rocket turret reloads after its two rockets.
-const TOWER_RELOAD_SECONDS: f32 = 3.5;
+/// How long a rocket turret reloads after its second two rockets: the rest of its
+/// `ReloadCount` of 45 updates from its first, which its second come 10 updates after, as its
+/// model's `Fire 0` plays its two launches.
+const TOWER_RELOAD_SECONDS: f32 = (45.0 - TOWER_TWIN_GAP_UPDATES) / UPDATES_PER_SECOND;
+const TOWER_TWIN_GAP_UPDATES: f32 = 10.0;
 /// How long a Devastator's rockets come after one another.
 const WALKER_ROCKET_GAP_SECONDS: f32 = 0.3;
 /// How long its rocket launcher reloads: its `HKDevastatorMissile`'s `ReloadCount`.
@@ -362,7 +365,7 @@ impl WeaponKind {
             WeaponKind::Cistern => 3.5,
             WeaponKind::RapidLaser => 0.3,
             WeaponKind::Plasma => 1.1,
-            WeaponKind::TowerRockets => 0.35,
+            WeaponKind::TowerRockets => TOWER_TWIN_GAP_UPDATES / UPDATES_PER_SECOND,
             WeaponKind::AirMissile => 3.0,
             WeaponKind::Flame | WeaponKind::Gas => 0.15,
             WeaponKind::Repair => 0.4,
@@ -2286,8 +2289,10 @@ impl Combat {
     /// Fires a unit's weapon at its aim and starts its reload.
     fn shoot(&mut self, units: &mut [Unit], i: usize, aim: Aim, teams: &[usize]) {
         let weapon = units[i].weapon;
-        // A Devastator is heard as what leaves it: its plasma, its rockets, or both.
-        if units[i].role != Role::HkDevastator {
+        // A Devastator is heard as what leaves it: its plasma, its rockets, or both. A rocket
+        // turret's model plays both its launches as its first two rockets go.
+        let twin_follows = units[i].role == Role::AtRocketTurret && units[i].salvo_fired % 2 == 1;
+        if units[i].role != Role::HkDevastator && !twin_follows {
             let second = units[i].second_tube;
             self.hear(&units[i], Made::Fired { second });
         }
@@ -2298,8 +2303,11 @@ impl Combat {
         } else {
             bullet_of(&units[i]).reload
         };
-        // Firing gives an invisible unit away for a while.
-        units[i].revealed = REVEAL_SECONDS;
+        // Firing gives an invisible unit away for a while; a rocket turret's run of firing
+        // plays on from its first two rockets.
+        if !twin_follows {
+            units[i].revealed = REVEAL_SECONDS;
+        }
         if units[i].role.rocket_load().is_some() {
             units[i].rockets_fired += 1;
         }
@@ -2402,15 +2410,19 @@ impl Combat {
                     if weapon == WeaponKind::Plasma {
                         self.hear(&units[i], Made::Fired { second: false });
                     }
-                    self.missiles.push(Missile {
-                        position: from,
-                        direction,
-                        weapon,
-                        target_id: target.map_or(NO_UNIT, |t| units[t].id),
-                        place: target.is_none().then_some(to),
-                        shooter,
-                        fuel: MISSILE_FUEL_SECONDS,
-                    });
+                    // A rocket turret's leave two at once, from one side's two tubes.
+                    let froms = units[i].twin_muzzles().map_or(vec![from], Vec::from);
+                    for position in froms {
+                        self.missiles.push(Missile {
+                            position,
+                            direction,
+                            weapon,
+                            target_id: target.map_or(NO_UNIT, |t| units[t].id),
+                            place: target.is_none().then_some(to),
+                            shooter,
+                            fuel: MISSILE_FUEL_SECONDS,
+                        });
+                    }
                 }
                 units[i].second_tube = !units[i].second_tube;
             }
@@ -3900,6 +3912,16 @@ mod tests {
         combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
         assert_eq!(combat.missiles.len(), 2);
         assert_eq!(units[0].cooldown, TOWER_RELOAD_SECONDS, "then it reloads");
+        // Its ReloadCount of 45 updates from its first rockets to its next, its second 10 on.
+        let gap = WeaponKind::TowerRockets.cooldown() * UPDATES_PER_SECOND;
+        assert!((gap - 10.0).abs() < 1e-3);
+        assert!((gap + TOWER_RELOAD_SECONDS * UPDATES_PER_SECOND - 45.0).abs() < 1e-3);
+        let fired = combat
+            .noises
+            .iter()
+            .filter(|n| matches!(n.made, Made::Fired { .. }))
+            .count();
+        assert_eq!(fired, 1, "its model plays both launches");
         assert!(
             distance(combat.missiles[0].position, combat.missiles[1].position) > 9.051,
             "one from each tube"

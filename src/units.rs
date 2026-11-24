@@ -4130,6 +4130,18 @@ impl Unit {
         ends.get(end).copied()
     }
 
+    /// Where an Atreides rocket turret's next two rockets leave together, if its model marks
+    /// its four tubes: the upper and the lower of one side, `>>0` and `>>2`, then of the other,
+    /// `>>1` and `>>3`, in turn.
+    pub fn twin_muzzles(&self) -> Option<[Point; 2]> {
+        if self.role != Role::AtRocketTurret {
+            return None;
+        }
+        let ends = MUZZLES.get().map(|muzzles| muzzles(self))?;
+        let side = self.salvo_fired % 2;
+        Some([*ends.get(side)?, *ends.get(side + 2)?])
+    }
+
     /// Where its shots come from: where its model marks the ends of its weapons, or else a
     /// tower takes turns with the ends of its two tubes or guns, and a missile tank goes along
     /// its racks.

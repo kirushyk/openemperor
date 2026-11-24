@@ -2754,8 +2754,17 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
             .find(|sequence| sequence.name == name)
             .map(|sequence| sequence.ranges.as_slice())
     };
+    // A rocket turret's tubes kick back as it fires, as its model's run of firing has them.
     if unit.kind == UnitKind::Tower {
-        return 0;
+        return find(FIRE)
+            .filter(|_| unit.role == Role::AtRocketTurret && unit.revealed > 0.0)
+            .and_then(|ranges| {
+                once(
+                    ranges,
+                    ((REVEAL_SECONDS - unit.revealed) * FRAMES_PER_SECOND) as usize,
+                )
+            })
+            .unwrap_or(0);
     }
     let played = (time * FRAMES_PER_SECOND) as usize;
     if unit.kind == UnitKind::Building {
@@ -4725,6 +4734,34 @@ mod tests {
         }
         assert_eq!(normals[2], [0.0, 1.0, 0.0]);
         assert_eq!(normals[3], [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_rocket_turret_fires_two_rockets_from_one_side_then_two_from_the_other_and_kicks_back() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        crate::units::fire_from(muzzles);
+        let mut tower = Unit::for_test(1000.0, 1000.0, UnitKind::Tower);
+        tower.role = Role::AtRocketTurret;
+        let first = tower.twin_muzzles().unwrap();
+        assert!(
+            (first[0].1 - first[1].1).abs() > 5.0,
+            "an upper and a lower tube"
+        );
+        let apart = |a: Point, b: Point| (a.0 - b.0).hypot(a.2 - b.2);
+        assert!(apart(first[0], first[1]) < 1.0, "of one side");
+        tower.salvo_fired = 1;
+        let second = tower.twin_muzzles().unwrap();
+        assert!(apart(second[0], first[0]) > 20.0, "then the other side's");
+        // Firing, its tubes kick back as its model's run of firing has them.
+        let shape = shape_of(&tower).unwrap();
+        assert_eq!(frame(shape, &tower, 0.0), 0);
+        tower.revealed = REVEAL_SECONDS - 0.2;
+        let fire = shape.sequences.iter().find(|s| s.name == FIRE).unwrap();
+        assert_eq!(frame(shape, &tower, 0.0), fire.ranges[0].0 + 5);
     }
 
     #[test]

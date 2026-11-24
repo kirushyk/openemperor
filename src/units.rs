@@ -3071,6 +3071,8 @@ pub struct Unit {
     pub cooldown: f32,
     /// Seconds until a Devastator's rocket launcher, its second weapon, can fire again.
     pub rocket_reload: f32,
+    /// Seconds since a building last let out something it made, its door opening for it.
+    pub let_out: f32,
     /// Height above the ground: 0 for all but aircraft.
     pub altitude: f32,
     pub x: f32,
@@ -4420,6 +4422,7 @@ impl Unit {
             weapon: WeaponKind::Bullet,
             cooldown: 0.0,
             rocket_reload: 0.0,
+            let_out: f32::INFINITY,
             altitude: kind.altitude(),
             x,
             y: 0.0,
@@ -4589,6 +4592,7 @@ fn place_unit(
         weapon,
         cooldown: 0.0,
         rocket_reload: 0.0,
+        let_out: f32::INFINITY,
         altitude: role.starting_altitude(),
         x,
         y: terrain.height_at(x, z),
@@ -5057,6 +5061,7 @@ pub fn finish_making(
         return None;
     }
     units[index].start_next();
+    units[index].let_out = 0.0;
     Some(units.len() - 1)
 }
 
@@ -5070,7 +5075,11 @@ pub fn deliver_at(
     id: u32,
 ) -> bool {
     let maker = units[building];
-    produce_at(units, terrain, role, &maker, id)
+    let delivered = produce_at(units, terrain, role, &maker, id);
+    if delivered {
+        units[building].let_out = 0.0;
+    }
+    delivered
 }
 
 fn produce_at(units: &mut Vec<Unit>, terrain: &Terrain, role: Role, maker: &Unit, id: u32) -> bool {
@@ -8509,6 +8518,7 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) 
             unit.way = None;
         }
         unit.constructing = (unit.constructing - dt).max(0.0);
+        unit.let_out += dt;
         go_on_deploying(unit, dt);
         set_up_or_pack(unit, dt);
         unit.come_back(dt);

@@ -4759,6 +4759,14 @@ impl Game {
             if let (Some(weapon), Some((target_x, target_z))) = (self.superweapon(), target) {
                 self.combat.launch_superweapon(weapon, target_x, target_z);
                 self.strike_recharge = SUPERWEAPON_RECHARGE;
+                // Its palace opens to let it out, as the model's runs of moving have it.
+                for palace in self
+                    .units
+                    .iter_mut()
+                    .filter(|u| u.owner == 0 && u.alive && matches!(u.role, Role::Palace(_)))
+                {
+                    palace.let_out = 0.0;
+                }
                 self.aiming_strike = false;
             }
             self.selection_anchor = None;

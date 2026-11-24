@@ -2754,10 +2754,12 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
             .find(|sequence| sequence.name == name)
             .map(|sequence| sequence.ranges.as_slice())
     };
-    // A rocket turret's tubes kick back as it fires, as its model's run of firing has them.
+    // A tower plays its model's run of firing as it fires, a rocket turret's tubes kicking
+    // back; those that rise out of the ground do so by themselves.
     if unit.kind == UnitKind::Tower {
+        let rises = matches!(unit.role, Role::OrGasTurret | Role::OrPopUpTurret);
         return find(FIRE)
-            .filter(|_| unit.role == Role::AtRocketTurret && unit.revealed > 0.0)
+            .filter(|_| !rises && unit.revealed > 0.0)
             .and_then(|ranges| {
                 once(
                     ranges,
@@ -2768,6 +2770,25 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
     }
     let played = (time * FRAMES_PER_SECOND) as usize;
     if unit.kind == UnitKind::Building {
+        // Letting out what it has made, it opens, holds open and shuts, as its model's runs
+        // of moving have it: a barracks' or a factory's door, a flesh vat's birth.
+        if let (Some(start), Some(hold), Some(stop)) =
+            (find("Move Start"), find(MOVE), find("Move Stop"))
+        {
+            let length = |ranges: &[(usize, usize)]| ranges.iter().copied().map(length).sum();
+            let (opens, holds, shuts): (usize, usize, usize) =
+                (length(start), length(hold), length(stop));
+            let since = (unit.let_out * FRAMES_PER_SECOND) as usize;
+            let run = match since {
+                at if at < opens => once(start, at),
+                at if at < opens + holds => once(hold, at - opens),
+                at if at < opens + holds + shuts => once(stop, at - opens - holds),
+                _ => None,
+            };
+            if let Some(frame) = run.filter(|_| unit.let_out.is_finite()) {
+                return frame;
+            }
+        }
         return find("Stationary").map_or(0, |ranges| {
             looped(ranges, played + unit.id as usize * FRAMES_APART)
         });
@@ -4761,6 +4782,40 @@ mod tests {
         tower.revealed = REVEAL_SECONDS - 0.2;
         let fire = shape.sequences.iter().find(|s| s.name == FIRE).unwrap();
         assert_eq!(frame(shape, &tower, 0.0), fire.ranges[0].0 + 5);
+    }
+
+    #[test]
+    fn a_barracks_opens_and_shuts_its_door_as_it_lets_out_what_it_made() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        let mut barracks = Unit::for_test(1000.0, 1000.0, UnitKind::Building);
+        barracks.role = Role::Barracks;
+        let shape = shape_of(&barracks).unwrap();
+        let run = |name: &str| {
+            shape
+                .sequences
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap()
+                .ranges[0]
+        };
+        let within = |frame: usize, (first, last): (usize, usize)| (first..=last).contains(&frame);
+        assert!(within(frame(shape, &barracks, 1.0), run("Stationary")));
+        barracks.let_out = 0.0;
+        assert!(within(frame(shape, &barracks, 1.0), run("Move Start")));
+        barracks.let_out = 1.0;
+        assert!(
+            within(frame(shape, &barracks, 1.0), run("Move")),
+            "held open"
+        );
+        barracks.let_out = 30.0;
+        assert!(
+            within(frame(shape, &barracks, 1.0), run("Stationary")),
+            "and shut"
+        );
     }
 
     #[test]

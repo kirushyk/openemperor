@@ -265,6 +265,9 @@ fn main() {
     let mut mentat_saying: Option<u16> = None;
     #[cfg(target_os = "macos")]
     let mut mentat_waiting: std::collections::VecDeque<u16> = Default::default();
+    // The battle the Mentat speaks in: leaving it, for the menus or the next, silences him.
+    #[cfg(target_os = "macos")]
+    let mut mentat_battle = None;
     // The volumes last given to the backend, to give them again only when they change.
     let mut volumes = None;
     let mut last = Instant::now();
@@ -317,7 +320,14 @@ fn main() {
         if now >= mentat_until {
             mentat_saying = None;
         }
-        if !game.in_battle {
+        #[cfg(target_os = "macos")]
+        if game.battle() != mentat_battle {
+            if mentat_battle.is_some() && mentat_saying.is_some() {
+                platform.stop_line();
+            }
+            mentat_battle = game.battle();
+            mentat_saying = None;
+            mentat_until = now;
             mentat_waiting.clear();
         }
         for number in game.take_mission_lines() {

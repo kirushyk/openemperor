@@ -165,6 +165,9 @@ int32_t oe_sound_playing(void);
  * it is still playing. Only the macOS backend makes a sound so far. */
 void oe_play_line(const float *samples, uint32_t frames, int32_t channels, int32_t rate);
 
+/* Stops the line, if one is playing. */
+void oe_stop_line(void);
+
 /* How loud, from 0 to 1, the music (and movies) play, the lines units speak, and the sounds
  * of oe_play_effect on top of their own volume: at once for what is playing, and for what
  * plays after. Only the macOS backend makes a sound so far. */

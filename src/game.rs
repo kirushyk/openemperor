@@ -2934,6 +2934,8 @@ pub struct Game {
     pub fog: Option<Fog>,
     /// Seconds of battle played, which stand still while paused.
     battle_time: f32,
+    /// How many battles have begun, each a new one even on the same map.
+    battles_begun: u32,
     /// Seconds since the current screen opened.
     screen_elapsed: f32,
 }
@@ -3049,12 +3051,19 @@ impl Game {
             reported_defeated: Vec::new(),
             fog: None,
             battle_time: 0.0,
+            battles_begun: 0,
             screen_elapsed: 0.0,
         }
     }
 
     pub fn battle_time(&self) -> f32 {
         self.battle_time
+    }
+
+    /// The battle being fought, by how many have begun, if one is: what is said in one is
+    /// not heard on in the menus or in the next.
+    pub fn battle(&self) -> Option<u32> {
+        self.in_battle.then_some(self.battles_begun)
     }
 
     /// A battle stands still with the Pause key on, or with a menu over it if it can.
@@ -5455,6 +5464,7 @@ impl Game {
         self.key_paused = false;
         self.stats_open = false;
         self.battle_time = 0.0;
+        self.battles_begun += 1;
         self.build_tab = BuildTab::Infantry;
         self.money = if skirmish {
             vec![self.skirmish.money; 1 + self.skirmish.ai_players as usize]
@@ -8030,6 +8040,23 @@ mod tests {
         win(game);
         game.handle(Event::KeyDown(Key::Escape));
         click(game, Action::LeaveBattleStats);
+    }
+
+    #[test]
+    fn each_battle_is_told_apart_from_the_last_and_from_the_menus() {
+        let mut game = in_battle();
+        let first = game.battle();
+        assert!(first.is_some());
+        game.activate(Action::ExitGame);
+        assert_eq!(game.battle(), None, "in the menus");
+        let mut game = Game::new(1280.0, 800.0);
+        assert!(game.play_mission("ORP3D30TL"));
+        game.update(LOADING_SECONDS);
+        let one = game.battle();
+        assert!(game.play_mission("ORP3D30TL"));
+        game.update(LOADING_SECONDS);
+        assert!(game.battle().is_some());
+        assert_ne!(game.battle(), one, "the same battle again is another");
     }
 
     #[test]

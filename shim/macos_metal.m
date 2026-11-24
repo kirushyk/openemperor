@@ -878,6 +878,8 @@ void oe_play_line(const float *samples, uint32_t frames, int32_t channels, int32
     set_volume(&g_line, g_line_volume);
 }
 
+void oe_stop_line(void) { stop_channel(&g_line); }
+
 void oe_set_volumes(float music, float lines, float effects) {
     g_music_volume = music;
     g_line_volume = lines;

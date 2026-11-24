@@ -2500,8 +2500,6 @@ impl Combat {
         self.flamelets.retain(|f| f.life > 0.0);
     }
 
-    /// A Devastator's rockets leave their tubes one by one, for as long as it is alive and
-    /// what they are meant for is there.
     /// A Devastator's rocket launcher, its second weapon, turns on its own and fires on the
     /// move, at aircraft as at the ground, its three rockets one by one, and reloads apart
     /// from its plasma guns, which only stand and fire at the ground.
@@ -2536,6 +2534,8 @@ impl Combat {
         }
     }
 
+    /// A Devastator's rockets leave their tubes one by one, for as long as it is alive and
+    /// what they are meant for is there.
     fn launch_walker_rockets(&mut self, units: &[Unit], dt: f32) {
         let mut waiting = Vec::with_capacity(self.walker_rockets.len());
         for mut rocket in std::mem::take(&mut self.walker_rockets) {

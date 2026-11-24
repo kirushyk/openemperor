@@ -1,9 +1,10 @@
 ---
 id: TASK-196
 title: Flame tanks and turrets throw the original's flame
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-24T18:53:00Z'
+updated_date: '2026-11-24T19:35:00Z'
 labels: []
 dependencies: []
 ordinal: 391000

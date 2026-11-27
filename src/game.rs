@@ -4944,6 +4944,10 @@ impl Game {
             } else {
                 units::order_move(&mut self.units, target, terrain, &self.teams);
             }
+            // With Control held, a carryall takes what it holds there and keeps hold of it.
+            if self.control_held {
+                units::keep_hold(&mut self.units);
+            }
             units::set_gathering(&mut self.units, target);
             self.answer(Said::Moving);
         }

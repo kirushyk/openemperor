@@ -1322,7 +1322,7 @@ const OCCUPY: [(&str, &[&str]); 42] = [
     ("ATINStPauls", &["ddbbbdd", "bbbbbbb", "bbbbbbb", "bbbbbbb", "ddbbbdd"]),
     ("ATINSultan", &["ddbbbdd", "bbbbbbb", "bbbbbbb", "bbbbbbb", "ddbbbdd"]),
     ("ATPalace", &["nnbbbnn", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb"]),
-    ("ATRefinery", &["ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
+    ("ATRefinery", &["sssssssssss", "sssssssssss", "sssssssssss", "ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
     ("ATStarport", &["sssbsbsss", "sssbbbsss", "ddddddddd", "ddddddddd", "ddddddddd", "nnbbbbbnn", "nnnbbbbnn"]),
     ("FRCamp", &["ddbbdd", "dbbbbb", "dbbbbb", "bbbbbb", "dbbbbd", "ddbbdd"]),
     ("GUPalace", &["sdsssds", "bdbbbdb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "ddbbbdd", "bbdbdbb"]),
@@ -1337,7 +1337,7 @@ const OCCUPY: [(&str, &[&str]); 42] = [
     ("HKINSultan", &["ddbbbdd", "bbbbbbb", "bbbbbbb", "bbbbbbb", "ddbbbdd"]),
     ("HKINTownhall", &["bddb", "dbbd", "dbbd", "bddb"]),
     ("HKPalace", &["nnbbnnnnn", "nbbbbnnnn", "bbbbbbbbb", "bbbbbbbbb", "bbbbbbbbb", "bbbbbbnnn", "nbbbbnnnn"]),
-    ("HKRefinery", &["ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
+    ("HKRefinery", &["sssssssssss", "sssssssssss", "sssssssssss", "ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
     ("HKStarport", &["sssbsbsss", "sssbbbsss", "ddddddddd", "ddddddddd", "ddddddddd", "nnbbbbbnn", "nnnbbbbnn"]),
     ("HLINElectricVent", &["dbbbbd", "bbbbbb", "bbbbbb", "bbbbbb", "bbbbbb", "dbbbbd"]),
     ("HLINMHut", &["dbdd", "bbbb", "bdbb"]),
@@ -1351,7 +1351,7 @@ const OCCUPY: [(&str, &[&str]); 42] = [
     ("ORINIndi", &["dbbbbbd", "dbbbbbd", "bbbbbbb", "bbbbbbb", "bbbbbbb", "dbbbbbb"]),
     ("ORINTownHall", &["bbbbb", "bbbbb", "bbbbb", "dbdbd"]),
     ("ORPalace", &["nnbbbbbnn", "nnbbbbbnn", "bbbbbbbbb", "nnbbbbbnn", "nnnbbbnnn", "nnnbbbnnn"]),
-    ("ORRefinery", &["ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
+    ("ORRefinery", &["sssssssssss", "sssssssssss", "sssssssssss", "ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
     ("ORStarport", &["ssdbbbdss", "sddbbbdds", "ddddddddd", "ddddddddd", "ddddddddd", "nnbdddbnn", "nnbbbbbnn", "nnbbbbnnn"]),
     ("SMStarport", &["ssssssss", "ssssssss", "ssssssss", "dddddddd", "dddddddd", "dddddddd", "bdddddbb", "bdddddbb", "bdddddbb", "bbbbbbbb", "bbbbbbbb"]),
     ("TLFleshVat", &["bdb", "bbb", "bbb", "bbb", "bbb", "bbb"]),
@@ -3975,6 +3975,43 @@ impl Unit {
         })
     }
 
+    /// How many rows its rules' `Occupy` has in front of its plot, kept clear.
+    fn rows_kept_clear(&self) -> usize {
+        let (_, rows) = self.role.plot_size(self.house);
+        self.role
+            .occupy(self.house)
+            .map_or(0, |grid| grid.len().saturating_sub(rows as usize))
+    }
+
+    /// The grid squares in front of a building its rules' `Occupy` keeps clear, `s`: room left
+    /// for what comes and goes, as harvesters coming round to back onto a refinery's pads.
+    /// Another building may not go up on them.
+    pub fn squares_kept_clear(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        let (cols, rows) = self.role.plot_size(self.house);
+        let grid = self.role.occupy(self.house).unwrap_or(&[]);
+        let front = self.rows_kept_clear();
+        self.plot().into_iter().flat_map(move |plot| {
+            let (middle_u, middle_v) = (
+                plot.u as f32 + plot.cols as f32 / 2.0,
+                plot.v as f32 + plot.rows as f32 / 2.0,
+            );
+            (0..front).flat_map(move |row| {
+                (0..cols).filter_map(move |col| {
+                    let line = grid[row].as_bytes();
+                    let across = col as f32 + 0.5 - cols as f32 / 2.0;
+                    let ahead = rows as f32 / 2.0 + (front - row) as f32 - 0.5;
+                    let (du, dv) = self.facing.turned((across, ahead));
+                    (line.get(col as usize) == Some(&b's')).then(|| {
+                        (
+                            (middle_u + du).floor() as i32,
+                            (middle_v + dv).floor() as i32,
+                        )
+                    })
+                })
+            })
+        })
+    }
+
     /// The middle of the solid square of a building nearest this place, and how far it is.
     fn nearest_blocking_middle(&self, (x, z): (f32, f32)) -> Option<((f32, f32), f32)> {
         self.blocking_squares()
@@ -4112,6 +4149,8 @@ impl Unit {
             && self.alive
             && other.alive
             && other.kind == UnitKind::Vehicle
+            && !other.deployed
+            && !other.is_setting_up_or_packing()
             && other.theft.is_none()
             && are_friends(teams, self.owner, other.owner)
     }
@@ -4143,6 +4182,8 @@ impl Unit {
             && self.alive
             && other.alive
             && other.kind == UnitKind::Vehicle
+            && !other.deployed
+            && !other.is_setting_up_or_packing()
             && other.theft.is_none()
             && are_enemies(teams, self.owner, other.owner)
     }
@@ -4379,13 +4420,54 @@ impl Unit {
 
     /// Where a harvester stands on each of a refinery's pads, amid the pad's lights.
     pub fn refinery_pads(&self) -> [(f32, f32); 3] {
+        let docks = self.refinery_docks();
+        std::array::from_fn(|pad| {
+            let (x, z) = self.facing.turned(docks[pad]);
+            (self.x + x, self.z + z)
+        })
+    }
+
+    /// Where a harvester stands on each of a refinery's pads, as (across, ahead): amid the pad's
+    /// lights, but all of it on the refinery's own ground, as the rules' side `DeployTile`s
+    /// (the ninth and the first of its eleven squares across) have it, so that what stands
+    /// right beside the refinery does not keep it off.
+    fn refinery_docks(&self) -> [(f32, f32); 3] {
         let docks = DOCKS
             .iter()
             .find(|&&(of, _)| of == self.house)
             .unwrap_or(&DOCKS[0])
             .1;
+        let (cols, _) = self.role.plot_size(self.house);
+        let most = cols as f32 * CELL_SIDE / 2.0 - Role::Harvester.radius();
+        docks.map(|(across, ahead)| (across.clamp(-most, most), ahead))
+    }
+
+    /// Where a harvester comes round before backing onto each of a refinery's pads, and drives
+    /// off to once it is empty: out along the pad, up to `PAD_APPROACH`, but no farther than the
+    /// refinery's own ground and the rows its `Occupy` keeps clear in front of it, so that
+    /// what stands beside the refinery is not in its way.
+    pub fn refinery_pad_fronts(&self) -> [(f32, f32); 3] {
+        let docks = self.refinery_docks();
+        let (cols, rows) = self.role.plot_size(self.house);
+        // The whole of a harvester stays inside, out of the way of whatever stands beside.
+        let body = Role::Harvester.radius();
+        let side = cols as f32 * CELL_SIDE / 2.0 - body;
+        let room = self.rows_kept_clear() as f32;
+        let front = (rows as f32 / 2.0 + room) * CELL_SIDE - body;
         std::array::from_fn(|pad| {
-            let (x, z) = self.facing.turned(docks[pad]);
+            let (across, ahead) = docks[pad];
+            let (out_across, out_ahead) = refinery_pad(self.house, pad).1;
+            let mut reach = PAD_APPROACH;
+            if out_across.abs() > f32::EPSILON {
+                reach = reach.min((side - across * out_across.signum()) / out_across.abs());
+            }
+            if out_ahead > f32::EPSILON {
+                reach = reach.min((front - ahead) / out_ahead);
+            }
+            let reach = reach.max(0.0);
+            let (x, z) = self
+                .facing
+                .turned((across + out_across * reach, ahead + out_ahead * reach));
             (self.x + x, self.z + z)
         })
     }
@@ -5572,7 +5654,7 @@ pub fn deploy_spot_near(
 }
 
 /// Whether a building could stand on this grid square: on rock, clear of other buildings'
-/// squares and of everyone on the ground.
+/// squares and the room they keep clear in front, and of everyone on the ground.
 pub fn cell_is_free(units: &[Unit], terrain: &Terrain, (u, v): (i32, i32)) -> bool {
     let (x, z) = grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
     let on_land = terrain.can_walk(x, z) && terrain.is_rock(x, z);
@@ -5581,7 +5663,9 @@ pub fn cell_is_free(units: &[Unit], terrain: &Terrain, (u, v): (i32, i32)) -> bo
             .iter()
             .filter(|unit| unit.alive && unit.altitude <= 0.0)
             .all(|unit| match unit.plot() {
-                Some(plot) => !plot.contains((u, v)),
+                Some(plot) => {
+                    !plot.contains((u, v)) && !unit.squares_kept_clear().any(|cell| cell == (u, v))
+                }
                 None => (unit.x - x).hypot(unit.z - z) > unit.radius() + CELL_SIDE / 2.0,
             })
 }
@@ -6255,6 +6339,14 @@ fn order_layer(
         // A harvester gives up its pad, and harvests there if it is sand.
         units[i].harvest = Harvest::Idle;
         units[i].reset_progress();
+    }
+}
+
+/// Has the selected carryalls keep hold of what they carry where they were just sent, rather
+/// than put it down there.
+pub fn keep_hold(units: &mut [Unit]) {
+    for unit in units.iter_mut().filter(|u| u.selected && u.carrying) {
+        unit.unloading = false;
     }
 }
 
@@ -7265,7 +7357,8 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) {
             continue;
         }
         if units[i].circles() {
-            fly_on(&mut units[i], terrain, dt);
+            let dodge = dodge_fliers(units, i);
+            fly_on(&mut units[i], terrain, dodge, dt);
             continue;
         }
         if units[i].role == Role::Carryall {
@@ -7380,9 +7473,35 @@ fn settle(unit: &mut Unit, terrain: &Terrain, dt: f32) {
     }
 }
 
+/// How far to its right what flies on along its nose bears off, in radians, for the others in
+/// the air just ahead of it: up to a quarter turn the nearer they are. Two meeting nose to nose
+/// both bear right, and so pass each other.
+fn dodge_fliers(units: &[Unit], index: usize) -> f32 {
+    let unit = &units[index];
+    let ahead = (unit.heading.cos(), unit.heading.sin());
+    let crowding: f32 = units
+        .iter()
+        .enumerate()
+        .filter(|&(i, other)| {
+            i != index && other.alive && other.kind.flies() && other.altitude > 0.0
+        })
+        .map(|(_, other)| {
+            let (dx, dz) = (other.x - unit.x, other.z - unit.z);
+            let reach = 2.0 * (unit.radius() + other.radius() + AVOID_MARGIN);
+            let away = dx.hypot(dz);
+            if away < reach && dx * ahead.0 + dz * ahead.1 > 0.0 {
+                1.0 - away / reach
+            } else {
+                0.0
+            }
+        })
+        .sum();
+    FRAC_PI_2 * crowding.min(1.0)
+}
+
 /// Flies on along its nose, turning to come to where it was sent and then to circle it, and
-/// leaning into the turn.
-fn fly_on(unit: &mut Unit, terrain: &Terrain, dt: f32) {
+/// leaning into the turn, bearing off this much to its right for others in its way.
+fn fly_on(unit: &mut Unit, terrain: &Terrain, dodge: f32, dt: f32) {
     let (to_x, to_z) = (unit.destination.0 - unit.x, unit.destination.1 - unit.z);
     let away = to_x.hypot(to_z);
     // Straight at it from far away, along the circle on it, and outward from inside it.
@@ -7393,7 +7512,7 @@ fn fly_on(unit: &mut Unit, terrain: &Terrain, dt: f32) {
         FRAC_PI_2 * (2.0 - away / circle)
     };
     let most = unit.role.turn_rate() * dt;
-    let turned = bank_into_turn(unit, to_z.atan2(to_x) + off_its_way, dt);
+    let turned = bank_into_turn(unit, to_z.atan2(to_x) + off_its_way + dodge, dt);
     let step = unit.speed() * dt;
     let ahead = (unit.heading.cos(), unit.heading.sin());
     // At the map's edge it glides along it at full speed, the way its nose is nearer to, or
@@ -7598,8 +7717,9 @@ fn move_to_ground(carrier: &mut Unit, terrain: &Terrain) {
     }
 }
 
-/// Holds stolen vehicles to their carryalls: fighting at first, both staying where they are,
-/// then up in the air and along with it until it puts them down, when they are free again. A
+/// Holds stolen vehicles to their carryalls: fighting at first, the carryall staying where it is
+/// as it winches the vehicle up off the ground, then along with it until it puts them down,
+/// when they are free again. A
 /// vehicle whose carryall is gone goes with it, and a carryall whose vehicle is gone has its
 /// hands free.
 fn work_on_thefts(units: &mut [Unit], terrain: &Terrain, dt: f32) {
@@ -7627,6 +7747,8 @@ fn work_on_thefts(units: &mut [Unit], terrain: &Terrain, dt: f32) {
             (units[c].x, units[c].z) = spot;
             units[c].destination = spot;
             units[c].unloading = false;
+            let height = (units[i].altitude + WINCH_SPEED * dt).min(hang_height(&units[i]));
+            units[i].altitude = height;
             units[i].destination = spot;
             units[i].theft = Some(theft);
             continue;
@@ -8106,7 +8228,13 @@ pub fn tend_harvesters(units: &mut [Unit], terrain: &Terrain, money: &mut [i32],
                 .find(|u| u.id == dock.refinery && is_refinery_of(u, unit.owner))
                 .map(|refinery| {
                     let way = refinery.refinery_pad_ways()[dock.pad];
-                    (refinery.owner, refinery.refinery_pads()[dock.pad], way)
+                    let front = refinery.refinery_pad_fronts()[dock.pad];
+                    (
+                        refinery.owner,
+                        refinery.refinery_pads()[dock.pad],
+                        way,
+                        front,
+                    )
                 })
         });
         let unit = &mut units[i];
@@ -8207,8 +8335,7 @@ pub fn tend_harvesters(units: &mut [Unit], terrain: &Terrain, money: &mut [i32],
                 unit.harvest = Harvest::Returning;
                 unit.destination = here;
             }
-            (Harvest::ToPad(dock), Some((_, (x, z), (out_x, out_z)))) => {
-                let front = (x + out_x * PAD_APPROACH, z + out_z * PAD_APPROACH);
+            (Harvest::ToPad(dock), Some((_, _, _, front))) => {
                 if unit.is_moving() {
                     head_for(unit, front);
                 } else if (front.0 - unit.x).hypot(front.1 - unit.z) < 22.63 {
@@ -8219,7 +8346,7 @@ pub fn tend_harvesters(units: &mut [Unit], terrain: &Terrain, money: &mut [i32],
                     unit.reset_progress();
                 }
             }
-            (Harvest::Turning(dock), Some((_, _, (out_x, out_z)))) => {
+            (Harvest::Turning(dock), Some((_, _, (out_x, out_z), _))) => {
                 let turn = turn_between(unit.heading, out_z.atan2(out_x));
                 let most = unit.role.turn_rate() * dt;
                 unit.heading += turn.clamp(-most, most);
@@ -8228,7 +8355,7 @@ pub fn tend_harvesters(units: &mut [Unit], terrain: &Terrain, money: &mut [i32],
                 }
                 unit.destination = here;
             }
-            (Harvest::Backing(dock), Some((_, (x, z), _))) => {
+            (Harvest::Backing(dock), Some((_, (x, z), _, _))) => {
                 let (dx, dz) = (x - unit.x, z - unit.z);
                 let left = dx.hypot(dz);
                 let step = BACKING_SPEED * dt;
@@ -8245,7 +8372,7 @@ pub fn tend_harvesters(units: &mut [Unit], terrain: &Terrain, money: &mut [i32],
                 settle_lean(unit, terrain, dt);
                 unit.destination = (unit.x, unit.z);
             }
-            (Harvest::Dumping(_), Some((owner, (x, z), (out_x, out_z)))) => {
+            (Harvest::Dumping(_), Some((owner, _, _, front))) => {
                 let before = unit.load;
                 unit.load = (unit.load - HARVESTER_LOAD / DUMP_SECONDS * dt).max(0.0);
                 if let Some(money) = money.get_mut(owner) {
@@ -8255,7 +8382,7 @@ pub fn tend_harvesters(units: &mut [Unit], terrain: &Terrain, money: &mut [i32],
                 if unit.load <= 0.0 {
                     // Empty: it drives off its pad, and back to the sand.
                     unit.harvest = Harvest::Seeking;
-                    unit.destination = (x + out_x * PAD_APPROACH, z + out_z * PAD_APPROACH);
+                    unit.destination = front;
                     unit.reset_progress();
                 }
             }
@@ -11384,21 +11511,84 @@ mod tests {
     }
 
     #[test]
-    fn a_carryall_takes_hold_of_an_enemy_vehicle_fights_it_for_a_while_then_lifts_it() {
+    fn two_carryalls_flying_at_each_other_pass_and_get_where_they_were_sent() {
+        let terrain = open_ground();
+        let flier = |id: u32, x: f32, heading: f32, to: f32| {
+            let mut carryall = Unit::for_test(x, 2715.0, UnitKind::Aircraft);
+            (carryall.id, carryall.role, carryall.heading) = (id, Role::Carryall, heading);
+            carryall.altitude = CRUISE_ALTITUDE;
+            carryall.destination = (to, 2715.0);
+            carryall
+        };
+        let (west, east) = (MAP_MIDDLE_X - 600.0, MAP_MIDDLE_X + 600.0);
+        let mut units = [flier(1, west, 0.0, east), flier(2, east, PI, west)];
+        for _ in 0..200 {
+            advance(&mut units, terrain, &TWO_SIDES, 0.05);
+        }
+        assert!(
+            units[0].x > MAP_MIDDLE_X + 300.0,
+            "the first got by: {}",
+            units[0].x
+        );
+        assert!(
+            units[1].x < MAP_MIDDLE_X - 300.0,
+            "the second got by: {}",
+            units[1].x
+        );
+    }
+
+    #[test]
+    fn a_carryall_takes_hold_of_an_enemy_vehicle_and_fights_it_up_in_the_air() {
         let terrain = open_map();
         let units = theft_scene();
         assert_eq!(units[0].target, Some(Target::Unit(units[1].id)));
         let mut units = seized(&terrain);
         assert!(units[0].carrying);
-        assert_eq!(units[1].altitude, 0.0, "still on the ground");
         let spot = (units[1].x, units[1].z);
         run_theft(&mut units, &terrain, STRUGGLE_SECONDS - 0.5);
-        assert_eq!(units[1].altitude, 0.0, "still fighting it");
-        assert_eq!((units[1].x, units[1].z), spot);
+        assert!(units[1].altitude > 0.0, "up it goes as they fight");
+        assert!(units[1].theft.is_some_and(|theft| theft.struggle > 0.0));
+        assert_eq!((units[1].x, units[1].z), spot, "going nowhere meanwhile");
         run_theft(&mut units, &terrain, 2.0);
-        assert!(units[1].altitude > 0.0, "up it goes");
         assert!(units[1].alive);
         assert_eq!(units[1].owner, 1, "it is still the enemy's");
+    }
+
+    #[test]
+    fn a_carryall_lifts_and_steals_no_deployed_machine() {
+        let teams = [0, 1];
+        let mut carryall = Unit::for_test(0.0, 0.0, UnitKind::Aircraft);
+        (carryall.role, carryall.id) = (Role::AdvCarryall, 1);
+        let mut kobra = Unit::for_test(0.0, 0.0, UnitKind::Vehicle);
+        (kobra.role, kobra.id, kobra.deployed) = (Role::OrKobra, 2, true);
+        assert!(!carryall.can_lift(&kobra, &teams));
+        kobra.owner = 1;
+        assert!(!carryall.can_steal(&kobra, &teams));
+        kobra.deployed = false;
+        assert!(carryall.can_steal(&kobra, &teams));
+    }
+
+    #[test]
+    fn a_carryall_told_to_keep_hold_flies_its_load_there_without_putting_it_down() {
+        let terrain = open_map();
+        let mut units = seized(&terrain);
+        run_theft(&mut units, &terrain, STRUGGLE_SECONDS + 1.0);
+        units[0].selected = true;
+        order_move(
+            &mut units,
+            (MAP_MIDDLE_X - 452.5, MAP_MIDDLE_Z),
+            &terrain,
+            &[0, 1],
+        );
+        keep_hold(&mut units);
+        run_theft(&mut units, &terrain, 9.0);
+        assert!(units[0].carrying, "still holding it");
+        assert!(units[1].theft.is_some() && units[1].altitude > 0.0);
+        assert!(
+            units[1].x < MAP_MIDDLE_X - 362.0,
+            "over there: {:?}",
+            units[1]
+        );
     }
 
     #[test]
@@ -14107,11 +14297,43 @@ mod tests {
         assert!(money[0] > 600 && money[0] < 700, "paid as it goes");
         work(&mut units, &mut money, 1.5);
         assert_eq!(money[0], 700, "a full load is worth so much");
-        assert_eq!(units[1].load, 0.0);
+        assert!(
+            !matches!(units[1].harvest, Harvest::Dumping(_)),
+            "emptied, and off its pad"
+        );
         assert_ne!(units[1].harvest, Harvest::Idle);
         work(&mut units, &mut money, 10.0);
         assert_eq!(units[1].harvest, Harvest::Collecting, "back on the sand");
         assert!(units[1].load > 0.0, "and filling up");
+    }
+
+    #[test]
+    fn harvesters_get_onto_every_pad_of_a_refinery_with_buildings_right_beside_it() {
+        let mut units = refinery_and_harvesters(3);
+        // Factories against both its sides, as near as they may be put up.
+        let (cols, _) = Role::Refinery.plot_size(Faction::Atreides);
+        let (factory_cols, _) = Role::Factory.plot_size(Faction::Atreides);
+        let apart = (cols + factory_cols) as f32 * CELL_SIDE / 2.0;
+        for (n, x) in [MAP_MIDDLE_X - apart, MAP_MIDDLE_X + apart]
+            .into_iter()
+            .enumerate()
+        {
+            let mut factory = unit_at(x, 2715.0, UnitKind::Building);
+            (factory.role, factory.weapon, factory.id) =
+                (Role::Factory, WeaponKind::Unarmed, 10 + n as u32);
+            units.push(factory);
+        }
+        let mut money = [0];
+        let mut docked = [false; 3];
+        for _ in 0..1200 {
+            work(&mut units, &mut money, 0.05);
+            for harvester in &units[1..4] {
+                if let Harvest::Dumping(dock) = harvester.harvest {
+                    docked[dock.pad] = true;
+                }
+            }
+        }
+        assert_eq!(docked, [true; 3], "each pad was got onto");
     }
 
     #[test]

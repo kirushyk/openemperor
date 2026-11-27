@@ -67,6 +67,7 @@ finding the local address.
 | `0xf0025` | `0xf4a00` | 178 | Mission-script function number | Each case, in [tok-format.md](tok-format.md) and TASK-140 to TASK-149's subtasks |
 | `0x127040` | `0x128ea4` | 265 (keys 47–311) | Rules.txt keyword, in `CWorldAttrib::GameObjectAttributes`: its key number less 47; the bullet and warhead keys go to the default, being read by `BulletAttributes` | Case per key, not yet what each stores |
 | `0x129387` | `0x129bb4` | 89 | Rules.txt keyword, in `CWorldAttrib::GeneralAttributes` | No |
+| `0x1277ff` | `0x1292c8`, by the bytes at `0x1292e0` | 6 | A letter of an `Occupy` row, `B` to `s`, either case (read from `0x1277b4` to `0x1279bf`) | Yes: see below |
 | `0xc55f1` | `0xc6cc4` | 51 | An order in the order queue (`ProcessOrder, Invalid Order: %d`): every command a player or the AI gives, superweapons among them | No |
 | `0xbdddd` | `0xbfc20` | 52 | A key command (the names at `0x1f9978`) | No |
 | `0xbd0e3` | `0xbd2b4` | 50 | Battlefield clicks: primary building, waypoints, tooltips | No |
@@ -150,3 +151,23 @@ Rules figures, models and their animations, the art list, the sound and dialogue
 part, the camera's settings, maps and their points, the campaign's Arrakis, phases and new
 units, the starport, veterancy, walls and upgrades: each has its loader or table above, and
 the code agrees with what the names say, except where the tasks above say otherwise.
+
+## How a building's `Occupy` rows are read
+
+`GameObjectAttributes` keeps a building's `Occupy` in a block of `0x148` bytes: its width (the
+first row's letters, at most 20), its number of rows, then four planes of 20 rows, one 32-bit
+word a row and one bit a square, at `+0x08`, `+0x58`, `+0xa8` and `+0xf8`. Each letter sets
+these bits and clears the rest; any other letter is an error (`0x61f024`):
+
+| Letter | `+0x08` | `+0x58` | `+0xa8` | `+0xf8` | Our reading |
+| --- | --- | --- | --- | --- | --- |
+| `b` | 1 | | | | The building, solid |
+| `n` | | 1 | | | Open ground, not the building's |
+| `d` | 1 | 1 | | | The building, driven over: a deck |
+| `s` | | 1 | 1 | | Not the building, driven over, kept clear |
+| `p` | 1 | 1 | | 1 | The building, driven over, a pad to dock on |
+
+So the first plane is what is the building, the second what ground units may cross, the third
+the room kept clear, the fourth the docking pads. Where the code that places buildings and
+moves units reads these planes is not traced yet (TASK-215).
+

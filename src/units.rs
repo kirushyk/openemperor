@@ -8389,6 +8389,83 @@ pub fn tend_harvesters(units: &mut [Unit], terrain: &Terrain, money: &mut [i32],
             _ => {}
         }
     }
+    make_way_for_harvesters(units, terrain);
+}
+
+/// How far ahead of a harvester on its way to a refinery its owner's units give way to it.
+const GIVE_WAY_AHEAD: f32 = 8.0 * CELL_SIDE;
+
+/// Those of a harvester's owner standing idle on the ground in its way to a refinery, and so
+/// onto its pad, step off it to the nearer side, as far as it takes to let it by, once it comes
+/// within `GIVE_WAY_AHEAD` of them.
+fn make_way_for_harvesters(units: &mut [Unit], terrain: &Terrain) {
+    for h in 0..units.len() {
+        let harvester = units[h];
+        if !harvester.alive || harvester.role != Role::Harvester {
+            continue;
+        }
+        let here = (harvester.x, harvester.z);
+        let pad = harvester.harvest.dock().and_then(|dock| {
+            units
+                .iter()
+                .find(|u| u.id == dock.refinery && is_refinery_of(u, harvester.owner))
+                .map(|refinery| refinery.refinery_pads()[dock.pad])
+        });
+        let legs = match (harvester.harvest, pad) {
+            (Harvest::ToPad(_), Some(pad)) => {
+                vec![(here, harvester.destination), (harvester.destination, pad)]
+            }
+            (Harvest::Turning(_) | Harvest::Backing(_), Some(pad)) => vec![(here, pad)],
+            (Harvest::Returning, _) if harvester.is_moving() => vec![(here, harvester.destination)],
+            _ => continue,
+        };
+        for i in 0..units.len() {
+            let unit = units[i];
+            if i == h
+                || !unit.alive
+                || unit.owner != harvester.owner
+                || unit.kind.is_building()
+                || unit.altitude > 0.0
+                || unit.deployed
+                || unit.is_moving()
+                || unit.target.is_some()
+                || unit.theft.is_some()
+                || unit.harvest.dock().is_some()
+                || (unit.x - here.0).hypot(unit.z - here.1) > GIVE_WAY_AHEAD
+            {
+                continue;
+            }
+            let clear = harvester.radius() + unit.radius() + AVOID_MARGIN / 2.0;
+            let Some((from, to)) = legs
+                .iter()
+                .copied()
+                .find(|&(from, to)| distance_to_segment((unit.x, unit.z), from, to) < clear)
+            else {
+                continue;
+            };
+            // The nearest point of its way, and which way is off it from there.
+            let (dx, dz) = (to.0 - from.0, to.1 - from.1);
+            let long = dx.hypot(dz).max(f32::EPSILON);
+            let t =
+                (((unit.x - from.0) * dx + (unit.z - from.1) * dz) / (long * long)).clamp(0.0, 1.0);
+            let near = (from.0 + dx * t, from.1 + dz * t);
+            let side = if (unit.x - from.0) * dz - (unit.z - from.1) * dx >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let off = (dz / long * side, -dx / long * side);
+            let Some(spot) = [1.0, -1.0]
+                .into_iter()
+                .map(|way| (near.0 + off.0 * way * clear, near.1 + off.1 * way * clear))
+                .find(|&(x, z)| unit.can_enter(terrain, x, z))
+            else {
+                continue;
+            };
+            units[i].destination = spot;
+            units[i].reset_progress();
+        }
+    }
 }
 
 /// How long a harvester's way has to be for a carryall to take it there instead.
@@ -14305,6 +14382,50 @@ mod tests {
         work(&mut units, &mut money, 10.0);
         assert_eq!(units[1].harvest, Harvest::Collecting, "back on the sand");
         assert!(units[1].load > 0.0, "and filling up");
+    }
+
+    #[test]
+    fn its_owners_idle_units_in_a_harvesters_way_to_its_pad_step_aside_for_it() {
+        let mut units = refinery_and_harvesters(1);
+        // Tanks standing on every pad, and out in front of each.
+        let refinery = units[0];
+        let spots: Vec<_> = (0..3)
+            .flat_map(|pad| {
+                let (x, z) = refinery.refinery_pads()[pad];
+                let (out_x, out_z) = refinery.refinery_pad_ways()[pad];
+                [
+                    (x, z),
+                    (
+                        x + out_x * PAD_APPROACH / 2.0,
+                        z + out_z * PAD_APPROACH / 2.0,
+                    ),
+                ]
+            })
+            .collect();
+        for (n, &(x, z)) in spots.iter().enumerate() {
+            let mut tank = unit_at(x, z, UnitKind::Vehicle);
+            tank.id = 10 + n as u32;
+            units.push(tank);
+        }
+        let mut money = [0];
+        let mut brushed = false;
+        for _ in 0..600 {
+            work(&mut units, &mut money, 0.05);
+            let harvester = units[1];
+            brushed |= units[2..].iter().any(|tank| {
+                (tank.x - harvester.x).hypot(tank.z - harvester.z)
+                    < tank.radius() + harvester.radius()
+            });
+            if matches!(harvester.harvest, Harvest::Dumping(_)) {
+                break;
+            }
+        }
+        assert!(
+            matches!(units[1].harvest, Harvest::Dumping(_)),
+            "it got onto a pad: {:?}",
+            units[1]
+        );
+        assert!(!brushed, "nobody stood in its way");
     }
 
     #[test]

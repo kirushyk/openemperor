@@ -133,8 +133,24 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
 - **Salvos and sprays** keep our own rhythm: the missile tank's, ornithopter's, gunship's and
   rocket turret's salvos and the Minotaurus's four cannons, and flame and gas sprays. A spray
   hit is the share of the original's shot that falls in its time.
-- **Our own numbers** are still used for the gas a cistern leaves, the Tleilaxu's poison, the
-  buzzsaw's saw, and the superweapons (`DeathHandBomb`, `Hawk_B` and the Ordos beam).
+- **Our own numbers** are still used for the gas a cistern leaves, the Tleilaxu's poison and
+  the buzzsaw's saw.
+- **The superweapons** take the rules' figures: each charges for its kind's `BuildTime` in
+  updates (Death Hand 5184, Hawk Strike 4536, Chaos Lightning 6220) from its palace being
+  finished and from each launch; its palace opens for its model's `Move Start`, then it goes
+  at its `Speed` (40, `Hawk_B`'s 16, `Beserk_B`'s 32 an update). The Death Hand sets off
+  `DeathHandBomb` (5000, `Death_W`, 96 all the way out, sparing its own side) and leaves its
+  `DeathHandSplat` for 1000 updates, which sets off `DeathHandSplat_B` (15, 320,
+  `DeathHandSplat_W`, friend and foe) each update; a deployed Devastator sets off the same
+  bomb without the splat. `Hawk_B` and `Beserk_B` hurt the enemy within 128, up to what
+  flies, then mark what the rules give a `HawkEffect` or `ChaosEffect`: the hawk's flee for
+  `HawkStrikeDuration` to the nearest edge and leave over it; the lightning's go after their
+  own side's nearest within sight for `LightningDuration`. Our readings, as the executable
+  reads these keys by table and its code for them is not traced: the missile's arc (as high
+  as half the way), the splat's bullet going off every update, `Continuous` taken as
+  landing where sent rather than along the way, whether those marked still take the
+  bullet's damage, and who the computer fires at (where the enemy's struck things cost the
+  most).
 - **Sight and reach**: each unit sees as far as the first figure of its rules' `ViewRange`
   (a construction yard 10, as other buildings) and fires as far as its bullet's `MaxRange`;
   ours always sees at least as far as it can fire.
@@ -303,14 +319,15 @@ The player hears the original's spoken messages off the first disc's `DIALOG.BAG
 its `UI_Comp.txt` gives: unit ready, training, construction started, ready to place,
 construction complete, unit and building lost, building sold, base and harvester under
 attack, low power, insufficient funds, upgrading, guard on and off, waypoints placed and
-added, retreat, superweapon ready, victory and defeat. The same line is not said again
+added, retreat, a superweapon launched and ready, an enemy's superweapon coming, victory and
+defeat. The same line is not said again
 within three seconds, an attack or low power within twenty. Not done yet:
 
 - **The house's own voice**: the original's lines differ by house in a few places (the
   table gives Atreides their own "Structure ready to place"); most of ours are shared.
 - **Priority and interrupting** (`Priority`, `Interrupt`, `TimeOut` in `Dialog.txt`): a new
   line cuts off the one playing.
-- **Messages we have no event for**: incoming superweapons, buildings
+- **Messages we have no event for**: buildings
   captured or stolen, leech and contamination, carryall under attack, reinforcements, the
   T-minus countdown, new construction options, "cannot build here", game loaded and saved.
 - **Unit descriptions** (`UI-B…`) said when a unit is first shown.

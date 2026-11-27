@@ -203,6 +203,7 @@ fn main() {
     if mounted {
         render::load_original_models(disc);
         units::fire_from(render::original_muzzles);
+        weapons::launch_from(render::original_launch_point);
         let disc = disc.to_path_buf();
         let houses = all_discs.clone();
         std::thread::spawn(move || {
@@ -298,6 +299,9 @@ fn main() {
             heard_until = now;
             for sign in game.worms.take_heard() {
                 effects.hear(render::original_wormsign_sounds(sign));
+            }
+            for show in game.take_shows_heard() {
+                effects.hear(render::original_spectacle_sounds(show));
             }
             for effect in effects.due(seconds) {
                 let line = &effect.line;

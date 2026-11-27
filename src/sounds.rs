@@ -8,6 +8,7 @@ use crate::game::{Faction, Said, Speech};
 use crate::music::{self, Track};
 use crate::units::{self, Role};
 use crate::video;
+use crate::weapons::Superweapon;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -263,6 +264,7 @@ pub fn mission_line(number: u16) -> Option<Arc<Line>> {
 /// original's `UI_Comp.txt` gives for it.
 fn spoken_name(speech: Speech, house: Faction) -> &'static str {
     use Faction::{Atreides, Harkonnen, Ordos};
+    use Superweapon::{AtHawkWeapon, HkDeathHand, OrBeamWeapon};
     match (speech, house) {
         (Speech::UnitReady, _) => "ui-g024",
         (Speech::Training, _) => "ui-g046",
@@ -284,9 +286,23 @@ fn spoken_name(speech: Speech, house: Faction) -> &'static str {
         (Speech::WaypointPlaced, _) => "ui-g124",
         (Speech::WaypointAdded, _) => "ui-g134",
         (Speech::Retreat, _) => "ui-g146",
-        (Speech::SuperweaponReady, Atreides) => "ui-g054",
-        (Speech::SuperweaponReady, Harkonnen) => "ui-g056",
-        (Speech::SuperweaponReady, Ordos) => "ui-g058",
+        // Each superweapon's own lines, the same whoever fires it: `ATSpecWepStart` to
+        // `ORSpecWepStart`, then `ATSpecWepReady` to `ORSpecWepReady`.
+        (Speech::SuperweaponLaunched(AtHawkWeapon), _) => "ui-g048",
+        (Speech::SuperweaponLaunched(HkDeathHand), _) => "ui-g050",
+        (Speech::SuperweaponLaunched(OrBeamWeapon), _) => "ui-g052",
+        (Speech::SuperweaponReady(AtHawkWeapon), _) => "ui-g054",
+        (Speech::SuperweaponReady(HkDeathHand), _) => "ui-g056",
+        (Speech::SuperweaponReady(OrBeamWeapon), _) => "ui-g058",
+        // An enemy's, as each house hears of it: `IncomingHawk` and `ORIncomingHawk`,
+        // `ATIncomingChaos` and `IncomingChaos`, and the three houses' `IncomingDHand`.
+        (Speech::SuperweaponIncoming(AtHawkWeapon), Ordos) => "ui-g062",
+        (Speech::SuperweaponIncoming(AtHawkWeapon), _) => "ui-g060",
+        (Speech::SuperweaponIncoming(OrBeamWeapon), Atreides) => "ui-g064",
+        (Speech::SuperweaponIncoming(OrBeamWeapon), _) => "ui-g066",
+        (Speech::SuperweaponIncoming(HkDeathHand), Atreides) => "ui-g068",
+        (Speech::SuperweaponIncoming(HkDeathHand), Harkonnen) => "ui-g070",
+        (Speech::SuperweaponIncoming(HkDeathHand), Ordos) => "ui-g072",
         (Speech::WormSign, _) => "ui-g096",
         (Speech::WormAttack, _) => "ui-g098",
         (Speech::Victory, _) => "ui-g488",
@@ -650,7 +666,15 @@ mod tests {
             Speech::WaypointPlaced,
             Speech::WaypointAdded,
             Speech::Retreat,
-            Speech::SuperweaponReady,
+            Speech::SuperweaponLaunched(Superweapon::AtHawkWeapon),
+            Speech::SuperweaponLaunched(Superweapon::HkDeathHand),
+            Speech::SuperweaponLaunched(Superweapon::OrBeamWeapon),
+            Speech::SuperweaponReady(Superweapon::AtHawkWeapon),
+            Speech::SuperweaponReady(Superweapon::HkDeathHand),
+            Speech::SuperweaponReady(Superweapon::OrBeamWeapon),
+            Speech::SuperweaponIncoming(Superweapon::AtHawkWeapon),
+            Speech::SuperweaponIncoming(Superweapon::HkDeathHand),
+            Speech::SuperweaponIncoming(Superweapon::OrBeamWeapon),
             Speech::Victory,
             Speech::Defeat,
         ];

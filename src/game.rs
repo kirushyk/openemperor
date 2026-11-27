@@ -13,7 +13,7 @@ use crate::platform::{Event, Key, Modifier};
 use crate::strategy::Strategy;
 use crate::units::{self, Facing, Role, Unit, UnitKind};
 use crate::weapons::OVERKILL_BLOWS_APART;
-use crate::weapons::{Combat, Made, Noise, Superweapon};
+use crate::weapons::{Combat, Made, Noise, Show, Superweapon};
 
 pub const INTRO_SECONDS: f32 = 3.0;
 pub const LOADING_SECONDS: f32 = 2.0;
@@ -350,8 +350,6 @@ fn building_order(house: Faction) -> impl Iterator<Item = Role> {
     .into_iter()
     .filter(move |role| role.made_by(house))
 }
-/// Seconds of battle before the superweapon can fire again.
-pub const SUPERWEAPON_RECHARGE: f32 = 60.0;
 /// How long a side has to have fewer harvesters than refineries before it is given one.
 const HARVESTER_GIFT_SECONDS: f32 = 60.0;
 /// With crates on, the most seconds between one crate dropping somewhere and the next, how long
@@ -513,7 +511,11 @@ pub enum Speech {
     WaypointPlaced,
     WaypointAdded,
     Retreat,
-    SuperweaponReady,
+    /// The player's superweapon is launched, and comes ready again.
+    SuperweaponLaunched(Superweapon),
+    SuperweaponReady(Superweapon),
+    /// An enemy's superweapon is launched.
+    SuperweaponIncoming(Superweapon),
     WormSign,
     WormAttack,
     Victory,
@@ -2920,8 +2922,9 @@ pub struct Game {
     constructing_seen: Vec<u32>,
     /// Seconds the retreat button still waits for its second click.
     retreat_armed: f32,
-    /// Seconds until the superweapon can fire again.
-    pub strike_recharge: f32,
+    /// For each side by owner, the seconds until its palace's superweapon is ready, while it
+    /// has a palace that can fire one.
+    pub recharges: Vec<Option<f32>>,
     /// Where a selection drag started, as a point on the map (x, z), so that it stays put
     /// on the ground while the camera moves.
     selection_anchor: Option<(f32, f32)>,
@@ -3059,7 +3062,7 @@ impl Game {
             was_short_of_power: false,
             constructing_seen: Vec::new(),
             retreat_armed: 0.0,
-            strike_recharge: 0.0,
+            recharges: Vec::new(),
             selection_anchor: None,
             press_point: (0.0, 0.0),
             scrolled_since_press: false,
@@ -3141,13 +3144,21 @@ impl Game {
         (0.0..1.0).contains(&through).then_some((at, through))
     }
 
-    /// How far the launcher on top of this palace is open, from 0 to 1: it opens as the
-    /// player's superweapon comes ready.
+    /// How far the launcher on top of this palace is open, from 0 to 1: it opens as its
+    /// side's superweapon comes ready.
     pub fn launcher_open(&self, palace: &Unit) -> f32 {
-        if palace.owner != 0 || palace.is_under_construction() || !self.superweapon_allowed() {
+        if palace.is_under_construction() || !self.superweapon_allowed() {
             return 0.0;
         }
-        1.0 - (self.strike_recharge / LAUNCHER_OPENS_SECONDS).min(1.0)
+        match self.recharge(palace.owner) {
+            Some(left) => 1.0 - (left / LAUNCHER_OPENS_SECONDS).min(1.0),
+            None => 0.0,
+        }
+    }
+
+    /// Seconds until this side's superweapon is ready, while it has a palace to fire one.
+    pub fn recharge(&self, owner: usize) -> Option<f32> {
+        self.recharges.get(owner).copied().flatten()
     }
 
     /// Sees the map anew from where the player's and allies' units stand now.
@@ -3573,15 +3584,118 @@ impl Game {
     /// What the player's palace can fire, if they have one and superweapons are allowed. A
     /// captured palace brings the superweapon of the house that built it.
     pub fn superweapon(&self) -> Option<Superweapon> {
-        self.units
-            .iter()
-            .filter(|u| {
-                self.superweapon_allowed() && u.alive && u.owner == 0 && !u.is_under_construction()
-            })
-            .find_map(|u| match u.role {
+        self.palace_of(0)
+            .map(|i| self.units[i].role)
+            .and_then(|role| match role {
                 Role::Palace(house) => Some(Superweapon::of(house)),
                 _ => None,
             })
+    }
+
+    /// The side's palace that fires its superweapon, if it has one finished and superweapons
+    /// are allowed.
+    fn palace_of(&self, owner: usize) -> Option<usize> {
+        if !self.superweapon_allowed() {
+            return None;
+        }
+        self.units.iter().position(|u| {
+            u.alive
+                && u.owner == owner
+                && !u.is_under_construction()
+                && matches!(u.role, Role::Palace(_))
+        })
+    }
+
+    /// Fires a side's superweapon from its palace at a point on the map, and has it charge
+    /// again. The player hears theirs begin, and of an enemy's.
+    fn fire_superweapon(&mut self, owner: usize, (x, z): (f32, f32)) {
+        let Some(palace) = self.palace_of(owner) else {
+            return;
+        };
+        let Role::Palace(house) = self.units[palace].role else {
+            return;
+        };
+        let weapon = Superweapon::of(house);
+        let ground = battlefield::terrain(self.battle_map)
+            .height_at(x, z)
+            .max(0.0);
+        self.units[palace].let_out = 0.0;
+        let palace = self.units[palace];
+        self.combat
+            .launch_superweapon(weapon, &palace, (x, ground, z));
+        if let Some(charge) = self.recharges.get_mut(owner) {
+            *charge = Some(weapon.charge_seconds());
+        }
+        if owner == 0 {
+            self.announce(Speech::SuperweaponLaunched(weapon));
+        } else if units::are_enemies(&self.teams, 0, owner) {
+            self.announce(Speech::SuperweaponIncoming(weapon));
+        }
+    }
+
+    /// Charges each side's superweapon while it has a palace to fire it, from empty once its
+    /// palace is finished. The player hears theirs come ready; an opponent's fires once ready,
+    /// at where its enemies have the most it would strike.
+    fn charge_superweapons(&mut self, dt: f32, opponents_play: bool) {
+        let sides = self.money.len();
+        self.recharges.resize(sides, None);
+        for owner in 0..sides {
+            let Some(palace) = self.palace_of(owner) else {
+                self.recharges[owner] = None;
+                continue;
+            };
+            let Role::Palace(house) = self.units[palace].role else {
+                continue;
+            };
+            let weapon = Superweapon::of(house);
+            let left = self.recharges[owner].unwrap_or(weapon.charge_seconds());
+            let now = (left - dt).max(0.0);
+            self.recharges[owner] = Some(now);
+            if owner == 0 {
+                if left > 0.0 && now <= 0.0 {
+                    self.post_chat(format!("{} ready", weapon.name()));
+                    self.announce(Speech::SuperweaponReady(weapon));
+                }
+            } else if now <= 0.0
+                && opponents_play
+                && self.ai_runs(owner)
+                && let Some(at) = self.superweapon_target(owner, weapon)
+            {
+                self.fire_superweapon(owner, at);
+            }
+        }
+        if self.superweapon().is_none() {
+            self.aiming_strike = false;
+        }
+    }
+
+    /// Where a side fires its superweapon: at the enemy's thing round which the most of what
+    /// it would strike is worth the most, as the original's computer picks a square of its
+    /// enemy's to fire at once charged. None with nothing of its enemies' to strike.
+    fn superweapon_target(&self, owner: usize, weapon: Superweapon) -> Option<(f32, f32)> {
+        let reach = weapon.reach();
+        let struck = |u: &Unit| {
+            u.alive
+                && u.owner != units::NEUTRAL
+                && units::are_enemies(&self.teams, owner, u.owner)
+                && match weapon {
+                    Superweapon::HkDeathHand => true,
+                    Superweapon::AtHawkWeapon => u.mark().is_some() && !u.kind.is_building(),
+                    Superweapon::OrBeamWeapon => u.mark().is_some(),
+                }
+        };
+        let worth = |at: &Unit| -> i32 {
+            self.units
+                .iter()
+                .filter(|u| struck(u) && (u.x - at.x).hypot(u.z - at.z) <= reach)
+                .map(|u| u.role.cost().max(1))
+                .sum()
+        };
+        self.units
+            .iter()
+            .filter(|u| struck(u))
+            .max_by_key(|u| worth(u))
+            .map(|u| (u.x, u.z))
     }
 
     /// Each opponent keeps its buildings busy with what it can pay for: once a building is
@@ -4756,17 +4870,9 @@ impl Game {
         }
         if self.aiming_strike {
             let target = self.land_under_cursor();
-            if let (Some(weapon), Some((target_x, target_z))) = (self.superweapon(), target) {
-                self.combat.launch_superweapon(weapon, target_x, target_z);
-                self.strike_recharge = SUPERWEAPON_RECHARGE;
+            if let (Some(_), Some(at)) = (self.superweapon(), target) {
                 // Its palace opens to let it out, as the model's runs of moving have it.
-                for palace in self
-                    .units
-                    .iter_mut()
-                    .filter(|u| u.owner == 0 && u.alive && matches!(u.role, Role::Palace(_)))
-                {
-                    palace.let_out = 0.0;
-                }
+                self.fire_superweapon(0, at);
                 self.aiming_strike = false;
             }
             self.selection_anchor = None;
@@ -5665,7 +5771,7 @@ impl Game {
         self.was_short_of_power = false;
         self.constructing_seen.clear();
         self.retreat_armed = 0.0;
-        self.strike_recharge = 0.0;
+        self.recharges.clear();
         self.script = None;
         self.mission_lines.clear();
         self.set_screen(Screen::Loading);
@@ -6024,6 +6130,9 @@ impl Game {
         self.keep_teams_abreast();
         units::advance(&mut self.units, terrain, &self.teams, dt);
         self.leave_the_map();
+        let fled = units::fled_off_the_map(&self.units, terrain);
+        self.units.retain(|u| !fled.contains(&u.id));
+        self.script_side_of.retain(|(id, _)| !fled.contains(id));
         units::tend_harvesters(&mut self.units, terrain, &mut self.money, dt);
         units::tend_carryalls(&mut self.units, terrain);
         units::board_apcs(&mut self.units);
@@ -6036,20 +6145,11 @@ impl Game {
         let news = self.worms.advance(&mut self.units, terrain, dt);
         self.hear_worms(news);
         units::carry(&mut self.units, &mut self.carried, terrain, &self.teams, dt);
-        if self.superweapon().is_some() {
-            let was_recharging = self.strike_recharge > 0.0;
-            self.strike_recharge = (self.strike_recharge - dt).max(0.0);
-            if was_recharging && self.strike_recharge <= 0.0 {
-                self.post_chat("Superweapon ready".to_string());
-                self.announce(Speech::SuperweaponReady);
-            }
-        } else {
-            self.aiming_strike = false;
-        }
         if self.screen == Screen::InGame {
             self.settle_casualties();
             // The original's tutorial has its enemy do only what its script says.
             let opponents_play = self.battle_kind != BattleKind::Tutorial || self.script.is_none();
+            self.charge_superweapons(dt, opponents_play);
             if self.outcome.is_none() {
                 if opponents_play {
                     self.run_opponents();
@@ -6199,6 +6299,17 @@ impl Game {
                         (0.0..=self.width).contains(&px) && (0.0..=self.height).contains(&py)
                     })
             })
+            .collect()
+    }
+
+    /// The palaces' superweapons' sights begun since this was last asked, those the player can
+    /// see, to be heard.
+    pub fn take_shows_heard(&mut self) -> Vec<Show> {
+        let begun = self.combat.take_shows_heard();
+        begun
+            .into_iter()
+            .filter(|show| self.sight_at(show.at.0, show.at.2) == Sight::Visible)
+            .map(|show| show.show)
             .collect()
     }
 
@@ -6689,7 +6800,7 @@ impl Game {
         } else if self.build_entry(self.build_tab, cell) == Some(Entry::CancelOrder) {
             self.market.order.clear();
         } else if self.build_entry(self.build_tab, cell) == Some(Entry::Superweapon)
-            && self.strike_recharge <= 0.0
+            && self.recharge(0) == Some(0.0)
         {
             self.aiming_strike = true;
         }
@@ -8591,14 +8702,35 @@ mod tests {
     }
 
     #[test]
-    fn the_superweapon_only_recharges_while_there_is_a_palace() {
+    fn the_superweapon_charges_for_its_build_time_once_there_is_a_palace() {
         let mut game = in_battle();
-        game.strike_recharge = 10.0;
         game.update(1.0);
-        assert_eq!(game.strike_recharge, 10.0, "no palace, no countdown");
+        assert_eq!(game.recharge(0), None, "no palace, no countdown");
+        give_palace(&mut game);
+        let weapon = game.superweapon().unwrap();
+        game.update(1.0);
+        let left = game.recharge(0).unwrap();
+        assert!(
+            (left - (weapon.charge_seconds() - 1.0)).abs() < 1e-3,
+            "{left}"
+        );
+        game.units.retain(|u| !matches!(u.role, Role::Palace(_)));
+        game.update(1.0);
+        assert_eq!(game.recharge(0), None, "nor once it is gone");
         give_palace(&mut game);
         game.update(1.0);
-        assert_eq!(game.strike_recharge, 9.0);
+        let again = game.recharge(0).unwrap();
+        assert!(
+            (again - left).abs() < 1e-3,
+            "a new palace starts from empty: {again}"
+        );
+    }
+
+    #[test]
+    fn each_superweapon_charges_for_its_kinds_build_time_in_updates() {
+        assert_eq!(Superweapon::HkDeathHand.charge_seconds(), 5184.0 / 25.0);
+        assert_eq!(Superweapon::AtHawkWeapon.charge_seconds(), 4536.0 / 25.0);
+        assert_eq!(Superweapon::OrBeamWeapon.charge_seconds(), 6220.0 / 25.0);
     }
 
     #[test]
@@ -8612,6 +8744,7 @@ mod tests {
         click_hud(&mut game, Action::BuildTab(BuildTab::Vehicles));
         assert_eq!(game.build_tab, BuildTab::Vehicles);
         assert_eq!(game.superweapon_cell(), Some(0), "all there is");
+        ready_superweapon(&mut game);
         click_hud(&mut game, Action::BuildCell(0));
         assert!(game.aiming_strike);
     }
@@ -9157,10 +9290,17 @@ mod tests {
         if game.superweapon().is_none() {
             give_palace(game);
         }
+        ready_superweapon(game);
         click_hud(game, Action::BuildTab(BuildTab::Vehicles));
         if let Some(cell) = game.superweapon_cell() {
             click_hud(game, Action::BuildCell(cell));
         }
+    }
+
+    /// Has the player's superweapon charged, as if it had waited out its build time.
+    fn ready_superweapon(game: &mut Game) {
+        game.recharges.resize(game.money.len(), None);
+        game.recharges[0] = Some(0.0);
     }
 
     /// The cell of a build menu that shows what makes this now.
@@ -9191,6 +9331,7 @@ mod tests {
             assert!(!game.menu(tab).contains(&Entry::Superweapon), "{tab:?}");
         }
         click_hud(&mut game, Action::BuildTab(BuildTab::Vehicles));
+        ready_superweapon(&mut game);
         click_hud(&mut game, Action::BuildCell(cell + 1));
         assert!(!game.aiming_strike, "nor in another cell");
         click_hud(&mut game, Action::BuildCell(cell));
@@ -9206,11 +9347,9 @@ mod tests {
         let expected = game.view().ground_at(point.0, point.1).unwrap();
         click_at(&mut game, point.0, point.1);
         assert!(!game.aiming_strike);
-        assert_eq!(game.combat.strikes.len(), 1);
-        assert_eq!(
-            (game.combat.strikes[0].x, game.combat.strikes[0].z),
-            expected
-        );
+        assert_eq!(game.combat.launches.len(), 1);
+        let to = game.combat.launches[0].to;
+        assert_eq!((to.0, to.2), expected);
         assert_eq!(selected_count(&game), FIRST_GROUP, "the selection stands");
         assert!(
             game.units
@@ -9229,7 +9368,7 @@ mod tests {
         game.handle(Event::RightDown);
         assert!(!game.aiming_strike);
         assert_eq!(selected_count(&game), FIRST_GROUP, "without deselecting");
-        assert!(game.combat.strikes.is_empty());
+        assert!(game.combat.launches.is_empty());
 
         pick_superweapon(&mut game);
         game.handle(Event::KeyDown(Key::Escape));
@@ -9238,20 +9377,22 @@ mod tests {
     }
 
     #[test]
-    fn the_superweapon_recharges_and_starts_ready_each_battle() {
+    fn the_superweapon_recharges_after_each_launch_and_starts_afresh_each_battle() {
         let mut game = in_battle();
         pick_superweapon(&mut game);
+        let weapon = game.superweapon().unwrap();
         // Far from the player's own palace, which would go with it.
         let (x, z) = beside((game.camera.x, game.camera.z), -1500.0);
         game.camera.look_at(x, z);
         game.update_fog();
         click_at(&mut game, W / 2.0, H / 2.0);
-        assert!(game.strike_recharge > 0.0);
+        assert_eq!(game.recharge(0), Some(weapon.charge_seconds()));
         let cell = game.superweapon_cell().unwrap();
         click_hud(&mut game, Action::BuildCell(cell));
         assert!(!game.aiming_strike, "still recharging");
         game.handle(Event::MouseMove(W / 2.0, H / 2.0));
-        for _ in 0..(SUPERWEAPON_RECHARGE as usize + 1) {
+        game.recharges[0] = Some(2.0);
+        for _ in 0..3 {
             game.update(1.0);
         }
         if game.outcome.is_none() {
@@ -9265,8 +9406,74 @@ mod tests {
         leave_battle(&mut game);
         click(&mut game, Action::SinglePlayer);
         click(&mut game, Action::Tutorial);
-        assert_eq!(game.strike_recharge, 0.0);
-        assert!(game.combat.strikes.is_empty());
+        assert_eq!(game.recharge(0), None);
+        assert!(game.combat.launches.is_empty());
+    }
+
+    #[test]
+    fn the_player_hears_their_superweapon_launch_and_an_enemys_coming() {
+        let mut game = in_battle();
+        pick_superweapon(&mut game);
+        let weapon = game.superweapon().unwrap();
+        let (x, z) = beside((game.camera.x, game.camera.z), -1500.0);
+        game.camera.look_at(x, z);
+        game.update_fog();
+        game.take_speeches();
+        click_at(&mut game, W / 2.0, H / 2.0);
+        assert_eq!(game.take_speeches(), [Speech::SuperweaponLaunched(weapon)]);
+
+        // The opponent's palace, charged: it fires at once at the player's things.
+        let mut game = in_battle();
+        let enemy = game.units.iter().position(|u| u.owner == 1).unwrap();
+        let mut palace = game.units[enemy];
+        palace.role = Role::Palace(Faction::Ordos);
+        palace.kind = UnitKind::Building;
+        palace.id = game.next_unit_id;
+        game.next_unit_id += 1;
+        game.units.push(palace);
+        game.recharges.resize(game.money.len(), None);
+        game.recharges[1] = Some(0.0);
+        game.take_speeches();
+        game.update(0.05);
+        assert_eq!(game.combat.launches.len(), 1, "it fires once charged");
+        let to = game.combat.launches[0].to;
+        assert!(
+            game.units
+                .iter()
+                .any(|u| u.owner == 0 && (u.x - to.0).hypot(u.z - to.2) < 1.0),
+            "at something of the player's"
+        );
+        assert!(
+            game.take_speeches()
+                .contains(&Speech::SuperweaponIncoming(Superweapon::OrBeamWeapon))
+        );
+        let left = game.recharge(1).unwrap();
+        assert!(
+            left > Superweapon::OrBeamWeapon.charge_seconds() - 1.0,
+            "and charges again"
+        );
+    }
+
+    #[test]
+    fn what_flees_the_hawk_and_reaches_the_edge_of_the_map_is_gone() {
+        let mut game = in_battle();
+        let i = game
+            .units
+            .iter()
+            .position(|u| u.owner == 0 && u.kind == UnitKind::Vehicle)
+            .unwrap();
+        let id = game.units[i].id;
+        game.units[i].strike_with_hawk();
+        assert!(
+            !game.units[i].is_selectable(),
+            "nobody can tell it anything"
+        );
+        (game.units[i].x, game.units[i].z) = (10.0, game.units[i].z);
+        game.update(0.05);
+        assert!(
+            game.units.iter().all(|u| u.id != id),
+            "over the edge and gone"
+        );
     }
 
     #[test]
@@ -9372,10 +9579,31 @@ mod tests {
     fn combat_effects_and_poison_all_draw_without_trouble() {
         let mut game = in_battle();
         let (x, z) = (game.camera.x, game.camera.z);
-        game.combat.launch_strike(x, z);
-        game.combat
-            .poison
-            .push(crate::weapons::PoisonZone { x, z, life: 30.0 });
+        give_palace(&mut game);
+        let palace = *game.units.last().unwrap();
+        for house in [Faction::Atreides, Faction::Harkonnen, Faction::Ordos] {
+            let weapon = Superweapon::of(house);
+            game.combat.launch_superweapon(weapon, &palace, (x, 0.0, z));
+        }
+        game.combat.stains.push(crate::weapons::Stain {
+            at: (x, 0.0, z),
+            age: 0.0,
+        });
+        for i in 0..game.units.len().min(4) {
+            game.units[i].strike_with_hawk();
+        }
+        for i in 4..game.units.len().min(8) {
+            game.units[i].strike_with_chaos();
+        }
+        for _ in 0..40 {
+            game.combat.advance(
+                &mut game.units,
+                &game.teams,
+                battlefield::terrain(game.battle_map),
+                0.2,
+            );
+            assert!(!crate::render::build(&game).is_empty());
+        }
         game.combat.blasts.push(crate::weapons::Blast {
             at: (x, 0.0, z),
             radius: 90.51,
@@ -9634,17 +9862,15 @@ mod tests {
     fn the_superweapon_reports_ready_when_it_has_recharged_and_not_before() {
         let mut game = in_battle();
         give_palace(&mut game);
+        let weapon = game.superweapon().unwrap();
         game.update(1.0);
-        assert!(
-            chat_texts(&game).is_empty(),
-            "ready from the start needs no message"
-        );
+        assert!(chat_texts(&game).is_empty(), "it starts empty");
 
-        game.strike_recharge = 2.0;
+        game.recharges[0] = Some(2.0);
         game.update(1.0);
         assert!(chat_texts(&game).is_empty(), "still recharging");
         game.update(1.5);
-        assert_eq!(chat_texts(&game), ["Superweapon ready"]);
+        assert_eq!(chat_texts(&game), [format!("{} ready", weapon.name())]);
         game.update(1.0);
         assert_eq!(chat_texts(&game).len(), 1, "only once");
     }
@@ -9653,7 +9879,8 @@ mod tests {
     fn a_turned_off_superweapon_never_reports_ready() {
         let mut game = in_battle();
         game.skirmish.superweapons = false;
-        game.strike_recharge = 1.0;
+        give_palace(&mut game);
+        game.recharges = vec![Some(1.0)];
         game.update(2.0);
         assert!(chat_texts(&game).is_empty());
     }
@@ -10970,6 +11197,7 @@ mod tests {
             }
             let before = game.units.len();
             let cell = game.superweapon_cell().unwrap();
+            ready_superweapon(&mut game);
             click_hud(&mut game, Action::BuildCell(cell));
             assert!(game.aiming_strike);
             assert_eq!(game.units.len(), before);
@@ -13727,9 +13955,10 @@ mod tests {
         let mut game = in_fog_battle();
         let (x, z) = (game.camera.x, game.camera.z);
         for (x, z) in [(x, z), (0.0, 226.3)] {
-            game.combat
-                .poison
-                .push(crate::weapons::PoisonZone { x, z, life: 30.0 });
+            game.combat.stains.push(crate::weapons::Stain {
+                at: (x, 0.0, z),
+                age: 0.0,
+            });
             game.combat.blasts.push(crate::weapons::Blast {
                 at: (x, 0.0, z),
                 radius: 90.51,
@@ -13842,7 +14071,7 @@ mod tests {
         game.handle(Event::MouseMove(W / 2.0, H / 2.0));
         game.handle(Event::MouseDown);
         game.handle(Event::ShiftMouseUp);
-        assert_eq!(game.combat.strikes.len(), 1);
+        assert_eq!(game.combat.launches.len(), 1);
     }
 
     #[test]
@@ -15931,11 +16160,11 @@ mod tests {
         let mut game = in_battle();
         give_palace(&mut game);
         let palace = *game.units.last().unwrap();
-        game.strike_recharge = 60.0;
+        game.recharges = vec![Some(60.0)];
         assert_eq!(game.launcher_open(&palace), 0.0);
-        game.strike_recharge = LAUNCHER_OPENS_SECONDS / 2.0;
+        game.recharges = vec![Some(LAUNCHER_OPENS_SECONDS / 2.0)];
         assert!(game.launcher_open(&palace) > 0.0 && game.launcher_open(&palace) < 1.0);
-        game.strike_recharge = 0.0;
+        game.recharges = vec![Some(0.0)];
         assert_eq!(game.launcher_open(&palace), 1.0);
     }
 

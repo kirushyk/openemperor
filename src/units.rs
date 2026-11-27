@@ -171,6 +171,13 @@ const BOMB_MARGIN: f32 = 16.0;
 /// Seconds what the deviator's gas hits fights for the deviator's side: the rules'
 /// `DeviateDuration` of 400 updates.
 const DEVIATE_SECONDS: f32 = 16.0;
+/// Seconds what the Atreides' hawk strikes flees the battle, and what the Ordos' lightning
+/// strikes turns on its own side: the rules' `HawkStrikeDuration` of 500 updates and
+/// `LightningDuration` of 300.
+pub const HAWK_STRIKE_SECONDS: f32 = 500.0 / UPDATES_PER_SECOND;
+pub const LIGHTNING_SECONDS: f32 = 300.0 / UPDATES_PER_SECOND;
+/// How near the edge of the map what flees has to come to be gone over it.
+const FLED_REACH: f32 = CELL_SIDE;
 /// How many tiles a building sees: the rules' `ViewRange` of every one but the turrets.
 const BUILDING_VIEW: f32 = 10.0;
 /// How much substance a harvester holds when full.
@@ -3028,6 +3035,15 @@ pub fn or_kobra_tip(raised: f32) -> [f32; 2] {
 /// How high a Strider's missiles leave from.
 const STRIDER_MUZZLE_HEIGHT: f32 = 0.86;
 
+/// How big a mark a palace's superweapon puts on what it strikes, as the rules' `SmallHawkFX`,
+/// `MediumChaosFX` and so on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Small,
+    Medium,
+    Large,
+}
+
 /// What a unit was told to go after.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
@@ -3149,6 +3165,12 @@ pub struct Unit {
     /// For one the deviator's gas has turned: whose it was, in what color, and how many
     /// seconds more it fights for its new side.
     deviated: Option<(usize, TeamColor, f32)>,
+    /// Seconds more it flees the battle, struck by the Atreides' hawk: nobody can tell it
+    /// anything, and it makes for the nearest edge of the map to leave over it.
+    pub fleeing: f32,
+    /// Seconds more it turns on its own side, struck by the Ordos' lightning: nobody can tell
+    /// it anything, and it goes after its side's units and buildings near it.
+    pub berserk: f32,
     /// Whether a soldier is cheering his side's win.
     pub cheering: bool,
     /// How far a pop-up turret has come up: 0 sunk in the ground, 1 ready to fire. For a
@@ -3524,6 +3546,66 @@ impl Unit {
         (self.owner, self.color) = (owner, color);
         self.stand_down();
         self.selected = false;
+    }
+
+    /// Whether a palace's superweapon has it in its power: its owner cannot tell it anything.
+    pub fn is_stricken(&self) -> bool {
+        self.fleeing > 0.0 || self.berserk > 0.0
+    }
+
+    /// Has it flee the battle for the rules' `HawkStrikeDuration`, if the rules give its kind
+    /// the hawk's mark (`HawkEffect`): what moves, and not a building or a tower. Struck again,
+    /// the time starts over.
+    pub fn strike_with_hawk(&mut self) {
+        if self.mark().is_some() && !self.kind.is_building() {
+            self.fleeing = HAWK_STRIKE_SECONDS;
+            self.berserk = 0.0;
+            self.stand_down();
+            self.selected = false;
+        }
+    }
+
+    /// Has it turn on its own side for the rules' `LightningDuration`, if the rules give its
+    /// kind the lightning's mark (`ChaosEffect`): what moves, and towers.
+    pub fn strike_with_chaos(&mut self) {
+        if self.mark().is_some() {
+            self.berserk = LIGHTNING_SECONDS;
+            self.fleeing = 0.0;
+            self.stand_down();
+            self.selected = false;
+        }
+    }
+
+    /// How big a mark a palace's superweapon puts on it, as the rules' `HawkEffect` and
+    /// `ChaosEffect` give its kind: small for soldiers, large for towers and the biggest
+    /// machines; none for buildings, which neither weapon marks.
+    pub fn mark(&self) -> Option<Mark> {
+        match self.kind {
+            UnitKind::Building => None,
+            UnitKind::Infantry => Some(Mark::Small),
+            UnitKind::Tower => Some(Mark::Large),
+            _ if matches!(
+                self.role,
+                Role::Harvester | Role::Mcv | Role::AdvCarryall | Role::Carryall | Role::OrKobra
+            ) =>
+            {
+                Some(Mark::Large)
+            }
+            _ => Some(Mark::Medium),
+        }
+    }
+
+    /// Counts down how long a palace's superweapon has it in its power, and lets it be once
+    /// that is over, with nothing to do.
+    fn wear_off(&mut self, dt: f32) {
+        if !self.is_stricken() {
+            return;
+        }
+        self.fleeing = (self.fleeing - dt).max(0.0);
+        self.berserk = (self.berserk - dt).max(0.0);
+        if !self.is_stricken() {
+            self.stand_down();
+        }
     }
 
     /// Counts down a deviated unit's time with its new side, and gives it back once it is up.
@@ -4075,8 +4157,9 @@ impl Unit {
     }
 
     /// Whether its weapon can be turned on another unit of its own accord: an enemy's.
+    /// What a palace's superweapon has in its power goes after nobody of its own accord.
     pub fn can_attack(&self, other: &Unit, teams: &[usize]) -> bool {
-        other.owner != NEUTRAL && self.can_attack_when_told(other, teams)
+        other.owner != NEUTRAL && !self.is_stricken() && self.can_attack_when_told(other, teams)
     }
 
     /// Whether it can be told to attack another unit: an enemy's, or one that is nobody's,
@@ -4097,6 +4180,7 @@ impl Unit {
     pub fn fires_on_sight(&self, other: &Unit, teams: &[usize]) -> bool {
         self.can_attack(other, teams)
             || (other.role == Role::Scout
+                && !self.is_stricken()
                 && are_enemies(teams, self.owner, other.owner)
                 && self.can_fire_on(other))
     }
@@ -4401,7 +4485,7 @@ impl Unit {
     /// Whether the player can select it, and so give it orders.
     pub fn is_selectable(&self) -> bool {
         // Walls never are, as the original's `Selectable`.
-        self.owner == 0 && self.theft.is_none() && self.role != Role::Wall
+        self.owner == 0 && self.theft.is_none() && self.role != Role::Wall && !self.is_stricken()
     }
 
     /// Whether a box or the select-all key takes it. Buildings, towers among them, are only
@@ -4463,6 +4547,8 @@ impl Unit {
             eating: 0.0,
             on_inf_rock: false,
             deviated: None,
+            fleeing: 0.0,
+            berserk: 0.0,
             cheering: false,
             popped: 0.0,
             gun_turn: 0.0,
@@ -4634,6 +4720,8 @@ fn place_unit(
         eating: 0.0,
         on_inf_rock: false,
         deviated: None,
+        fleeing: 0.0,
+        berserk: 0.0,
         cheering: false,
         popped: 0.0,
         gun_turn: 0.0,
@@ -8003,6 +8091,7 @@ pub fn tend_harvesters(units: &mut [Unit], terrain: &Terrain, money: &mut [i32],
         if !unit.alive
             || unit.role != Role::Harvester
             || unit.theft.is_some()
+            || unit.is_stricken()
             || fetched.contains(&unit.id)
         {
             continue;
@@ -8544,6 +8633,7 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) 
         go_on_deploying(unit, dt);
         set_up_or_pack(unit, dt);
         unit.come_back(dt);
+        unit.wear_off(dt);
         unit.on_inf_rock = unit.kind == UnitKind::Infantry
             && unit.altitude <= 0.0
             && terrain.ground_at(unit.x, unit.z) == Ground::InfRock;
@@ -8563,6 +8653,7 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) 
     rush_to_the_hurt(units, teams);
     run_down_the_near(units, teams);
     keep_guard(units, teams);
+    drive_the_stricken(units, terrain, teams);
     chase_targets(units, terrain, teams);
     // Spheres only start to overlap when something moves.
     if !units
@@ -8576,6 +8667,80 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) 
         step(units, terrain, teams, step_seconds);
         chase_targets(units, terrain, teams);
     }
+}
+
+/// What a palace's superweapon has in its power does as that has it do, whatever it was told:
+/// what the hawk struck makes for the nearest edge of the map, and what the lightning struck
+/// goes after the nearest of its own side's units and buildings it can see and fire on.
+fn drive_the_stricken(units: &mut [Unit], terrain: &Terrain, teams: &[usize]) {
+    for i in 0..units.len() {
+        let unit = units[i];
+        if !unit.alive {
+            continue;
+        }
+        if unit.fleeing > 0.0 {
+            units[i].target = None;
+            units[i].guard = None;
+            units[i].destination = nearest_edge(terrain, (unit.x, unit.z));
+        } else if unit.berserk > 0.0 {
+            let going_after = |u: &Unit| {
+                u.id != unit.id
+                    && u.owner != NEUTRAL
+                    && are_friends(teams, unit.owner, u.owner)
+                    && unit.can_fire_on(u)
+            };
+            let on_one = matches!(unit.target, Some(Target::Forced(id))
+                if units.iter().any(|u| u.id == id && going_after(u)));
+            if on_one {
+                continue;
+            }
+            let reach = if unit.kind.is_building() {
+                unit.range()
+            } else {
+                unit.sight()
+            };
+            let nearest = units
+                .iter()
+                .filter(|u| going_after(u))
+                .map(|u| (u.id, (u.x - unit.x).hypot(u.z - unit.z) - u.radius()))
+                .filter(|&(_, away)| away <= reach)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            units[i].guard = None;
+            match nearest {
+                Some((id, _)) => units[i].target = Some(Target::Forced(id)),
+                None => units[i].stand_down(),
+            }
+        }
+    }
+}
+
+/// The point on the map nearest a point on it, just inside its nearest edge.
+fn nearest_edge(terrain: &Terrain, (x, z): (f32, f32)) -> (f32, f32) {
+    let (width, depth) = terrain.extent();
+    let inside = FLED_REACH / 2.0;
+    [
+        (x, inside, z),
+        (x, depth - inside, depth - z),
+        (inside, z, x),
+        (width - inside, z, width - x),
+    ]
+    .into_iter()
+    .min_by(|a, b| a.2.total_cmp(&b.2))
+    .map_or((x, z), |(x, z, _)| (x, z))
+}
+
+/// The units fleeing the battle that have come to the edge of the map, by id: they go over it
+/// and are gone.
+pub fn fled_off_the_map(units: &[Unit], terrain: &Terrain) -> Vec<u32> {
+    let (width, depth) = terrain.extent();
+    units
+        .iter()
+        .filter(|u| {
+            let edge = u.x.min(width - u.x).min(u.z).min(depth - u.z);
+            u.alive && u.fleeing > 0.0 && edge <= FLED_REACH
+        })
+        .map(|u| u.id)
+        .collect()
 }
 
 /// NIAB tanks go on through their portals: into it, then out of it where they were sent, as
@@ -12091,6 +12256,91 @@ mod tests {
     fn open_ground() -> &'static Terrain {
         static OPEN: std::sync::OnceLock<Terrain> = std::sync::OnceLock::new();
         OPEN.get_or_init(|| Terrain::open())
+    }
+
+    #[test]
+    fn what_the_hawk_strikes_makes_for_the_nearest_edge_whatever_it_is_told_then_comes_back() {
+        let terrain = open_ground();
+        let (width, _) = terrain.extent();
+        let mut tank = Unit::for_test(width - 300.0, 2715.0, UnitKind::Vehicle);
+        tank.id = 1;
+        tank.selected = true;
+        tank.strike_with_hawk();
+        assert!(
+            !tank.selected && !tank.is_selectable(),
+            "nobody can tell it anything"
+        );
+        let mut units = [tank];
+        units[0].destination = (0.0, 2715.0);
+        advance(&mut units, terrain, &TWO_SIDES, 0.05);
+        assert!(
+            units[0].destination.0 > width - CELL_SIDE,
+            "{:?}",
+            units[0].destination
+        );
+        for _ in 0..200 {
+            advance(&mut units, terrain, &TWO_SIDES, 0.05);
+            if !fled_off_the_map(&units, terrain).is_empty() {
+                break;
+            }
+        }
+        assert_eq!(
+            fled_off_the_map(&units, terrain),
+            [1],
+            "it gets to the edge"
+        );
+        // Not there by the end of HawkStrikeDuration, it is its own again.
+        units[0].x = width / 2.0;
+        units[0].fleeing = 0.04;
+        advance(&mut units, terrain, &TWO_SIDES, 0.05);
+        assert!(units[0].is_selectable());
+        assert!(fled_off_the_map(&units, terrain).is_empty());
+    }
+
+    #[test]
+    fn what_the_lightning_strikes_goes_after_its_own_side_and_not_the_enemy() {
+        let terrain = open_ground();
+        let mut tank = Unit::for_test(MAP_MIDDLE_X, 2715.0, UnitKind::Vehicle);
+        tank.id = 1;
+        let mut friend = Unit::for_test(MAP_MIDDLE_X + 150.0, 2715.0, UnitKind::Vehicle);
+        friend.id = 2;
+        let mut enemy = Unit::for_test(MAP_MIDDLE_X - 100.0, 2715.0, UnitKind::Vehicle);
+        (enemy.id, enemy.owner) = (3, 1);
+        tank.strike_with_chaos();
+        assert!(tank.berserk > 0.0 && !tank.is_selectable());
+        assert!(
+            !tank.can_attack(&enemy, &TWO_SIDES),
+            "the enemy is left alone"
+        );
+        let mut units = [tank, friend, enemy];
+        advance(&mut units, terrain, &TWO_SIDES, 0.05);
+        assert_eq!(
+            units[0].target,
+            Some(Target::Forced(2)),
+            "it turns on its friend"
+        );
+        units[0].berserk = 0.04;
+        advance(&mut units, terrain, &TWO_SIDES, 0.05);
+        assert_eq!(units[0].target, None, "and lets it be once it wears off");
+        assert!(units[0].is_selectable());
+    }
+
+    #[test]
+    fn neither_superweapon_marks_a_building_and_only_the_lightning_a_tower() {
+        let mut building = Unit::for_test(0.0, 0.0, UnitKind::Building);
+        building.strike_with_hawk();
+        building.strike_with_chaos();
+        assert!(!building.is_stricken());
+        let mut tower = Unit::for_test(0.0, 0.0, UnitKind::Tower);
+        tower.strike_with_hawk();
+        assert!(!tower.is_stricken());
+        tower.strike_with_chaos();
+        assert!(tower.berserk > 0.0);
+        assert_eq!(tower.mark(), Some(Mark::Large));
+        assert_eq!(
+            Unit::for_test(0.0, 0.0, UnitKind::Infantry).mark(),
+            Some(Mark::Small)
+        );
     }
 
     #[test]

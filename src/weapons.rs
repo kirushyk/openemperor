@@ -117,6 +117,17 @@ const GAS_VAPOR_AT_BURST: f32 = 40.0;
 const GAS_VAPOR_PER_SECOND: f32 = 40.0;
 const PARTICLE_SECONDS: f32 = 0.9;
 const PARTICLE_GRAVITY: f32 = 316.8;
+/// Where a palace's superweapon leaves it from, as the palace's model has it.
+pub type LaunchPoints = fn(&Unit) -> Option<Point>;
+
+static LAUNCH_POINTS: std::sync::OnceLock<LaunchPoints> = std::sync::OnceLock::new();
+
+/// Has the palaces' superweapons leave from where their models have them, once those models
+/// are there to say.
+pub fn launch_from(points: LaunchPoints) {
+    let _ = LAUNCH_POINTS.set(points);
+}
+
 /// What each house's palace can fire.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Superweapon {
@@ -139,6 +150,59 @@ impl Superweapon {
             Superweapon::AtHawkWeapon => "Hawk Strike",
             Superweapon::HkDeathHand => "Death Hand",
             Superweapon::OrBeamWeapon => "Chaos Lightning",
+        }
+    }
+
+    /// How long it takes to come ready, from its palace being finished or from its last
+    /// launch: its kind's `BuildTime` in updates, 5184 for the Death Hand, 4536 for the Hawk
+    /// Strike and 6220 for the Chaos Lightning.
+    pub fn charge_seconds(self) -> f32 {
+        let updates = match self {
+            Superweapon::AtHawkWeapon => 4536.0,
+            Superweapon::HkDeathHand => 5184.0,
+            Superweapon::OrBeamWeapon => 6220.0,
+        };
+        updates / UPDATES_PER_SECOND
+    }
+
+    /// How long its palace takes to open for it before it leaves: the palace model's
+    /// `Move Start` run, 171 frames for the Harkonnen's, which raises the warhead, 69 for the
+    /// Atreides' and 147 for the Ordos'.
+    pub fn opens_seconds(self) -> f32 {
+        let frames = match self {
+            Superweapon::AtHawkWeapon => 69.0,
+            Superweapon::HkDeathHand => 171.0,
+            Superweapon::OrBeamWeapon => 147.0,
+        };
+        frames / UPDATES_PER_SECOND
+    }
+
+    /// How fast it goes from its palace to where it was sent, in world units a second: the
+    /// Death Hand's own `Speed` of 40 an update, `Hawk_B`'s of 16 and `Beserk_B`'s of 32.
+    pub fn speed(self) -> f32 {
+        let per_update = match self {
+            Superweapon::AtHawkWeapon => 16.0,
+            Superweapon::HkDeathHand => 40.0,
+            Superweapon::OrBeamWeapon => 32.0,
+        };
+        per_update * UPDATES_PER_SECOND
+    }
+
+    /// How far round where it lands it does what it does: the radiation it leaves, for the
+    /// Death Hand; the `BlastRadius` of `Hawk_B` and `Beserk_B` for the others.
+    pub fn reach(self) -> f32 {
+        match self {
+            Superweapon::HkDeathHand => DEATH_HAND_SPLAT_RADIUS,
+            Superweapon::AtHawkWeapon | Superweapon::OrBeamWeapon => STRIKE_BLAST_RADIUS,
+        }
+    }
+
+    /// What it fires from its palace, and how far that bursts.
+    fn bullet(self) -> (Bullet, f32) {
+        match self {
+            Superweapon::HkDeathHand => (DEATH_HAND_BOMB, DEATH_HAND_BLAST_RADIUS),
+            Superweapon::AtHawkWeapon => (HAWK_BULLET, STRIKE_BLAST_RADIUS),
+            Superweapon::OrBeamWeapon => (BESERK_BULLET, STRIKE_BLAST_RADIUS),
         }
     }
 }
@@ -176,17 +240,32 @@ const ERUPTION_PARTICLES_PER_SECOND: f32 = 170.0;
 const ERUPTION_SECONDS: f32 = 3.5;
 const LAVA_PARTICLE_SECONDS: f32 = 2.4;
 
-/// How high the radioactive missile starts, and how long it takes to come down.
-const STRIKE_HEIGHT: f32 = 2715.0;
-const STRIKE_SECONDS: f32 = 1.5;
-pub const STRIKE_RADIUS: f32 = 316.8;
-/// Immediate damage at the center; it falls to half of this at the edge.
-const STRIKE_DAMAGE: f32 = 2400.0;
-pub const POISON_SECONDS: f32 = 60.0;
-/// How long the mushroom cloud over the superweapon's blast stands before it has thinned away.
-const MUSHROOM_SECONDS: f32 = 16.0;
-/// Damage per second to anyone on the ground in poisoned land.
-const POISON_DAMAGE: f32 = 48.0;
+/// The Death Hand's `DeathHandBomb`, which a deployed Devastator sets off too: as strong at the
+/// edge of its `BlastRadius` as in its middle, sparing the side that fired it.
+const DEATH_HAND_BOMB: Bullet = Bullet::new(5000, Warhead::Death, 0).even();
+const DEATH_HAND_BLAST_RADIUS: f32 = 96.0;
+/// What the Death Hand leaves where it lands, its `DeathHandSplat`: its `Size` in squares, and
+/// its `Lifespan` and the `HomingDelay` it fades out over at the end of it, in updates.
+pub const DEATH_HAND_SPLAT_SIZE: f32 = 10.0;
+const DEATH_HAND_SPLAT_SECONDS: f32 = 1000.0 / UPDATES_PER_SECOND;
+const DEATH_HAND_SPLAT_FADE_SECONDS: f32 = 100.0 / UPDATES_PER_SECOND;
+/// The radiation the splat gives off each update while it lasts, its `DeathHandSplat_B`:
+/// hurting friend and foe alike (`DamageFriendly`), less the farther out of its `BlastRadius`.
+const DEATH_HAND_SPLAT_BULLET: Bullet = Bullet::new(15, Warhead::DeathHandSplat, 0);
+const DEATH_HAND_SPLAT_RADIUS: f32 = 320.0;
+/// What the Hawk Strike and the Chaos Lightning bring down where they land, `Hawk_B` and
+/// `Beserk_B`: sparing the side that fired them, and reaching up to what flies there
+/// (`DamageColumn`).
+const HAWK_BULLET: Bullet = Bullet::new(1000, Warhead::Heat, 0);
+const BESERK_BULLET: Bullet = Bullet::new(1000, Warhead::Heat, 0);
+const STRIKE_BLAST_RADIUS: f32 = 128.0;
+/// How long each of the superweapons' sights plays, as long as its model's run: the Death
+/// Hand's `DHBigExplosion`, the Atreides palace's `ATPalaceBeam` and the hawk's
+/// `ATHawkStrike`, the Ordos palace's `ORPalaceLightning` and the strike's `OrdosLightning`.
+const DEATH_HAND_BLAST_SECONDS: f32 = 50.0 / UPDATES_PER_SECOND;
+const PALACE_SHOW_SECONDS: f32 = 30.0 / UPDATES_PER_SECOND;
+const HAWK_STRIKE_SECONDS: f32 = 300.0 / UPDATES_PER_SECOND;
+const CHAOS_STRIKE_SECONDS: f32 = 100.0 / UPDATES_PER_SECOND;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeaponKind {
@@ -487,6 +566,10 @@ pub enum Warhead {
     DevPlasma,
     DevRocket,
     Deviate,
+    /// The Death Hand's bomb, `Death_W`.
+    Death,
+    /// The radiation the Death Hand leaves, `DeathHandSplat_W`.
+    DeathHandSplat,
     /// What a bullet with no warhead of its own does: all of its damage to anyone.
     Whole,
 }
@@ -512,6 +595,8 @@ impl Warhead {
             Warhead::DevPlasma => [40, 40, 25, 60, 100, 100, 100, 100, 75, 40, 100, 0, 60],
             Warhead::DevRocket => [10, 10, 8, 50, 80, 100, 100, 70, 40, 20, 50, 0, 80],
             Warhead::Deviate => [20, 20, 10, 20, 20, 20, 100, 20, 20, 10, 20, 0, 20],
+            Warhead::Death => [90, 90, 75, 60, 60, 60, 100, 50, 75, 65, 60, 0, 60],
+            Warhead::DeathHandSplat => [100, 100, 80, 50, 50, 50, 10, 10, 10, 10, 50, 0, 50],
             Warhead::Whole => [100; 13],
         };
         f32::from(percent[armour as usize]) / 100.0
@@ -866,15 +951,6 @@ pub struct Blast {
     pub life: f32,
 }
 
-/// The mushroom cloud climbing over the superweapon's blast. It is only a sight.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Mushroom {
-    pub at: Point,
-    pub radius: f32,
-    /// From 1 when it goes off down to 0.
-    pub life: f32,
-}
-
 /// Lava going up from a vent. It is only a sight: it hurts nobody.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Eruption {
@@ -1084,17 +1160,107 @@ pub struct Body {
     pub age: f32,
 }
 
-/// The radioactive missile on its way down.
+/// A palace's superweapon on its way: the palace opening for it, then it going from there to
+/// where it was sent.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Strike {
-    pub x: f32,
-    pub z: f32,
-    elapsed: f32,
+pub struct Launch {
+    pub weapon: Superweapon,
+    /// The palace it leaves, and whose it is.
+    shooter: Shooter,
+    /// Where it leaves the palace from, and the place on the ground it goes for.
+    pub from: Point,
+    pub to: Point,
+    /// Seconds since its palace began to open for it.
+    pub age: f32,
 }
 
-impl Strike {
-    pub fn height(&self) -> f32 {
-        STRIKE_HEIGHT * (1.0 - self.elapsed / STRIKE_SECONDS)
+impl Launch {
+    /// How long it takes from its palace to where it was sent, once out.
+    fn flight_seconds(&self) -> f32 {
+        let (dx, dz) = (self.to.0 - self.from.0, self.to.2 - self.from.2);
+        dx.hypot(dz) / self.weapon.speed()
+    }
+
+    /// Where the Death Hand's missile is now and which way it goes, as a unit vector, while
+    /// it is on its way: up out of its palace and over in an arc, as high in the middle as
+    /// half the way is long, down onto where it was sent.
+    pub fn missile(&self) -> Option<(Point, Point)> {
+        if self.weapon != Superweapon::HkDeathHand {
+            return None;
+        }
+        let flown = self.age - self.weapon.opens_seconds();
+        let seconds = self.flight_seconds();
+        if flown < 0.0 || flown >= seconds {
+            return None;
+        }
+        let share = flown / seconds.max(f32::EPSILON);
+        let (from, to) = (self.from, self.to);
+        let along = (to.0 - from.0).hypot(to.2 - from.2);
+        let rise = along / 2.0;
+        let at = (
+            from.0 + (to.0 - from.0) * share,
+            from.1 + (to.1 - from.1) * share + 4.0 * rise * share * (1.0 - share),
+            from.2 + (to.2 - from.2) * share,
+        );
+        let climb = to.1 - from.1 + 4.0 * rise * (1.0 - 2.0 * share);
+        let way = (to.0 - from.0, climb, to.2 - from.2);
+        Some((at, direction_to((0.0, 0.0, 0.0), way)))
+    }
+}
+
+/// What the superweapons show as they go: each played once where it happens, only a sight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Show {
+    /// The Death Hand leaving its palace. Its missile is drawn as it flies.
+    DeathHandAway,
+    /// The Death Hand's `DHBigExplosion`, which a deployed Devastator's bomb goes up in too.
+    DeathHandBlast,
+    /// The Atreides palace's `ATPalaceBeam` as the hawk leaves.
+    HawkBeam,
+    /// The hawk coming down where it was sent, `ATHawk`.
+    HawkStrike,
+    /// The Ordos palace's `ORPalaceLightning` as the lightning leaves.
+    PalaceLightning,
+    /// The lightning coming down where it was sent, `ORLightning`.
+    ChaosStrike,
+}
+
+impl Show {
+    /// How long it plays, in seconds.
+    fn seconds(self) -> f32 {
+        match self {
+            Show::DeathHandAway => 0.0,
+            Show::DeathHandBlast => DEATH_HAND_BLAST_SECONDS,
+            Show::HawkBeam | Show::PalaceLightning => PALACE_SHOW_SECONDS,
+            Show::HawkStrike => HAWK_STRIKE_SECONDS,
+            Show::ChaosStrike => CHAOS_STRIKE_SECONDS,
+        }
+    }
+}
+
+/// One of the superweapons' sights playing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spectacle {
+    pub show: Show,
+    pub at: Point,
+    /// The palace it plays on, which it is drawn turned with, if it plays on one.
+    pub palace: Option<u32>,
+    /// Seconds since it began.
+    pub age: f32,
+}
+
+/// The radiation the Death Hand leaves where it lands, its `DeathHandSplat`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stain {
+    pub at: Point,
+    /// Seconds since it was left.
+    pub age: f32,
+}
+
+impl Stain {
+    /// How much of it shows, from 1 down to 0 as it fades at the end of its life.
+    pub fn shown(&self) -> f32 {
+        ((DEATH_HAND_SPLAT_SECONDS - self.age) / DEATH_HAND_SPLAT_FADE_SECONDS).clamp(0.0, 1.0)
     }
 }
 
@@ -1133,15 +1299,6 @@ impl Splat {
     }
 }
 
-/// What lingers where a superweapon fell.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PoisonZone {
-    pub x: f32,
-    pub z: f32,
-    /// Seconds left.
-    pub life: f32,
-}
-
 /// What a unit lets be heard, as it was then: its firing, or its death.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Noise {
@@ -1177,7 +1334,6 @@ pub struct Combat {
     /// Where tornados get their wandering from, apart from the explosions' scatter.
     tornado_random: u32,
     pub eruptions: Vec<Eruption>,
-    pub mushrooms: Vec<Mushroom>,
     pub streaks: Vec<GunStreak>,
     /// Muzzle flashes and hits.
     pub effects: Vec<Effect>,
@@ -1187,8 +1343,13 @@ pub struct Combat {
     pub shatters: Vec<Shatter>,
     /// Where the next explosion's scatter comes from.
     random: u32,
-    pub strikes: Vec<Strike>,
-    pub poison: Vec<PoisonZone>,
+    /// The palaces' superweapons on their way, the sights they show, and the radiation the
+    /// Death Hand leaves.
+    pub launches: Vec<Launch>,
+    pub spectacles: Vec<Spectacle>,
+    pub stains: Vec<Stain>,
+    /// The sights begun since they were last taken, to be heard.
+    shows_heard: Vec<Spectacle>,
     /// The ink an inkvine catapult's shells leave where they land.
     pub splats: Vec<Splat>,
     /// Buildings and towers destroyed, falling apart.
@@ -1300,81 +1461,6 @@ impl Combat {
         self.particles.append(&mut thrown);
         self.eruptions.retain(|eruption| eruption.life > 0.0);
         self.random = random;
-    }
-
-    /// The superweapon going off: the blast, a ring of fire racing out along the ground, a
-    /// fireball, a column of smoke climbing, a fountain burning on for a few seconds after, and
-    /// a mushroom cloud standing over it all.
-    /// It clears away older particles if it must: nothing else is this important.
-    fn explode_superweapon(&mut self, at: Point, radius: f32) {
-        const RING: usize = 150;
-        const FIREBALL: usize = 110;
-        const COLUMN: usize = 80;
-        self.explode(at, radius);
-        let excess = (self.particles.len() + RING + FIREBALL + COLUMN)
-            .saturating_sub(PARTICLES_ALIVE_AT_MOST);
-        self.particles.drain(..excess.min(self.particles.len()));
-        let mut random = self.random | 1;
-        let mut next = || next_random(&mut random);
-        for i in 0..RING {
-            let angle = i as f32 / RING as f32 * TAU + next() * 0.05;
-            let speed = radius * (1.5 + next() * 0.4);
-            self.particles.push(Particle {
-                position: (at.0, at.1 + 9.051, at.2),
-                velocity: (
-                    angle.cos() * speed,
-                    36.2 + next() * 54.31,
-                    angle.sin() * speed,
-                ),
-                size: (0.7 + next()) * 14.48,
-                smoke: i % 4 == 0,
-                flame: true,
-                life: 1.0,
-                fade: 1.0 / (0.9 + next() * 0.3),
-            });
-        }
-        // The smoke goes first, so that the fire shows through it.
-        for _ in 0..COLUMN {
-            let angle = next() * TAU;
-            let out = next() * 81.46;
-            self.particles.push(Particle {
-                position: (
-                    at.0 + angle.cos() * out,
-                    at.1 + next() * 90.51,
-                    at.2 + angle.sin() * out,
-                ),
-                velocity: (angle.cos() * out, 158.4 + next() * 362.0, angle.sin() * out),
-                size: (0.7 + next()) * 24.89,
-                smoke: true,
-                flame: false,
-                life: 1.0,
-                fade: 1.0 / (2.2 + next() * 1.8),
-            });
-        }
-        for _ in 0..FIREBALL {
-            let angle = next() * TAU;
-            let out = next() * radius * 0.9;
-            self.particles.push(Particle {
-                position: (at.0, at.1 + 13.58, at.2),
-                velocity: (angle.cos() * out, 90.51 + next() * 497.8, angle.sin() * out),
-                size: (0.7 + next()) * 19.01,
-                smoke: false,
-                flame: false,
-                life: 1.0,
-                fade: 1.0 / (1.1 + next() * 1.0),
-            });
-        }
-        self.random = random;
-        self.eruptions.push(Eruption {
-            at,
-            life: 1.0,
-            owed: 0.0,
-        });
-        self.mushrooms.push(Mushroom {
-            at,
-            radius,
-            life: 1.0,
-        });
     }
 
     /// What is left of a unit going up, more of it the harder it was hit past dead: one blast
@@ -1773,18 +1859,121 @@ impl Combat {
         });
     }
 
-    /// Fires a house's superweapon at a point on the ground. So far they all work alike.
-    pub fn launch_superweapon(&mut self, weapon: Superweapon, x: f32, z: f32) {
-        match weapon {
-            Superweapon::AtHawkWeapon | Superweapon::HkDeathHand | Superweapon::OrBeamWeapon => {
-                self.launch_strike(x, z)
+    /// Fires a palace's superweapon at a point on the ground: the palace opens for it, and it
+    /// goes from where its model has it leave, or else from the top of the palace.
+    pub fn launch_superweapon(&mut self, weapon: Superweapon, palace: &Unit, to: Point) {
+        let mut shooter = Shooter::of(palace);
+        shooter.bullet = weapon.bullet().0;
+        let from = LAUNCH_POINTS
+            .get()
+            .and_then(|points| points(palace))
+            .unwrap_or((
+                palace.x,
+                palace.y + palace.role.building_top(palace.house),
+                palace.z,
+            ));
+        self.launches.push(Launch {
+            weapon,
+            shooter,
+            from,
+            to,
+            age: 0.0,
+        });
+    }
+
+    /// The superweapons' sights begun since this was last asked, to be heard.
+    pub fn take_shows_heard(&mut self) -> Vec<Spectacle> {
+        std::mem::take(&mut self.shows_heard)
+    }
+
+    /// Begins one of the superweapons' sights, to be seen and heard.
+    fn show(&mut self, show: Show, at: Point, palace: Option<u32>) {
+        let spectacle = Spectacle {
+            show,
+            at,
+            palace,
+            age: 0.0,
+        };
+        if show.seconds() > 0.0 {
+            self.spectacles.push(spectacle);
+        }
+        self.shows_heard.push(spectacle);
+    }
+
+    /// Takes the palaces' superweapons on: each leaves its palace once that has opened for
+    /// it, with its palace's sight, and does what it does where it was sent once it is there.
+    fn fly_launches(&mut self, units: &mut [Unit], teams: &[usize], dt: f32) {
+        for mut launch in std::mem::take(&mut self.launches) {
+            let opens = launch.weapon.opens_seconds();
+            let was = launch.age;
+            launch.age += dt;
+            if was < opens && launch.age >= opens {
+                let palace = Some(launch.shooter.id);
+                let show = match launch.weapon {
+                    Superweapon::HkDeathHand => Show::DeathHandAway,
+                    Superweapon::AtHawkWeapon => Show::HawkBeam,
+                    Superweapon::OrBeamWeapon => Show::PalaceLightning,
+                };
+                self.show(show, launch.from, palace);
+            }
+            if launch.age < opens + launch.flight_seconds() {
+                self.launches.push(launch);
+                continue;
+            }
+            self.land(&launch, units, teams);
+        }
+    }
+
+    /// What a palace's superweapon does where it lands. The Death Hand's bomb goes up and
+    /// leaves its radiation. The hawk and the lightning hurt the side's enemies under them,
+    /// up to what flies there, and mark each of their units the rules give a mark of theirs:
+    /// those the hawk marks flee, those the lightning marks turn on their own side.
+    fn land(&mut self, launch: &Launch, units: &mut [Unit], teams: &[usize]) {
+        let at = launch.to;
+        let (bullet, radius) = launch.weapon.bullet();
+        if launch.weapon == Superweapon::HkDeathHand {
+            self.go_up(units, at, launch.shooter, teams);
+            self.stains.push(Stain { at, age: 0.0 });
+            return;
+        }
+        let (show, mark): (Show, fn(&mut Unit)) = match launch.weapon {
+            Superweapon::AtHawkWeapon => (Show::HawkStrike, Unit::strike_with_hawk),
+            _ => (Show::ChaosStrike, Unit::strike_with_chaos),
+        };
+        self.show(show, at, None);
+        let shooter = Shooter {
+            bullet,
+            ..launch.shooter
+        };
+        for index in 0..units.len() {
+            let unit = units[index];
+            let away = (unit.x - at.0).hypot(unit.z - at.2);
+            let reach = radius + unit.radius();
+            if !unit.alive || away >= reach || !are_enemies(teams, shooter.owner, unit.owner) {
+                continue;
+            }
+            let damage = shooter.damage_to(unit.armour()) * bullet.burst_share(away, reach);
+            harm(units, index, damage, shooter, teams);
+            if units[index].alive {
+                mark(&mut units[index]);
             }
         }
     }
 
-    /// Sends the radioactive missile at a point on the ground.
-    pub fn launch_strike(&mut self, x: f32, z: f32) {
-        self.strikes.push(Strike { x, z, elapsed: 0.0 });
+    /// The Death Hand's bomb going up, which a deployed Devastator sets off too: its burst,
+    /// sparing its own side, in the Death Hand's explosion.
+    fn go_up(&mut self, units: &mut [Unit], at: Point, shooter: Shooter, teams: &[usize]) {
+        let shooter = Shooter {
+            bullet: DEATH_HAND_BOMB,
+            ..shooter
+        };
+        let caught = Caught {
+            struck: None,
+            hurts_all: false,
+            wound: Wound::BlownUp,
+        };
+        burst(units, at, DEATH_HAND_BLAST_RADIUS, caught, shooter, teams);
+        self.show(Show::DeathHandBlast, at, None);
     }
 
     /// Advances everything by `dt` seconds. Units killed are left marked as not alive.
@@ -2223,12 +2412,13 @@ impl Combat {
         self.launch_walker_rockets(units, dt);
         self.set_off_or_saboteurs(units, teams);
         self.burst_or_adps(units, teams);
-        self.set_off_walkers(units, terrain);
+        self.set_off_walkers(units, teams, terrain);
         cut_with_saws(units, teams, dt);
         self.fly_missiles(units, teams, terrain, dt);
         self.fly_shells(units, teams, dt);
-        self.fall_strikes(units, terrain, dt);
-        self.poison_land(units, dt);
+        self.fly_launches(units, teams, dt);
+        self.give_off_radiation(units, dt);
+        fade_up(&mut self.spectacles, dt);
         self.linger_gas(units, teams, dt);
         heal_veterans(units, dt);
         ease_recoil(units, dt);
@@ -2237,7 +2427,6 @@ impl Combat {
         fade(&mut self.streaks, dt / STREAK_SECONDS, |s| &mut s.life);
         fade(&mut self.sprays, dt / SPRAY_SECONDS, |s| &mut s.life);
         fade(&mut self.blasts, dt / BLAST_SECONDS, |b| &mut b.life);
-        fade(&mut self.mushrooms, dt / MUSHROOM_SECONDS, |m| &mut m.life);
         self.fly_particles(terrain, dt);
         self.fly_flamelets(dt);
     }
@@ -2662,34 +2851,17 @@ impl Combat {
         self.gas_clouds.retain(|c| c.life > 0.0);
     }
 
-    /// A deployed Devastator destroys itself, as the superweapon would destroy that place.
-    fn set_off_walkers(&mut self, units: &mut [Unit], terrain: &Terrain) {
+    /// A deployed Devastator destroys itself with the Death Hand's bomb, its `Resource`.
+    fn set_off_walkers(&mut self, units: &mut [Unit], teams: &[usize], terrain: &Terrain) {
         for i in 0..units.len() {
             if units[i].alive && units[i].deployed && units[i].role == Role::HkDevastator {
                 let (x, z) = (units[i].x, units[i].z);
+                let shooter = Shooter::of(&units[i]);
                 hurt(&mut units[i], f32::INFINITY);
-                self.devastate(units, terrain, x, z);
+                let at = (x, terrain.height_at(x, z).max(0.0), z);
+                self.go_up(units, at, shooter, teams);
             }
         }
-    }
-
-    /// What the superweapon does where it falls: burns everyone around, friend or foe, goes up
-    /// in the biggest of explosions and leaves the land poisoned.
-    fn devastate(&mut self, units: &mut [Unit], terrain: &Terrain, x: f32, z: f32) {
-        // Radiation does not care whose units stand there.
-        for unit in units.iter_mut().filter(|u| u.alive) {
-            let away = (unit.x - x).hypot(unit.z - z);
-            if away < STRIKE_RADIUS {
-                hurt(unit, STRIKE_DAMAGE * (1.0 - away / STRIKE_RADIUS * 0.5));
-            }
-        }
-        let ground = terrain.height_at(x, z).max(0.0);
-        self.explode_superweapon((x, ground, z), STRIKE_RADIUS);
-        self.poison.push(PoisonZone {
-            x,
-            z,
-            life: POISON_SECONDS,
-        });
     }
 
     /// Every barrel destroyed blows up, harming whatever stands around it, friend or foe, and
@@ -2939,31 +3111,34 @@ impl Combat {
         self.shells = flying;
     }
 
-    fn fall_strikes(&mut self, units: &mut [Unit], terrain: &Terrain, dt: f32) {
-        let mut falling = Vec::with_capacity(self.strikes.len());
-        for mut strike in std::mem::take(&mut self.strikes) {
-            strike.elapsed += dt;
-            if strike.elapsed < STRIKE_SECONDS {
-                falling.push(strike);
-                continue;
-            }
-            self.devastate(units, terrain, strike.x, strike.z);
-        }
-        self.strikes = falling;
-    }
-
-    fn poison_land(&mut self, units: &mut [Unit], dt: f32) {
-        for zone in &mut self.poison {
-            zone.life -= dt;
-            for unit in units.iter_mut().filter(|u| u.alive && u.is_grounded()) {
-                if (unit.x - zone.x).hypot(unit.z - zone.z) < STRIKE_RADIUS {
+    /// The Death Hand's radiation hurts whoever is in it, friend or foe, as its splat sets
+    /// off its `DeathHandSplat_B` each update, until the splat is gone.
+    fn give_off_radiation(&mut self, units: &mut [Unit], dt: f32) {
+        let updates = dt * UPDATES_PER_SECOND;
+        let bullet = DEATH_HAND_SPLAT_BULLET;
+        for stain in &mut self.stains {
+            stain.age += dt;
+            for unit in units.iter_mut().filter(|u| u.alive) {
+                let away = distance(stain.at, unit.center());
+                let reach = DEATH_HAND_SPLAT_RADIUS + unit.radius();
+                if away < reach {
                     unit.wound = Wound::Gassed;
-                    hurt(unit, POISON_DAMAGE * dt);
+                    let share = bullet.burst_share(away, reach);
+                    hurt(unit, bullet.damage_to(unit.armour()) * share * updates);
                 }
             }
         }
-        self.poison.retain(|z| z.life > 0.0);
+        self.stains
+            .retain(|stain| stain.age < DEATH_HAND_SPLAT_SECONDS);
     }
+}
+
+/// Ages the superweapons' sights and lets go of those played out.
+fn fade_up(spectacles: &mut Vec<Spectacle>, dt: f32) {
+    for spectacle in spectacles.iter_mut() {
+        spectacle.age += dt;
+    }
+    spectacles.retain(|spectacle| spectacle.age < spectacle.show.seconds());
 }
 
 /// Counts down each item's life and removes those it runs out for.
@@ -4009,54 +4184,6 @@ mod tests {
     }
 
     #[test]
-    fn the_superweapon_goes_up_with_far_more_than_any_other_explosion_and_burns_on() {
-        let mut plain = Combat::default();
-        plain.explode((0.0, 0.0, 2715.0), STRIKE_RADIUS);
-        let mut combat = Combat::default();
-        combat.explode_superweapon((0.0, 0.0, 2715.0), STRIKE_RADIUS);
-        assert!(combat.particles.len() > plain.particles.len() * 4);
-        assert!(combat.particles.iter().any(|p| p.smoke));
-        assert!(combat.particles.iter().any(|p| !p.smoke));
-        let fastest = combat
-            .particles
-            .iter()
-            .map(|p| p.velocity.0.hypot(p.velocity.2))
-            .fold(0.0, f32::max);
-        assert!(fastest > STRIKE_RADIUS, "the ring races out: {fastest}");
-        assert_eq!(combat.eruptions.len(), 1);
-
-        let mut units: [Unit; 0] = [];
-        for _ in 0..30 {
-            combat.advance(&mut units, &TEAMS, flat(), 0.05);
-        }
-        assert!(
-            !combat.eruptions.is_empty(),
-            "it burns on, even where there are no vents"
-        );
-        assert!(!combat.particles.is_empty());
-        for _ in 0..200 {
-            combat.advance(&mut units, &TEAMS, flat(), 0.05);
-        }
-        assert!(combat.eruptions.is_empty(), "and then it is over");
-    }
-
-    #[test]
-    fn the_superweapon_makes_room_for_itself_however_busy_the_battle_is() {
-        let mut combat = Combat::default();
-        for _ in 0..30 {
-            combat.explode((0.0, 0.0, 2715.0), 135.8);
-        }
-        combat.explode_superweapon((226.3, 0.0, 2715.0), STRIKE_RADIUS);
-        assert!(combat.particles.len() <= PARTICLES_ALIVE_AT_MOST + 80);
-        let new = combat
-            .particles
-            .iter()
-            .filter(|p| p.position.0 > 135.8)
-            .count();
-        assert!(new >= 300, "{new}");
-    }
-
-    #[test]
     fn an_eruption_dies_down_and_explosions_still_find_room() {
         let mut combat = Combat::default();
         combat.eruptions.push(Eruption {
@@ -5082,77 +5209,160 @@ mod tests {
         assert!(lost[1] > 0.0 && lost[1] <= lost[0] * 0.5 + 0.01, "{lost:?}");
     }
 
-    #[test]
-    fn a_strike_falls_then_hurts_everyone_in_its_radius_and_poisons_the_land() {
-        let mut near = target_at(45.25, 2715.0);
-        near.cooldown = 1000.0;
-        let mut own = Unit::for_test(0.0, 2761.0, UnitKind::Vehicle);
-        own.id = 8;
-        own.cooldown = 1000.0;
-        let mut edge = target_at(294.2, 2715.0);
-        edge.id = 3;
-        let mut far = target_at(905.1, 2715.0);
-        far.id = 4;
-        let mut units = [near, own, edge, far];
-        let mut combat = Combat::default();
-        combat.launch_strike(0.0, 2715.0);
-
-        run(&mut combat, &mut units, 1.0);
-        assert_eq!(
-            units[1].health,
-            UnitKind::Vehicle.max_health(),
-            "still falling"
-        );
-        assert!(combat.strikes[0].height() < STRIKE_HEIGHT);
-
-        run(&mut combat, &mut units, 0.6);
-        assert!(combat.strikes.is_empty());
-        assert!(!units[0].alive, "the infantry beside it dies");
-        assert!(
-            units[1].health < UnitKind::Vehicle.max_health(),
-            "its own side is not spared"
-        );
-        assert_eq!(units[3].health, FULL, "beyond the radius");
-        assert_eq!(combat.poison.len(), 1);
-        assert!((combat.poison[0].life - POISON_SECONDS).abs() < 0.2);
-        assert_eq!(combat.mushrooms.len(), 1, "a mushroom cloud climbs over it");
-        run(&mut combat, &mut units, MUSHROOM_SECONDS);
-        assert!(combat.mushrooms.is_empty(), "and thins away");
-        assert_eq!(combat.poison.len(), 1, "long before the radiation");
+    /// A side's palace of this house, finished, for its superweapon to leave from.
+    fn palace_of(house: Faction, owner: usize) -> Unit {
+        let mut palace = as_role(Role::Palace(house), 0.0, 2715.0);
+        palace.id = 20 + owner as u32;
+        palace.owner = owner;
+        palace.constructing = 0.0;
+        palace
     }
 
     #[test]
-    fn the_land_stays_poisoned_for_a_minute_and_hurts_who_stands_there() {
+    fn the_death_hand_leaves_its_palace_once_raised_and_arcs_over_to_where_it_was_sent() {
+        let palace = palace_of(Faction::Harkonnen, 0);
+        let mut units = [palace];
         let mut combat = Combat::default();
-        combat.poison.push(PoisonZone {
-            x: 0.0,
-            z: 2715.0,
-            life: POISON_SECONDS,
-        });
-        let mut inside = Unit::for_test(135.8, 2715.0, UnitKind::Vehicle);
-        inside.id = 1;
-        inside.cooldown = 1000.0;
-        let mut outside = Unit::for_test(452.5, 2715.0, UnitKind::Infantry);
-        outside.id = 2;
-        outside.cooldown = 1000.0;
-        let mut units = [inside, outside];
-
-        run(&mut combat, &mut units, 10.0);
-        let hurt_so_far = UnitKind::Vehicle.max_health() - units[0].health;
-        assert!(
-            (hurt_so_far - POISON_DAMAGE * 10.0).abs() < 45.25,
-            "{hurt_so_far}"
-        );
-        assert_eq!(units[1].health, FULL);
-
-        run(&mut combat, &mut units, 49.0);
+        let weapon = Superweapon::HkDeathHand;
+        combat.launch_superweapon(weapon, &palace, (2000.0, 0.0, 2715.0));
+        // The palace raises its warhead first, for its model's Move Start of 171 frames.
+        run(&mut combat, &mut units, weapon.opens_seconds() - 0.1);
+        assert_eq!(combat.launches[0].missile(), None, "still in its palace");
+        // Then out at its Speed of 40 an update: 2000 away is two seconds.
+        run(&mut combat, &mut units, 0.2);
+        let (at, way) = combat.launches[0].missile().expect("on its way");
+        assert!(way.1 > 0.0 && way.0 > 0.0, "climbing away over: {way:?}");
+        assert!(at.0 > 0.0 && at.0 < 200.0);
+        run(&mut combat, &mut units, 1.0);
+        let (at, _) = combat.launches[0].missile().expect("still on its way");
+        assert!((at.0 - 1100.0).abs() < 60.0, "over half the way: {at:?}");
+        assert!(at.1 > 400.0, "high over the middle: {at:?}");
+        run(&mut combat, &mut units, 1.0);
+        assert!(combat.launches.is_empty(), "down");
+        assert_eq!(combat.stains.len(), 1);
         assert_eq!(
-            combat.poison.len(),
-            1,
-            "still there just before the minute is up"
+            (combat.stains[0].at.0, combat.stains[0].at.2),
+            (2000.0, 2715.0)
         );
-        run(&mut combat, &mut units, 2.0);
-        assert!(combat.poison.is_empty(), "gone after a minute");
+        assert!(
+            combat
+                .spectacles
+                .iter()
+                .any(|s| s.show == Show::DeathHandBlast)
+        );
+        let heard: Vec<Show> = combat.take_shows_heard().iter().map(|s| s.show).collect();
+        assert_eq!(heard, [Show::DeathHandAway, Show::DeathHandBlast]);
+    }
+
+    #[test]
+    fn the_death_hands_bomb_spares_its_own_side_but_its_radiation_hurts_all_alike() {
+        let palace = palace_of(Faction::Harkonnen, 0);
+        let mut enemy = target_at(2000.0, 2715.0);
+        enemy.id = 2;
+        // Its own soldier where it lands, a foe just past its bomb's reach and one past the
+        // radiation's.
+        let mut own = Unit::for_test(2000.0, 2730.0, UnitKind::Infantry);
+        (own.id, own.cooldown) = (3, 1000.0);
+        let mut near = target_at(2000.0 + 150.0, 2715.0);
+        near.id = 4;
+        let mut far = target_at(2000.0 + 700.0, 2715.0);
+        far.id = 5;
+        let mut units = [palace, enemy, own, near, far];
+        let mut combat = Combat::default();
+        let weapon = Superweapon::HkDeathHand;
+        combat.launch_superweapon(weapon, &palace, (2000.0, 0.0, 2715.0));
+        let lands = weapon.opens_seconds() + 2.0;
+        run(&mut combat, &mut units, lands + 0.05);
+        // DeathHandBomb: 5000 by Death_W's 90 on what wears no armour, all the way out.
+        assert!(!units[1].alive, "the enemy under it");
+        assert!(units[2].health > FULL * 0.9, "its own is spared the bomb");
+        assert!(units[3].health > FULL * 0.9, "past its 96");
+        // DeathHandSplat_B: 15 each update by DeathHandSplat_W's 100, less farther out of 320.
+        let before = units[2].health;
+        run(&mut combat, &mut units, 0.4);
+        let lost = before - units[2].health;
+        assert!(
+            (lost - 15.0 * 25.0 * 0.4).abs() < 20.0,
+            "its own is not spared: {lost}"
+        );
+        assert!(units[3].health < FULL * 0.9, "the radiation reaches out");
+        assert_eq!(units[4].health, FULL, "but not that far");
+    }
+
+    #[test]
+    fn the_death_hands_radiation_lasts_its_splats_lifespan_and_fades_at_the_end() {
+        let mut combat = Combat::default();
+        combat.stains.push(Stain {
+            at: (0.0, 0.0, 2715.0),
+            age: 0.0,
+        });
+        let mut units: [Unit; 0] = [];
+        // Lifespan 1000 updates, fading over its last 100.
+        run(&mut combat, &mut units, 35.0);
+        assert_eq!(combat.stains[0].shown(), 1.0);
+        run(&mut combat, &mut units, 3.0);
+        let shown = combat.stains[0].shown();
+        assert!(shown > 0.0 && shown < 1.0, "{shown}");
+        run(&mut combat, &mut units, 2.1);
+        assert!(combat.stains.is_empty());
+    }
+
+    #[test]
+    fn the_hawk_and_the_lightning_hurt_and_mark_the_enemy_under_them_and_spare_their_side() {
+        for (house, weapon) in [
+            (Faction::Atreides, Superweapon::AtHawkWeapon),
+            (Faction::Ordos, Superweapon::OrBeamWeapon),
+        ] {
+            let palace = palace_of(house, 0);
+            let mut tank = Unit::for_test(1000.0, 2715.0, UnitKind::Vehicle);
+            (tank.id, tank.owner, tank.cooldown) = (2, 1, 1000.0);
+            let mut tower = as_role(Role::HkGunTurret, 1060.0, 2715.0);
+            (tower.id, tower.owner, tower.cooldown) = (3, 1, 1000.0);
+            let mut refinery = as_role(Role::Refinery, 940.0, 2715.0);
+            (refinery.id, refinery.owner) = (4, 1);
+            let mut own = Unit::for_test(1000.0, 2740.0, UnitKind::Vehicle);
+            (own.id, own.cooldown) = (5, 1000.0);
+            let mut away = Unit::for_test(1400.0, 2715.0, UnitKind::Vehicle);
+            (away.id, away.owner, away.cooldown) = (6, 1, 1000.0);
+            let mut units = [palace, tank, tower, refinery, own, away];
+            let mut combat = Combat::default();
+            combat.launch_superweapon(weapon, &palace, (1000.0, 0.0, 2715.0));
+            let lands = weapon.opens_seconds() + 1000.0 / weapon.speed();
+            run(&mut combat, &mut units, lands - 0.1);
+            assert_eq!(
+                units[1].health,
+                units[1].max_health(),
+                "{weapon:?} on its way"
+            );
+            run(&mut combat, &mut units, 0.2);
+            // 1000 by HEAT_W, less out to its BlastRadius of 128.
+            assert!(units[1].health < units[1].max_health(), "{weapon:?}");
+            assert_eq!(
+                units[4].health,
+                units[4].max_health(),
+                "{weapon:?} spares its own"
+            );
+            assert_eq!(
+                units[5].health,
+                units[5].max_health(),
+                "{weapon:?} reaches 128"
+            );
+            let show = if weapon == Superweapon::AtHawkWeapon {
+                Show::HawkStrike
+            } else {
+                Show::ChaosStrike
+            };
+            assert!(combat.spectacles.iter().any(|s| s.show == show));
+            if weapon == Superweapon::AtHawkWeapon {
+                assert!(units[1].fleeing > 0.0, "the tank flees");
+                assert_eq!(units[2].fleeing, 0.0, "a tower cannot");
+            } else {
+                assert!(units[1].berserk > 0.0, "the tank turns");
+                assert!(units[2].berserk > 0.0, "and so does a tower");
+            }
+            assert!(!units[3].is_stricken(), "a building is not marked");
+            assert!(!units[4].is_stricken(), "nor its own");
+        }
     }
 
     fn plane_at(x: f32, z: f32) -> Unit {
@@ -5232,24 +5442,6 @@ mod tests {
             run(&mut combat, &mut units, 3.0);
             assert!(units[1].health < FULL, "from {target_x} away");
         }
-    }
-
-    #[test]
-    fn poisoned_land_spares_aircraft_but_the_strike_itself_does_not() {
-        let mut combat = Combat::default();
-        combat.poison.push(PoisonZone {
-            x: 0.0,
-            z: 2715.0,
-            life: POISON_SECONDS,
-        });
-        let mut units = [plane_at(45.25, 2715.0)];
-        run(&mut combat, &mut units, 5.0);
-        assert_eq!(units[0].health, UnitKind::Aircraft.max_health());
-
-        let mut combat = Combat::default();
-        combat.launch_strike(0.0, 2715.0);
-        run(&mut combat, &mut units, 2.0);
-        assert!(!units[0].alive);
     }
 
     #[test]
@@ -6346,21 +6538,26 @@ mod tests {
     }
 
     #[test]
-    fn a_deployed_huge_walker_destroys_all_around_it_like_the_superweapon() {
+    fn a_deployed_huge_walker_goes_up_with_the_death_hands_bomb() {
         let mut devastator = as_role(Role::HkDevastator, 0.0, 2715.0);
-        let mut friend = as_role(Role::AtInfantry, 135.8, 2715.0);
-        friend.id = 5;
-        let far = target_at(0.0, 2715.0 + STRIKE_RADIUS + 90.51);
+        let mut enemy = target_at(60.0, 2715.0);
+        enemy.id = 5;
+        let far = target_at(0.0, 2715.0 + DEATH_HAND_BLAST_RADIUS + 90.51);
         crate::units::switch_deployed(&mut devastator);
         assert_eq!(devastator.weapon, WeaponKind::Unarmed);
-        let mut units = [devastator, friend, far];
+        let mut units = [devastator, enemy, far];
         let mut combat = Combat::default();
         combat.advance(&mut units, &TEAMS, flat(), 0.05);
         assert!(!units[0].alive, "it goes");
-        assert!(!units[1].alive, "and takes its friends");
+        assert!(!units[1].alive, "and takes the enemy beside it");
         assert!(units[2].alive && units[2].health == units[2].max_health());
-        assert_eq!(combat.poison.len(), 1, "it leaves radiation");
-        assert_eq!(combat.mushrooms.len(), 1, "under a mushroom cloud");
+        assert!(combat.stains.is_empty(), "its bomb leaves no radiation");
+        assert!(
+            combat
+                .spectacles
+                .iter()
+                .any(|s| s.show == Show::DeathHandBlast)
+        );
     }
 
     #[test]

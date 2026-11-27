@@ -15,7 +15,7 @@ use crate::hud;
 use crate::planet;
 use crate::platform::{EffectVertex, Frame, MAX_LIGHTS, PointLight, Vertex, WorldVertex};
 use crate::units::{self, Role, Target, Unit, UnitKind};
-use crate::weapons::STRIKE_RADIUS;
+use crate::weapons::DEATH_HAND_SPLAT_SIZE;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::sync::OnceLock;
 use std::thread;
@@ -29,11 +29,12 @@ mod original;
 #[cfg(test)]
 pub use original::names_icon;
 pub use original::{
-    PICTURE_SIDE, Symbol, icon as original_icon, load as load_original_models,
-    muzzles as original_muzzles, noise_sounds as original_noise_sounds,
-    pictures as original_pictures, symbol as original_symbol, unit_sounds as original_unit_sounds,
-    upgrade_icon as original_upgrade_icon, wash as original_wash,
-    wormsign_sounds as original_wormsign_sounds,
+    PICTURE_SIDE, Symbol, icon as original_icon, launch_point as original_launch_point,
+    load as load_original_models, muzzles as original_muzzles,
+    noise_sounds as original_noise_sounds, pictures as original_pictures,
+    spectacle_sounds as original_spectacle_sounds, symbol as original_symbol,
+    unit_sounds as original_unit_sounds, upgrade_icon as original_upgrade_icon,
+    wash as original_wash, wormsign_sounds as original_wormsign_sounds,
 };
 
 type Color = [f32; 4];
@@ -94,7 +95,6 @@ pub const HEAL_LINE: Color = [0.3, 0.6, 1.0, 0.85];
 pub const HEAL_CURSOR: Color = [0.25, 0.6, 1.0, 1.0];
 pub const MEDAL: Color = [1.0, 0.82, 0.25, 1.0];
 const POISON_FILL: [f32; 3] = [0.25, 0.95, 0.25];
-const POISON_ALPHA: f32 = 0.32;
 const LASER_GLOW: Color = [1.0, 0.25, 0.2, 0.35];
 const LASER_CORE: Color = [1.0, 0.9, 0.85, 1.0];
 const REPAIR_GLOW: Color = [0.3, 1.0, 0.5, 0.35];
@@ -1645,6 +1645,13 @@ fn draw_battle(canvas: &mut Canvas, game: &Game) {
             original::draw_splat(&mut canvas.decals, terrain, fog, splat);
         }
     }
+    // And the radiation the Death Hand left.
+    for stain in &game.combat.stains {
+        let (x, _, z) = stain.at;
+        if game.sight_at(x, z) == Sight::Visible {
+            original::draw_stain(&mut canvas.decals, terrain, fog, stain);
+        }
+    }
     draw_map_objects(canvas, game);
     draw_combat(canvas, game, &view);
     draw_tower_ranges(canvas, game, &view);
@@ -1704,7 +1711,6 @@ fn draw_plain_land(
 /// flies goes last, with its ring down on the ground below.
 fn draw_map_objects(canvas: &mut Canvas, game: &Game) {
     let view = battlefield::View::new(game.camera, game.width, game.height);
-    draw_poison(canvas, game, &view);
     draw_order_lines(canvas, game, &view);
     canvas.watchers = Some(models::Watchers {
         eye: view.position(),
@@ -2048,55 +2054,6 @@ fn draw_disc(
     }
 }
 
-/// Poisoned land glows green, breathing gently, and fades during its last seconds.
-fn draw_poison(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
-    for zone in game
-        .combat
-        .poison
-        .iter()
-        .filter(|z| game.sight_at(z.x, z.z) == Sight::Visible)
-    {
-        let fade = (zone.life / 5.0).min(1.0);
-        let breath = 0.85 + 0.15 * (game.battle_time() * 2.0).sin();
-        let alpha = POISON_ALPHA * fade * breath;
-        draw_draped_disc(
-            canvas,
-            game,
-            view,
-            (zone.x, zone.z),
-            STRIKE_RADIUS,
-            POISON_FILL,
-            (alpha, alpha * 1.4),
-        );
-        draw_radiation_motes(canvas, game, view, zone, fade);
-    }
-}
-
-/// Faint green specks of radiation drifting up off poisoned land, each rising and fading away
-/// before it starts again from the ground.
-fn draw_radiation_motes(
-    canvas: &mut Canvas,
-    game: &Game,
-    view: &battlefield::View,
-    zone: &crate::weapons::PoisonZone,
-    fade: f32,
-) {
-    const MOTES: usize = 24;
-    const CLIMB: f32 = 113.1;
-    let terrain = battlefield::terrain(game.battle_map);
-    let time = game.battle_time();
-    for i in 0..MOTES {
-        let seed = i as f32 * 7.31 + zone.x * 0.002873 + zone.z * 0.003757;
-        let angle = seed.sin() * TAU;
-        let out = STRIKE_RADIUS * (0.5 + 0.5 * (seed * 3.7).sin()).sqrt();
-        let (mx, mz) = (zone.x + angle.cos() * out, zone.z + angle.sin() * out);
-        let phase = (time * 0.35 + (seed * 1.9).sin() * 0.5 + 0.5).fract();
-        let y = terrain.height_at(mx, mz) + phase * CLIMB;
-        let glow = POISON_FILL.map(|c| c * 0.35 * fade * (1.0 - phase) * phase * 4.0);
-        draw_glare(canvas, view, (mx, y, mz), 11.31, glow);
-    }
-}
-
 /// Shots in the air and explosions, hidden by what is solid in front of them.
 fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     let s = ui_scale(game.height);
@@ -2257,24 +2214,19 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
             canvas.deepen(mark, depth);
         }
     }
-    for strike in &game.combat.strikes {
-        let height = strike.height();
-        let (top, bottom) = (
-            (strike.x, height + 135.8, strike.z),
-            (strike.x, height, strike.z),
-        );
-        canvas.deep_line(view, top, bottom, 14.0 * s, with_alpha(POISON_FILL, 0.35));
-        canvas.deep_line(view, top, bottom, 6.0 * s, MISSILE_BODY);
-        cast_only(canvas, (strike.x, height + 67.88, strike.z), 6.788);
-        draw_draped_disc(
-            canvas,
-            game,
-            view,
-            (strike.x, strike.z),
-            STRIKE_RADIUS,
-            POISON_FILL,
-            (0.0, 0.25),
-        );
+    // The palaces' superweapons, as the disc has them: the Death Hand's missile on its way,
+    // seen from wherever it is, and their sights.
+    for launch in &game.combat.launches {
+        if let Some((at, way)) = launch.missile() {
+            let flown = launch.age - launch.weapon.opens_seconds();
+            original::draw_death_hand(canvas, at, way, flown);
+        }
+    }
+    for spectacle in game.combat.spectacles.iter().filter(|p| seen(p.at)) {
+        let palace = spectacle
+            .palace
+            .and_then(|id| game.units.iter().find(|u| u.alive && u.id == id));
+        original::draw_spectacle(canvas, spectacle, palace);
     }
     for blast in game.combat.blasts.iter().filter(|b| seen(b.at)) {
         let reach = blast.radius * (1.2 - blast.life * 0.6);
@@ -2290,9 +2242,6 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     }
     for eruption in game.combat.eruptions.iter().filter(|e| seen(e.at)) {
         draw_eruption(canvas, game, view, eruption);
-    }
-    for mushroom in game.combat.mushrooms.iter().filter(|m| seen(m.at)) {
-        draw_mushroom(canvas, view, mushroom);
     }
     for particle in game.combat.particles.iter().filter(|p| seen(p.position)) {
         draw_particle(canvas, view, particle);
@@ -2447,86 +2396,6 @@ fn draw_eruption(
                 ((tip_x, ground + height, tip_z), [0.0; 3]),
             ],
         );
-    }
-}
-
-/// A nuclear mushroom: a stem of smoke climbing from a skirt of dust, under a cap rolling over
-/// on itself as it swells. It burns inside at first, then darkens and thins away.
-fn draw_mushroom(
-    canvas: &mut Canvas,
-    view: &battlefield::View,
-    mushroom: &crate::weapons::Mushroom,
-) {
-    const STEM_LEVELS: usize = 14;
-    const STEM_AROUND: usize = 3;
-    const CAP_AROUND: usize = 16;
-    const CAP_TUBE: usize = 5;
-    const SKIRT: usize = 20;
-    const ASH: [f32; 3] = [0.36, 0.31, 0.27];
-    const FIRE: [f32; 3] = [0.95, 0.45, 0.12];
-    let (x, ground, z) = mushroom.at;
-    let radius = mushroom.radius;
-    let age = 1.0 - mushroom.life;
-    // It shoots up fast at first, then slows as it reaches its height.
-    let rise = 1.0 - (1.0 - (age * 2.5).min(1.0)).powi(2);
-    let fire = (1.0 - age * 4.0).max(0.0);
-    let thin = (mushroom.life * 4.0).min(1.0) * 0.9;
-    let top = ground + radius * (0.6 + 1.4 * rise);
-    let cap_radius = radius * (0.25 + 0.45 * rise);
-    let tube = radius * (0.18 + 0.12 * rise);
-    let tint = |hot: f32| {
-        let hot = (fire * hot).min(1.0);
-        [0, 1, 2].map(|i| ASH[i] + (FIRE[i] - ASH[i]) * hot)
-    };
-    // Steady scatter, so that the cloud keeps its shape from frame to frame.
-    let jitter = |seed: usize| (seed as f32 * 12.9898).sin() * 0.5;
-    for i in 0..SKIRT {
-        let angle = i as f32 / SKIRT as f32 * TAU + jitter(i);
-        let out = radius * (0.4 + 0.8 * rise);
-        let at = (x + angle.cos() * out, ground + 13.58, z + angle.sin() * out);
-        draw_puff(canvas, view, at, radius * 0.14, thin * 0.6, Some(tint(0.3)));
-    }
-    for level in 0..STEM_LEVELS {
-        let up = level as f32 / STEM_LEVELS as f32;
-        let width = tube * 0.55 * (1.0 + 0.6 * (1.0 - up));
-        for i in 0..STEM_AROUND {
-            let angle = i as f32 / STEM_AROUND as f32 * TAU + level as f32 * 1.3;
-            let at = (
-                x + angle.cos() * width * 0.4,
-                ground + (top - ground - tube * 0.5) * up,
-                z + angle.sin() * width * 0.4,
-            );
-            draw_puff(canvas, view, at, width * 0.9, thin, Some(tint(0.6 + up)));
-        }
-    }
-    for i in 0..CAP_AROUND {
-        let angle = i as f32 / CAP_AROUND as f32 * TAU + jitter(i) * 0.2;
-        for k in 0..CAP_TUBE {
-            // Rolling out over the top and back in underneath.
-            let roll = k as f32 / CAP_TUBE as f32 * TAU - age * 6.0;
-            let out = cap_radius + tube * roll.cos();
-            let at = (
-                x + angle.cos() * out,
-                top + tube * 0.7 * roll.sin(),
-                z + angle.sin() * out,
-            );
-            let size = tube * (0.75 + 0.15 * jitter(i * CAP_TUBE + k));
-            draw_puff(canvas, view, at, size, thin, Some(tint(1.2)));
-        }
-    }
-    draw_puff(
-        canvas,
-        view,
-        (x, top + tube * 0.6, z),
-        cap_radius * 0.9,
-        thin,
-        Some(tint(1.0)),
-    );
-    if fire > 0.0 {
-        let glow = FIRE.map(|c| c * fire);
-        draw_glare(canvas, view, (x, top, z), cap_radius * 1.6, glow);
-        let stem = glow.map(|c| c * 0.6);
-        draw_glare(canvas, view, (x, (ground + top) / 2.0, z), tube * 1.5, stem);
     }
 }
 
@@ -2775,7 +2644,9 @@ fn draw_strike_aim(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     let Some((x, z)) = game.land_under_cursor() else {
         return;
     };
-    let radius = STRIKE_RADIUS;
+    let Some(radius) = game.superweapon().map(|weapon| weapon.reach()) else {
+        return;
+    };
     draw_draped_disc(canvas, game, view, (x, z), radius, POISON_FILL, (0.05, 0.2));
     let thickness = (3.0 * ui_scale(game.height)).max(1.0);
     let point = |i: usize| {
@@ -3320,6 +3191,9 @@ fn break_apart(
 fn draw_standing_model(canvas: &mut Canvas, game: &Game, unit: &Unit) {
     let drawn = canvas.objects.len();
     draw_unit_model(canvas, game, unit);
+    if unit.is_stricken() {
+        original::draw_mark(canvas, unit, game.battle_time());
+    }
     if unit.is_under_construction() {
         let raised = unit.raised();
         for vertex in &mut canvas.objects[drawn..] {
@@ -4449,7 +4323,7 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
         let (cx, cy) = (cell.x + cell.w / 2.0, cell.y + cell.h / 2.0);
         if game.build_tab == BuildTab::Vehicles && game.superweapon_cell() == Some(i) {
             let armed = game.superweapon().is_some();
-            let ready = armed && game.strike_recharge <= 0.0;
+            let ready = armed && game.recharge(0) == Some(0.0);
             let color = if !ready {
                 QUIET
             } else if game.aiming_strike {
@@ -4458,8 +4332,8 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
                 GOLD
             };
             draw_radiation_symbol(canvas, cx, cy, cell.w * 0.7, color);
-            if armed && game.strike_recharge > 0.0 {
-                let seconds = (game.strike_recharge.ceil() as i32).to_string();
+            if let Some(left) = game.recharge(0).filter(|&left| armed && left > 0.0) {
+                let seconds = (left.ceil() as i32).to_string();
                 canvas.text_centered(&seconds, cx, cy, small_text_px(game.height), TEXT);
             }
             continue;
@@ -5197,15 +5071,16 @@ fn draw_minimap(canvas: &mut Canvas, game: &Game) {
 fn draw_battle_minimap(canvas: &mut Canvas, game: &Game) {
     let rect = hud::minimap_rect(game.width, game.height);
     draw_map_diamond(canvas, game, game.battle_map, game.fog.as_ref(), rect);
-    for zone in game
+    for stain in game
         .combat
-        .poison
+        .stains
         .iter()
-        .filter(|z| game.sight_at(z.x, z.z) == Sight::Visible)
+        .filter(|z| game.sight_at(z.at.0, z.at.2) == Sight::Visible)
     {
-        let (x, y) = battlefield::world_to_minimap(rect, game.map_extent(), zone.x, zone.z);
-        let radius = STRIKE_RADIUS / battlefield::minimap_span(game.map_extent()) * rect.2;
-        canvas.circle(x, y, radius, with_alpha(POISON_FILL, 0.45));
+        let (x, y) = battlefield::world_to_minimap(rect, game.map_extent(), stain.at.0, stain.at.2);
+        let half = DEATH_HAND_SPLAT_SIZE * battlefield::CELL_SIDE / 2.0;
+        let radius = half / battlefield::minimap_span(game.map_extent()) * rect.2;
+        canvas.circle(x, y, radius, with_alpha(POISON_FILL, 0.45 * stain.shown()));
     }
     let dot = (3.0 * ui_scale(game.height)).round().max(2.0);
     let enemies_on_radar = game.has_outpost();

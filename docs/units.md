@@ -79,9 +79,9 @@ Without the disc, everything we have is drawn with our own models.
 
 | Original | House | Ours | Drawn as | Notes |
 | --- | --- | --- | --- | --- |
-| ATHawkWeapon | Atreides | Hawk Strike | Ours | |
-| HKDeathHand | Harkonnen | Death Hand | Ours | The disc has the missile's model (HK_Deathhand). |
-| ORBeamWeapon | Ordos | Chaos Lightning | Ours | |
+| ATHawkWeapon | Atreides | Hawk Strike | Disc | ATPalaceBeam at the palace, ATHawkStrike where it lands, HawkHit over what flees. |
+| HKDeathHand | Harkonnen | Death Hand | Disc | The HK_Deathhand missile from the palace's raised warhead, DHBigExplosion, the deathhandhit2 stain. |
+| ORBeamWeapon | Ordos | Chaos Lightning | Disc | ORPalaceLightning at the palace, OrdosLightning where it lands, SFX_Chaos_0–2 over what turns. |
 
 ## Towers
 

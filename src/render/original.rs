@@ -13,13 +13,13 @@ use crate::fog::Fog;
 use crate::game::{CursorLook, Faction};
 use crate::platform::{NO_PICTURE, Vertex, WorldVertex};
 use crate::units::{
-    CrateKind, DUMP_SECONDS, EAT_SECONDS, Flight, Frigate, Gender, HARVESTER_LOAD, Harvest,
+    CrateKind, DUMP_SECONDS, EAT_SECONDS, Flight, Frigate, Gender, HARVESTER_LOAD, Harvest, Mark,
     PORTAL_IN_SECONDS, PORTAL_OUT_SECONDS, Point, Prop, RisingWorm, Role, SurfaceWorm, Teleport,
     Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
 };
 use crate::weapons::{
-    BODY_SECONDS, BODY_SINK_SECONDS, Body, Effect, Gun, Made, Noise, REVEAL_SECONDS, Ruin,
-    SPLAT_SIZE, Splat, Tornado, WeaponKind,
+    BODY_SECONDS, BODY_SINK_SECONDS, Body, DEATH_HAND_SPLAT_SIZE, Effect, Gun, Made, Noise,
+    REVEAL_SECONDS, Ruin, SPLAT_SIZE, Show, Spectacle, Splat, Stain, Tornado, WeaponKind,
 };
 use crate::xbf::{self, Animation, Bending, Image, Object, Sequence, Slide};
 pub(super) use crate::xbf::{point, times};
@@ -291,6 +291,33 @@ const INK: &str = "@inkvine.tga";
 /// how far above the ground.
 const INK_PIECES: usize = 3;
 const INK_LIFT: f32 = 0.5;
+
+/// The palaces' superweapons as the disc has them: the Death Hand's missile, the rules'
+/// `[HKDeathHand]`, and the `ExplosionType` of each, as the art list names it: the Death Hand's
+/// `DHBigExplosion`, the Atreides palace's `ATPalaceBeam` and the hawk's `ATHawk`, the Ordos
+/// palace's `ORPalaceLightning` and the lightning's `ORLightning`.
+const DEATH_HAND: &str = "Units\\HK_Deathhand_H0.xbf";
+const DEATH_HAND_BLAST: &str = "Explosion\\DHBigExplosion.xbf";
+const HAWK_BEAM: &str = "Explosion\\ATpalacebeam.xbf";
+const HAWK_STRIKE: &str = "Explosion\\athawkstrike.XBF";
+const PALACE_LIGHTNING: &str = "Explosion\\ORpalacelightning.xbf";
+const CHAOS_STRIKE: &str = "Explosion\\OrdosLightning.XBF";
+/// The marks they put on what they strike: the rules' `HawkEffect`, the same `HawkHit.xbf` at
+/// every size, and `ChaosEffect`, `SFX_Chaos_2` small to `SFX_Chaos_0` large.
+const HAWK_MARK: &str = "Explosion\\Hawkhit.xbf";
+const CHAOS_MARKS: [&str; 3] = [
+    "Explosion\\SFX_Chaos_2.xbf",
+    "Explosion\\SFX_Chaos_1.xbf",
+    "Explosion\\SFX_Chaos_0.xbf",
+];
+/// The picture of the radiation the Death Hand leaves on the ground: the patch of its
+/// `DeathHandSplat`'s model, `deathhandsplat.xbf`.
+const STAIN: &str = "deathhandhit2.tga";
+/// The part of the Harkonnen palace's model that is the warhead it raises, which the Death
+/// Hand leaves from.
+const WARHEAD: &str = "HK_warhead";
+/// The run of a palace's model that opens it to let its superweapon out.
+const MOVE_START: &str = "Move Start";
 
 /// The original's models of the sandworms: the rules' `[SurfaceWorm]`, and `[BigWorm]`, which
 /// comes up from below.
@@ -1018,6 +1045,8 @@ struct Original {
     stealth: Vec<usize>,
     /// Which of the pictures is the ink an inkvine catapult's shell leaves, if the disc has it.
     ink: Option<usize>,
+    /// Which is the radiation the Death Hand leaves, if the disc has it.
+    stain: Option<usize>,
     pictures: Vec<u8>,
     /// How many pictures the models, spice and build buttons have, after which a map's own come.
     layers: usize,
@@ -1190,6 +1219,8 @@ struct Shape {
     /// Whether all its glowing faces show, as a shot's, a flash's or a hit's do, not only its
     /// lights'.
     glows: bool,
+    /// The part that is the warhead a Harkonnen palace raises, for one that has it.
+    warhead: Option<usize>,
 }
 
 /// A part of a model: its faces, the part it sits in, where it is in that one, and whether it
@@ -1630,6 +1661,16 @@ fn read_shapes(disc: &Path) -> Option<Original> {
     let names = names.chain(CONSTRUCTION_YARDS.iter().map(|&(_, name)| name));
     let names = names.chain(WALLS.iter().flat_map(|(_, pieces)| pieces.iter().copied()));
     let names = names.chain([TORNADO, FRIGATE, SURFACE_WORM, BIG_WORM]);
+    let names = names.chain([
+        DEATH_HAND,
+        DEATH_HAND_BLAST,
+        HAWK_BEAM,
+        HAWK_STRIKE,
+        PALACE_LIGHTNING,
+        CHAOS_STRIKE,
+        HAWK_MARK,
+    ]);
+    let names = names.chain(CHAOS_MARKS);
     let names = names.chain(WORMSIGNS);
     let names = names.chain(SCENERY.iter().map(|&(_, name)| name));
     let names = names.chain(EXTRAS.iter().map(|&(_, name)| name));
@@ -1728,6 +1769,12 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         layers += 1;
         layers - 1
     });
+    let stain = archive.read(&format!("{TEXTURES}{STAIN}"));
+    let stain = stain.and_then(|data| xbf::tga(&data)).map(|image| {
+        pictures.extend(see_through(&image));
+        layers += 1;
+        layers - 1
+    });
     let mut give = |name: &str| {
         let image = xbf::tga(&archive.read(&format!("{TEXTURES}{name}.tga"))?)?;
         pictures.extend(square(&image, false));
@@ -1785,6 +1832,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         logos,
         stealth,
         ink,
+        stain,
         pictures,
         layers,
         icons,
@@ -2095,6 +2143,7 @@ fn read_shape(
     for object in &model.objects {
         gather(object, None, &IDENTITY, false, &used, &mut shape);
     }
+    shape.warhead = part_named(&model.objects, WARHEAD);
     repaint(
         archive,
         &model,
@@ -2114,6 +2163,20 @@ fn read_shape(
         shape.parts[holder].lift = true;
     }
     Some(shape)
+}
+
+/// Which part a model's object of this name became, the parts being gathered from the objects
+/// each before what is inside it.
+fn part_named(objects: &[Object], name: &str) -> Option<usize> {
+    fn names<'a>(objects: &'a [Object], into: &mut Vec<&'a str>) {
+        for object in objects {
+            into.push(&object.name);
+            names(&object.children, into);
+        }
+    }
+    let mut order = Vec::new();
+    names(objects, &mut order);
+    order.iter().position(|of| of.eq_ignore_ascii_case(name))
 }
 
 /// Gives each part the pictures its model's animation puts on it, read as the others are, and
@@ -3566,8 +3629,30 @@ pub(super) fn draw_splat(
     let Some(layer) = ORIGINAL.get().and_then(|original| original.ink) else {
         return false;
     };
-    let (x0, _, z0) = splat.at;
-    let side = SPLAT_SIZE * CELL_SIDE;
+    lay_patch(
+        decals,
+        terrain,
+        fog,
+        splat.at,
+        SPLAT_SIZE,
+        splat.shown(),
+        layer,
+    );
+    true
+}
+
+/// Lays a picture over the ground, a square of this many squares a side round a point, in
+/// pieces that lie over the ground's rises and dips, showing this much of it.
+fn lay_patch(
+    decals: &mut Vec<WorldVertex>,
+    terrain: &Terrain,
+    fog: Option<&Fog>,
+    (x0, _, z0): Point,
+    squares: f32,
+    shown: f32,
+    layer: usize,
+) {
+    let side = squares * CELL_SIDE;
     let step = 1.0 / INK_PIECES as f32;
     let corner = |i: usize, j: usize| {
         let (u, v) = (i as f32 * step, j as f32 * step);
@@ -3581,7 +3666,7 @@ pub(super) fn draw_splat(
             g: 1.0,
             b: 1.0,
             seen: battlefield::edge_light(terrain.extent(), x, z),
-            level: splat.shown(),
+            level: shown,
             stain: [0.0; 3],
             picture: [u, v, layer as f32],
             team: [0.0; 3],
@@ -3595,7 +3680,6 @@ pub(super) fn draw_splat(
             decals.extend([a, b, c, a, c, d]);
         }
     }
-    true
 }
 
 /// Draws the original's surface worm as it is, if its model has been read: coming up, on its
@@ -3709,6 +3793,161 @@ pub(super) fn draw_wormsign(canvas: &mut Canvas, sign: &Wormsign, y: f32) {
             [0.0; 3],
         );
     }
+}
+
+/// The frames a model plays through once: its first run's, or for one with no runs, all its
+/// animation has.
+fn whole_run(shape: &Shape) -> Vec<(usize, usize)> {
+    if let Some(sequence) = shape.sequences.first() {
+        return sequence.ranges.clone();
+    }
+    let frames = shape
+        .parts
+        .iter()
+        .filter_map(|part| part.animation.as_ref())
+        .map(|animation| animation.frames.len())
+        .max()
+        .unwrap_or(0);
+    vec![(0, frames.saturating_sub(1).max(1))]
+}
+
+/// The model of one of the superweapons' sights.
+fn spectacle_shape(show: Show) -> Option<&'static Shape> {
+    let name = match show {
+        Show::DeathHandAway => DEATH_HAND,
+        Show::DeathHandBlast => DEATH_HAND_BLAST,
+        Show::HawkBeam => HAWK_BEAM,
+        Show::HawkStrike => HAWK_STRIKE,
+        Show::PalaceLightning => PALACE_LIGHTNING,
+        Show::ChaosStrike => CHAOS_STRIKE,
+    };
+    ORIGINAL.get()?.shapes.get(name)
+}
+
+/// Draws one of the superweapons' sights, played once: where it happens, or on its palace,
+/// placed and turned as the palace's model is, which it was made to fit.
+pub(super) fn draw_spectacle(canvas: &mut Canvas, spectacle: &Spectacle, palace: Option<&Unit>) {
+    let Some(shape) = spectacle_shape(spectacle.show) else {
+        return;
+    };
+    let Some(frame) = once(
+        &whole_run(shape),
+        (spectacle.age * FRAMES_PER_SECOND) as usize,
+    ) else {
+        return;
+    };
+    let (x, y, z) = spectacle.at;
+    let body = palace
+        .and_then(|palace| Some(places(shape_of(palace)?, palace).0))
+        .unwrap_or_else(|| Place::turned([x, y, z], 0.0));
+    draw_posed(
+        canvas,
+        shape,
+        &posed(shape, body, frame, spectacle.age),
+        [0.0; 3],
+    );
+}
+
+/// Draws the Death Hand's missile flying, its nose along the way it goes, this many seconds
+/// out of its palace, playing its model's `Move`.
+pub(super) fn draw_death_hand(canvas: &mut Canvas, at: Point, (dx, dy, dz): Point, flown: f32) {
+    let Some(shape) = ORIGINAL
+        .get()
+        .and_then(|original| original.shapes.get(DEATH_HAND))
+    else {
+        return;
+    };
+    let frame = played(shape, MOVE, flown).unwrap_or(0);
+    let rise = dy.clamp(-1.0, 1.0).asin();
+    let body = Place::turned([at.0, at.1, at.2], dz.atan2(dx)).pitched([0.0; 3], rise - FRAC_PI_2);
+    draw_posed(canvas, shape, &posed(shape, body, frame, flown), [0.0; 3]);
+}
+
+/// Draws the mark a palace's superweapon has put on a unit while it lasts: the hawk's over
+/// what flees, the lightning's of its size over what has turned on its side.
+pub(super) fn draw_mark(canvas: &mut Canvas, unit: &Unit, time: f32) {
+    let name = if unit.fleeing > 0.0 {
+        Some(HAWK_MARK)
+    } else if unit.berserk > 0.0 {
+        unit.mark().map(|mark| match mark {
+            Mark::Small => CHAOS_MARKS[0],
+            Mark::Medium => CHAOS_MARKS[1],
+            Mark::Large => CHAOS_MARKS[2],
+        })
+    } else {
+        None
+    };
+    let Some(shape) = name.and_then(|name| ORIGINAL.get()?.shapes.get(name)) else {
+        return;
+    };
+    let played = (time * FRAMES_PER_SECOND) as usize + unit.id as usize * FRAMES_APART;
+    let frame = looped(&whole_run(shape), played);
+    let body = Place::turned([unit.x, unit.y + unit.altitude, unit.z], unit.heading);
+    draw_posed(canvas, shape, &posed(shape, body, frame, time), [0.0; 3]);
+}
+
+/// Where a Harkonnen palace's model has the warhead it raises once it has raised it, at the
+/// end of its `Move Start`, which the Death Hand leaves from.
+pub fn launch_point(unit: &Unit) -> Option<Point> {
+    let shape = shape_of(unit)?;
+    let warhead = shape.warhead?;
+    let raised = shape
+        .sequences
+        .iter()
+        .find(|sequence| sequence.name == MOVE_START)?
+        .ranges
+        .last()?
+        .1;
+    let (body, _) = places(shape, unit);
+    let world = pose(shape, 0.0, 0.0, raised).get(warhead).copied()?;
+    let [x, y, z] = body.point(to_place([world[3][0], world[3][1], world[3][2]]));
+    Some((x, y, z))
+}
+
+/// What one of the superweapons' sights plays, each sound by its section in the sound tables
+/// and how many seconds after it begins: what its model plays, the Death Hand's missile's as it
+/// flies; and the Chaos Lightning's own `ORBeamWeapon` as it leaves its palace.
+pub fn spectacle_sounds(show: Show) -> Vec<(f32, String)> {
+    let Some(shape) = spectacle_shape(show) else {
+        return Vec::new();
+    };
+    let run = if show == Show::DeathHandAway {
+        shape
+            .sequences
+            .iter()
+            .find(|sequence| sequence.name == MOVE)
+            .map_or_else(Vec::new, |sequence| sequence.ranges.clone())
+    } else {
+        whole_run(shape)
+    };
+    let mut sounds = sounds_in(&shape.sounds, &run);
+    if show == Show::PalaceLightning {
+        sounds.push((0.0, "ORBeamWeapon".to_string()));
+    }
+    sounds
+}
+
+/// Lays the radiation the Death Hand left over the ground, as its `DeathHandSplat`'s `Size`
+/// of the rules has it, fading out at the end of its life.
+pub(super) fn draw_stain(
+    decals: &mut Vec<WorldVertex>,
+    terrain: &Terrain,
+    fog: Option<&Fog>,
+    stain: &Stain,
+) -> bool {
+    let Some(layer) = ORIGINAL.get().and_then(|original| original.stain) else {
+        return false;
+    };
+    lay_patch(
+        decals,
+        terrain,
+        fog,
+        stain.at,
+        DEATH_HAND_SPLAT_SIZE,
+        stain.shown(),
+        layer,
+    );
+    true
 }
 
 /// A model standing in a place at a frame, nothing of it turning on its own.

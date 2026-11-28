@@ -2649,11 +2649,11 @@ impl Game {
     /// Whether anything that is `seen` stands in sight of any of side `by`'s.
     fn in_sight_of(&self, by: i32, seen: impl Fn(&Unit) -> bool) -> bool {
         let alive = self.units.iter().filter(|u| u.alive);
-        let mut lookers = alive.clone().filter(|u| self.script_side(u) == Some(by));
+        let seen: Vec<&Unit> = alive.clone().filter(|u| seen(u)).collect();
+        let mut lookers = alive.filter(|u| self.script_side(u) == Some(by));
         lookers.any(|looking| {
-            alive
-                .clone()
-                .any(|u| seen(u) && (u.x - looking.x).hypot(u.z - looking.z) <= looking.sight())
+            seen.iter()
+                .any(|u| (u.x - looking.x).hypot(u.z - looking.z) <= looking.sight())
         })
     }
 

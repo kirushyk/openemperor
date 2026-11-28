@@ -1357,6 +1357,19 @@ const OCCUPY: [(&str, &[&str]); 42] = [
     ("TLFleshVat", &["bdb", "bbb", "bbb", "bbb", "bbb", "bbb"]),
 ];
 
+/// The most rows any of `OCCUPY`'s grids has.
+const MOST_OCCUPY_ROWS: i32 = {
+    let mut most = 0;
+    let mut i = 0;
+    while i < OCCUPY.len() {
+        if OCCUPY[i].1.len() > most {
+            most = OCCUPY[i].1.len();
+        }
+        i += 1;
+    }
+    most as i32
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plot {
     pub u: i32,
@@ -2441,11 +2454,24 @@ impl Role {
     /// The rules' `Occupy` rows for it, for one whose squares are not all solid: see
     /// `OCCUPY`. A construction yard goes by the yard's name, a palace by its house's.
     fn occupy(self, house: Faction) -> Option<&'static [&'static str]> {
-        let name = self.rules_section(house);
-        OCCUPY
-            .iter()
-            .find(|(rules_name, _)| rules_name.eq_ignore_ascii_case(&name))
-            .map(|&(_, rows)| rows)
+        type Found = ((Role, Faction), Option<&'static [&'static str]>);
+        // Placing a building asks this for each square near each building, so each answer is
+        // looked up once only, not by making up its rules name every time.
+        thread_local! {
+            static FOUND: std::cell::RefCell<Vec<Found>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        FOUND.with_borrow_mut(|found| {
+            if let Some(&(_, rows)) = found.iter().find(|(of, _)| *of == (self, house)) {
+                return rows;
+            }
+            let name = self.rules_section(house);
+            let rows = OCCUPY
+                .iter()
+                .find(|(rules_name, _)| rules_name.eq_ignore_ascii_case(&name))
+                .map(|&(_, rows)| rows);
+            found.push(((self, house), rows));
+            rows
+        })
     }
 
     /// How tall the original's building is, in its coordinates.
@@ -5663,8 +5689,18 @@ pub fn cell_is_free(units: &[Unit], terrain: &Terrain, (u, v): (i32, i32)) -> bo
             .iter()
             .filter(|unit| unit.alive && unit.altitude <= 0.0)
             .all(|unit| match unit.plot() {
+                // What a building keeps clear lies in front of it, no more rows out than its
+                // `Occupy` has.
                 Some(plot) => {
-                    !plot.contains((u, v)) && !unit.squares_kept_clear().any(|cell| cell == (u, v))
+                    let cell = Plot {
+                        u,
+                        v,
+                        cols: 1,
+                        rows: 1,
+                    };
+                    !plot.contains((u, v))
+                        && (plot.gap_to(cell) >= MOST_OCCUPY_ROWS
+                            || !unit.squares_kept_clear().any(|cell| cell == (u, v)))
                 }
                 None => (unit.x - x).hypot(unit.z - z) > unit.radius() + CELL_SIDE / 2.0,
             })
@@ -7069,9 +7105,28 @@ fn off_squares(building: &Unit, unit: &Unit) -> Option<(f32, f32, f32)> {
 /// Pushes overlapping spheres apart, sharing the push evenly between equals, and what stands
 /// by a building off its solid squares.
 fn separate(units: &mut [Unit], terrain: &Terrain) {
+    // How far out from its middle each can touch anything: its sphere, and a building's plot.
+    let reach: Vec<f32> = units
+        .iter()
+        .map(|unit| {
+            let sphere = unit.radius();
+            unit.plot().map_or(sphere, |plot| {
+                let (x, z) = plot.center();
+                let corner = (plot.cols as f32).hypot(plot.rows as f32) * CELL_SIDE / 2.0;
+                sphere.max(corner + (x - unit.x).hypot(z - unit.z))
+            })
+        })
+        .collect();
     for _ in 0..SEPARATION_ROUNDS {
         for a in 0..units.len() {
             for b in a + 1..units.len() {
+                // Those too far apart to touch are passed over at once.
+                let near = reach[a] + reach[b];
+                if (units[a].x - units[b].x).abs() >= near
+                    || (units[a].z - units[b].z).abs() >= near
+                {
+                    continue;
+                }
                 // A carryall and the vehicle it has hold of are meant to be together, and once
                 // that is off the ground it is out of everyone's way.
                 let held_by =

@@ -349,6 +349,8 @@ void oe_stop_sound(void) {}
 
 void oe_stop_line(void) {}
 
+void oe_pause_line(int32_t paused) { (void)paused; }
+
 int32_t oe_sound_playing(void) { return 0; }
 
 void oe_play_line(const float *samples, uint32_t frames, int32_t channels, int32_t rate) {

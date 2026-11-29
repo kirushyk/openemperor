@@ -740,6 +740,7 @@ impl Ally {
             Ally::Guild => Some(Role::GuNiabTank),
             Ally::Ix => Some(Role::IxProjector),
             Ally::Fremen => Some(Role::FrAdvFremen),
+            Ally::Sardaukar => Some(Role::ImAdvSardaukar),
             _ => None,
         }
     }
@@ -12580,7 +12581,7 @@ mod tests {
             if let Some(upgraded) = ally.upgraded_unit() {
                 assert!(matches!(
                     upgraded,
-                    Role::GuNiabTank | Role::IxProjector | Role::FrAdvFremen
+                    Role::GuNiabTank | Role::IxProjector | Role::FrAdvFremen | Role::ImAdvSardaukar
                 ));
                 assert_eq!(upgraded.made_in(), Some(building));
                 assert!(upgraded.needs_upgraded_maker());

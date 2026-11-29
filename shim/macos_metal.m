@@ -880,6 +880,14 @@ void oe_play_line(const float *samples, uint32_t frames, int32_t channels, int32
 
 void oe_stop_line(void) { stop_channel(&g_line); }
 
+void oe_pause_line(int32_t paused) {
+    if (!g_line.queue) return;
+    if (paused)
+        AudioQueuePause(g_line.queue);
+    else
+        AudioQueueStart(g_line.queue, NULL);
+}
+
 void oe_set_volumes(float music, float lines, float effects) {
     g_music_volume = music;
     g_line_volume = lines;

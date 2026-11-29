@@ -474,7 +474,7 @@ impl WeaponKind {
         match self {
             WeaponKind::Bullet => Bullet::new(219, Lmg, 30),
             WeaponKind::Missile => Bullet::new(425, Heat, 30).flies(28.0, 0.3),
-            WeaponKind::Laser => Bullet::new(400, Laser, 40),
+            WeaponKind::Laser => Bullet::new(400, Laser, 40).laser(),
             WeaponKind::Mortar => Bullet::new(750, Howitzer, 100).bursts(64.0).friendly(50),
             WeaponKind::Rockets => Bullet::new(425, Heat, 180).flies(28.0, 0.3),
             WeaponKind::HeavyRockets => Bullet::new(500, HeatAir, 60).flies(12.0, 0.3),
@@ -571,6 +571,8 @@ pub enum Warhead {
     Deviate,
     /// The sonic wave's `Sound_W`.
     Sound,
+    /// The elite Sardaukar's knife, `Stab_W`.
+    Stab,
     /// The Death Hand's bomb, `Death_W`.
     Death,
     /// The radiation the Death Hand leaves, `DeathHandSplat_W`.
@@ -601,6 +603,7 @@ impl Warhead {
             Warhead::DevRocket => [10, 10, 8, 50, 80, 100, 100, 70, 40, 20, 50, 0, 80],
             Warhead::Deviate => [20, 20, 10, 20, 20, 20, 100, 20, 20, 10, 20, 0, 20],
             Warhead::Sound => [100, 2, 80, 80, 80, 80, 100, 50, 10, 20, 20, 0, 100],
+            Warhead::Stab => [100, 100, 90, 5, 5, 5, 5, 5, 5, 5, 5, 0, 40],
             Warhead::Death => [90, 90, 75, 60, 60, 60, 100, 50, 75, 65, 60, 0, 60],
             Warhead::DeathHandSplat => [100, 100, 80, 50, 50, 50, 10, 10, 10, 10, 50, 0, 50],
             Warhead::Whole => [100; 13],
@@ -631,6 +634,9 @@ pub struct Bullet {
     /// The share of its damage done to the shooter's own side and its friends caught in its
     /// burst: its `FriendlyDamageAmount`, nothing without one.
     friendly: f32,
+    /// Whether it is a laser, its `IsLaser`: one that hits a shield that is up destroys both
+    /// what it hit and what fired it.
+    laser: bool,
 }
 
 impl Bullet {
@@ -645,6 +651,15 @@ impl Bullet {
             blast: None,
             falls_off: true,
             friendly: 0.0,
+            laser: false,
+        }
+    }
+
+    /// A laser, as its rules' `IsLaser`: it sets off a shield it hits.
+    const fn laser(self) -> Self {
+        Bullet {
+            laser: true,
+            ..self
         }
     }
 
@@ -732,6 +747,10 @@ pub fn bullet_of(unit: &Unit) -> Bullet {
         (Role::FrAdvFremen, WeaponKind::Sonic) => {
             Some(Bullet::new(238, Sound, 40).flies(20.0, 0.0).friendly(50))
         }
+        // The elite Sardaukar's `IMADVSardaukarGun` fires `InfLaser_B`, and its
+        // `IMADVSardaukarKnife` stabs with `Stab_B`.
+        (Role::ImAdvSardaukar, WeaponKind::Laser) => Some(Bullet::new(300, Laser, 50).laser()),
+        (Role::ImAdvSardaukar, WeaponKind::Pistol) => Some(Bullet::new(1000, Stab, 34)),
         // Its `IXProjectorTurretGun` fires `LMG_B`.
         (Role::IxProjector, WeaponKind::Bullet) => Some(Bullet::new(219, Lmg, 30)),
         (Role::OrKobra, WeaponKind::Cannon) => {
@@ -3413,6 +3432,17 @@ fn burst(
 }
 
 fn hit(units: &mut [Unit], victim: usize, weapon: WeaponKind, shooter: Shooter, teams: &[usize]) {
+    // A laser that hits a shield that is up destroys both the shielded and the one that fired,
+    // as GAME.EXE's damage (0x563bf8) sets both their health to nothing, `LaserHit` at each.
+    if shooter.bullet.laser && units[victim].alive && units[victim].shield_is_up() {
+        units[victim].wound = weapon.wound();
+        hurt(&mut units[victim], f32::INFINITY);
+        if let Some(fired) = units.iter_mut().find(|u| u.alive && u.id == shooter.id) {
+            fired.wound = Wound::BlownUp;
+            hurt(fired, f32::INFINITY);
+        }
+        return;
+    }
     // The deviator's gas has a machine of another side it hits fight for its own a while, and
     // does it no harm, as GAME.EXE's `Deviate` bullet; what cannot be turned, it hurts.
     let struck = &mut units[victim];
@@ -7712,5 +7742,92 @@ mod tests {
         assert!(Role::AtSonicTank.made_by(Faction::Atreides));
         assert_eq!(Role::AtSonicTank.needs(), Some(Role::Starport));
         assert!(Role::AtSonicTank.crushes());
+    }
+
+    /// A laser tank of the player's and an enemy of this kind 200 away, its shield whole.
+    fn laser_tank_facing(role: Role, kind: UnitKind, weapon: WeaponKind) -> [Unit; 2] {
+        let mut tank = Unit::for_test(0.0, 2715.0, UnitKind::Vehicle);
+        (tank.role, tank.weapon, tank.id, tank.heading) =
+            (Role::OrLaserTank, WeaponKind::Laser, 1, 0.0);
+        let mut other = Unit::for_test(200.0, 2715.0, kind);
+        (other.role, other.weapon, other.id, other.owner) = (role, weapon, 2, 1);
+        other.health = other.max_health();
+        other.heading = PI;
+        [tank, other]
+    }
+
+    #[test]
+    fn a_laser_tank_firing_on_another_with_its_shield_up_destroys_them_both() {
+        let mut units = laser_tank_facing(Role::OrLaserTank, UnitKind::Vehicle, WeaponKind::Laser);
+        assert!(units[1].shield_is_up());
+        let mut combat = Combat::default();
+        combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
+        assert!(!units[1].alive, "its shield set off");
+        assert!(!units[0].alive, "and the one that fired with it");
+    }
+
+    #[test]
+    fn a_laser_on_a_broken_shield_only_hurts() {
+        let mut units = laser_tank_facing(Role::OrLaserTank, UnitKind::Vehicle, WeaponKind::Laser);
+        units[1].shield_takes(f32::MAX);
+        assert!(!units[1].shield_is_up());
+        let health = units[1].health;
+        let mut combat = Combat::default();
+        combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
+        assert!(units[0].alive && units[1].alive);
+        // Laser_B's 400 by Laser_W's 90% against the laser tank's Medium.
+        assert!((health - units[1].health - 360.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn an_elite_sardaukars_laser_on_a_laser_tanks_shield_destroys_them_both() {
+        let [tank, sardaukar] =
+            laser_tank_facing(Role::ImAdvSardaukar, UnitKind::Infantry, WeaponKind::Laser);
+        // The Sardaukar fires, at the tank.
+        let mut units = [sardaukar, tank];
+        assert_eq!(units[0].range() / CELL_SIDE, 10.0, "InfLaser_B");
+        let mut combat = Combat::default();
+        combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
+        assert!(!units[1].alive && !units[0].alive);
+    }
+
+    #[test]
+    fn a_laser_tank_on_an_elite_sardaukar_with_no_shield_only_hurts_him() {
+        let mut units =
+            laser_tank_facing(Role::ImAdvSardaukar, UnitKind::Infantry, WeaponKind::Laser);
+        let health = units[1].health;
+        let mut combat = Combat::default();
+        combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
+        assert!(units[0].alive && units[1].alive);
+        // Laser_W's 10% against his BPV.
+        assert!((health - units[1].health - 40.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn an_elite_sardaukar_takes_his_knife_to_soldiers_near_and_his_laser_to_the_rest() {
+        let mut sardaukar = Unit::for_test(0.0, 2715.0, UnitKind::Infantry);
+        (sardaukar.role, sardaukar.weapon, sardaukar.id) =
+            (Role::ImAdvSardaukar, WeaponKind::Laser, 1);
+        let mut soldier = Unit::for_test(4.0 * CELL_SIDE, 2715.0, UnitKind::Infantry);
+        (soldier.id, soldier.owner) = (2, 1);
+        let mut units = [sardaukar, soldier];
+        crate::units::advance(&mut units, flat(), &TEAMS, 0.04);
+        assert_eq!(units[0].weapon, WeaponKind::Pistol, "his knife");
+        assert_eq!(units[0].target, Some(Target::Unit(2)), "going up to him");
+        let knife = bullet_of(&units[0]);
+        assert_eq!(
+            (knife.damage, knife.reload * UPDATES_PER_SECOND),
+            (1000.0, 34.0)
+        );
+        assert_eq!(units[0].range() / CELL_SIDE, 1.0, "Stab_B's MaxRange");
+        units[1].x = 8.0 * CELL_SIDE;
+        units[0].target = None;
+        crate::units::advance(&mut units, flat(), &TEAMS, 0.04);
+        assert_eq!(
+            units[0].weapon,
+            WeaponKind::Laser,
+            "beyond his MaxRange of 5"
+        );
+        assert!(units[0].can_aim_at(100.0), "InfLaser_B is AntiAircraft");
     }
 }

@@ -273,6 +273,9 @@ fn main() {
     // The battle the Mentat speaks in: leaving it, for the menus or the next, silences him.
     #[cfg(target_os = "macos")]
     let mut mentat_battle = None;
+    // Whether the line being said is held, as it is while the battle is paused.
+    #[cfg(target_os = "macos")]
+    let mut line_paused = false;
     // The volumes last given to the backend, to give them again only when they change.
     let mut volumes = None;
     let mut last = Instant::now();
@@ -321,6 +324,18 @@ fn main() {
             platform.set_volumes(music, lines, effects);
             volumes = Some(wanted);
         }
+        // While the battle is paused the line being said is held, and the Mentat's time with it.
+        #[cfg(target_os = "macos")]
+        {
+            let paused = game.is_paused();
+            if paused != line_paused {
+                platform.pause_line(paused);
+                line_paused = paused;
+            }
+            if paused {
+                mentat_until += std::time::Duration::from_secs_f32(seconds);
+            }
+        }
         // What the battlefield tells the player is said over the music.
         #[cfg(target_os = "macos")]
         for speech in game.take_speeches() {
@@ -351,7 +366,8 @@ fn main() {
                 mentat_waiting.push_back(number);
             }
         }
-        while mentat_saying.is_none()
+        while !line_paused
+            && mentat_saying.is_none()
             && let Some(number) = mentat_waiting.pop_front()
         {
             if let Some(line) = sounds::mission_line(number) {

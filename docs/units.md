@@ -144,7 +144,8 @@ we have no upgrades yet (TASK-16). The drop ship is called in, not built.
 | Tleilaxu | TLContaminator | Tleilaxu Contaminator: stabs up close; doesn't turn whom it kills yet | TLFleshVat | Tleilaxu Flesh Vat | Factory |
 | Tleilaxu | TLLeech | — (needs an upgrade) | | | |
 | Sardaukar | IMSardaukar | Imperial Sardaukar: a heavy machine gun | IMBarracks | Sardaukar Barracks | Barracks |
-| Sardaukar | IMADVSardaukar, IMDropShip | — | | | |
+| Sardaukar | IMADVSardaukar | Elite Sardaukar: an infantry laser (`InfLaser_B`, 10 tiles, at the air too), and his knife (`Stab_B`) on soldiers within 5 tiles | IMBarracks (upgraded) | Sardaukar Barracks | Barracks |
+| Sardaukar | IMDropShip | — | | | |
 | Fremen | FRFremen | Fremen Warrior: unseen until it fires, with a sniper's rifle | FRCamp | Fremen Camp | Barracks |
 | Fremen | FRADVFremen | Fremen Fedaykin: unseen until it fires, with the weaker, shorter sonic wave (`SoundInf_B`, 5 tiles) | FRCamp (upgraded) | Fremen Camp | Barracks |
 | Fremen | WormRider | — | | | |

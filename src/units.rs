@@ -582,6 +582,11 @@ const TL_CONTAMINATOR: [Level; 3] = [
 ];
 const SUB_HOUSE_SMALL: [Level; 3] = harder_then_armoured([4, 8, 16]);
 const SARDAUKAR: [Level; 3] = harder_then_armoured([6, 16, 32]);
+const ADV_SARDAUKAR: [Level; 3] = [
+    Level::at(6).damage(50.0),
+    Level::at(16).armour(50.0),
+    Level::at(32).repairs(),
+];
 const FREMEN: [Level; 3] = harder_then_armoured([4, 14, 28]);
 const GU_NIAB_TANK: [Level; 3] = harder_then_armoured([18, 20, 40]);
 /// What the machines that mend themselves from the first mend by each update, their rules'
@@ -627,7 +632,7 @@ const SCORES: [(&str, u32); 32] = [
 ];
 
 /// Every role but the palaces, which are one a house.
-const ALL_ROLES: [Role; 68] = [
+const ALL_ROLES: [Role; 69] = [
     Role::AtInfantry,
     Role::Scout,
     Role::AtSniper,
@@ -696,6 +701,7 @@ const ALL_ROLES: [Role; 68] = [
     Role::IxProjector,
     Role::OrAaTrooper,
     Role::AtSonicTank,
+    Role::ImAdvSardaukar,
 ];
 
 /// Every kind there is: our roles, the props and scenery, and the extras.
@@ -861,7 +867,7 @@ struct ExtraKind {
 }
 
 #[rustfmt::skip]
-const EXTRAS: [ExtraKind; 45] = [
+const EXTRAS: [ExtraKind; 44] = [
     ExtraKind { rules_name: "INYak", name: "Yak", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakHauder", name: "Yak Hauler", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakRider", name: "Yak Rider", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
@@ -877,7 +883,6 @@ const EXTRAS: [ExtraKind; 45] = [
     ExtraKind { rules_name: "GUMegaCannon", name: "Mega Cannon", kind: UnitKind::Tower, house: None, incidental: false, health: 2700.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (4, 4), roof: 20.0 },
     ExtraKind { rules_name: "GUNIAP", name: "NIAP", kind: UnitKind::Aircraft, house: None, incidental: false, health: 1200.0, speed: 6.0, turn: 0.05, armour: Armour::Aircraft, view: 4.0, crushes: false, weapon: WeaponKind::Missile, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "GUpyramid", name: "Guild Pyramid", kind: UnitKind::Building, house: None, incidental: false, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (6, 6), roof: 80.0 },
-    ExtraKind { rules_name: "IMADVSardaukar", name: "Elite Sardaukar", kind: UnitKind::Infantry, house: None, incidental: false, health: 1800.0, speed: 7.0, turn: 0.2, armour: Armour::Bpv, view: 12.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "IMGeneral", name: "Imperial General", kind: UnitKind::Infantry, house: None, incidental: false, health: 750.0, speed: 4.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "IMMonument", name: "Monument", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (4, 4), roof: 80.0 },
     ExtraKind { rules_name: "INBuggy", name: "Buggy", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1500.0, speed: 3.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
@@ -1201,6 +1206,9 @@ pub enum Role {
     OrAaTrooper,
     /// House Atreides's slow tank whose sonic wave hurts all it passes through.
     AtSonicTank,
+    /// The Emperor's elite Sardaukar, `IMADVSardaukar`: an infantry laser, and a knife for
+    /// soldiers that come near.
+    ImAdvSardaukar,
 }
 
 /// What a unit is made of, as the original's `[ArmourTypes]`, in its order: each warhead
@@ -1518,7 +1526,8 @@ impl Role {
             | Role::Civilian(_)
             | Role::HkGeneral
             | Role::ImSardaukar
-            | Role::TlContaminator => UnitKind::Infantry,
+            | Role::TlContaminator
+            | Role::ImAdvSardaukar => UnitKind::Infantry,
             Role::HkAssault
             | Role::AtRepairUnit
             | Role::Mcv
@@ -1645,6 +1654,7 @@ impl Role {
             Role::Civilian(_) => "Civilian",
             Role::HkGeneral => "Harkonnen General",
             Role::ImSardaukar => "Imperial Sardaukar",
+            Role::ImAdvSardaukar => "Elite Sardaukar",
             Role::TlContaminator => "Tleilaxu Contaminator",
             Role::IxInfiltrator => "Ixian Infiltrator",
             Role::GuMaker => "Guild Maker",
@@ -1695,6 +1705,7 @@ impl Role {
             Role::FrAdvFremen | Role::AtSonicTank => WeaponKind::Sonic,
             Role::Civilian(_) | Role::HkGeneral => WeaponKind::Unarmed,
             Role::ImSardaukar => WeaponKind::Bullet,
+            Role::ImAdvSardaukar => WeaponKind::Laser,
             Role::TlContaminator => WeaponKind::Pistol,
             Role::GuMaker => WeaponKind::Mortar,
             Role::GuNiabTank | Role::IxProjector => WeaponKind::Bullet,
@@ -1752,6 +1763,7 @@ impl Role {
             | Role::FrAdvFremen
             | Role::Civilian(_)
             | Role::ImSardaukar
+            | Role::ImAdvSardaukar
             | Role::TlContaminator
             | Role::Mcv
             | Role::AtRocketTurret => 12.0,
@@ -1785,6 +1797,7 @@ impl Role {
             Role::HkGeneral => 700.0,
             Role::OrChemical => 575.0,
             Role::ImSardaukar => 900.0,
+            Role::ImAdvSardaukar => 1800.0,
             Role::TlContaminator | Role::GuMaker | Role::Wall => 1000.0,
             Role::GuNiabTank => 3000.0,
             Role::OrDeviator => 1300.0,
@@ -1926,6 +1939,7 @@ impl Role {
             Role::OrKobra => &OR_KOBRA,
             Role::TlContaminator => &TL_CONTAMINATOR,
             Role::ImSardaukar => &SARDAUKAR,
+            Role::ImAdvSardaukar => &ADV_SARDAUKAR,
             Role::FrFremen | Role::FrAdvFremen => &FREMEN,
             Role::GuMaker => &SARDAUKAR,
             Role::GuNiabTank => &GU_NIAB_TANK,
@@ -1936,7 +1950,6 @@ impl Role {
                 "ATGeneral" | "DukeAchillus" => &GENERAL,
                 "TLLeech" => &SUB_HOUSE_SMALL,
                 "IMTank" => &HK_TANK,
-                "IMADVSardaukar" => &SARDAUKAR,
                 "GUNIAP" => &AT_ADP,
                 "SMQuad" => &SM_QUAD,
                 _ => return None,
@@ -1950,7 +1963,7 @@ impl Role {
     pub fn armour(self) -> Armour {
         match self {
             Role::Extra(extra) => extra.kind().armour,
-            Role::HkFlamer | Role::ImSardaukar => Armour::Bpv,
+            Role::HkFlamer | Role::ImSardaukar | Role::ImAdvSardaukar => Armour::Bpv,
             Role::FrFremen | Role::FrAdvFremen => Armour::Earplugs,
             _ if self.kind() == UnitKind::Infantry => Armour::None,
             Role::HkAssault
@@ -1996,6 +2009,7 @@ impl Role {
             | Role::FrAdvFremen
             | Role::ImSardaukar => 6.0,
             Role::Civilian(_) | Role::HkGeneral => 2.0,
+            Role::ImAdvSardaukar => 7.0,
             Role::TlContaminator => 3.5,
             Role::IxInfiltrator => 7.0,
             Role::GuMaker => 4.0,
@@ -2084,6 +2098,8 @@ impl Role {
             Role::FrFremen | Role::ImSardaukar | Role::TlContaminator | Role::IxInfiltrator => 11.0,
             // Brought by missions, never made.
             Role::Civilian(_) | Role::HkGeneral => 11.0,
+            // Its 689 against a Sardaukar's 432.
+            Role::ImAdvSardaukar => 18.0,
             // Its 589 against a Fremen warrior's 432.
             Role::FrAdvFremen => 15.0,
             Role::GuMaker => 15.0,
@@ -2160,6 +2176,7 @@ impl Role {
             Role::FrAdvFremen => 250,
             Role::HkGeneral => 40,
             Role::ImSardaukar | Role::TlContaminator => 300,
+            Role::ImAdvSardaukar => 350,
             Role::IxInfiltrator => 500,
             Role::GuMaker => 1000,
             Role::GuNiabTank => 2000,
@@ -2349,6 +2366,7 @@ impl Role {
                 | Role::GuNiabTank
                 | Role::IxProjector
                 | Role::FrAdvFremen
+                | Role::ImAdvSardaukar
         )
     }
 
@@ -2630,6 +2648,7 @@ impl Role {
         match self {
             Role::GuNiabTank => return "GUNIABTank".to_string(),
             Role::OrAaTrooper => return "ORAATrooper".to_string(),
+            Role::ImAdvSardaukar => return "IMADVSardaukar".to_string(),
             _ => {}
         }
         let name = format!("{self:?}");
@@ -2774,7 +2793,7 @@ impl Role {
             Role::OrEits => [69.3, 22.5, 38.3],
             Role::FrFremen | Role::FrAdvFremen => [23.1, 35.9, 20.5],
             Role::Civilian(_) | Role::HkGeneral => [14.0, 35.0, 14.0],
-            Role::ImSardaukar => [15.3, 38.0, 20.7],
+            Role::ImSardaukar | Role::ImAdvSardaukar => [15.3, 38.0, 20.7],
             Role::TlContaminator => [19.1, 33.4, 16.3],
             Role::IxInfiltrator => [51.7, 12.8, 20.6],
             Role::GuMaker => [61.2, 28.8, 28.9],
@@ -2819,6 +2838,7 @@ impl Role {
             | Role::Civilian(_)
             | Role::HkGeneral
             | Role::ImSardaukar
+            | Role::ImAdvSardaukar
             | Role::TlContaminator => [0.415, 0.664, 0.2685],
             Role::Scout => [0.31, 0.7703, 0.2685],
             Role::AtSniper => [0.645, 0.656, 0.2685],
@@ -3043,7 +3063,7 @@ impl Role {
     pub fn made_in(self) -> Option<Role> {
         match (self, self.kind()) {
             (Role::FrFremen | Role::FrAdvFremen, _) => Some(Role::FrCamp),
-            (Role::ImSardaukar, _) => Some(Role::ImBarracks),
+            (Role::ImSardaukar | Role::ImAdvSardaukar, _) => Some(Role::ImBarracks),
             (Role::TlContaminator, _) => Some(Role::TlFleshVat),
             (Role::IxInfiltrator | Role::IxProjector, _) => Some(Role::IxResCentre),
             (Role::GuMaker | Role::GuNiabTank, _) => Some(Role::GuPalace),
@@ -3864,6 +3884,9 @@ impl Unit {
             (Role::OrMortar, WeaponKind::Mortar) => Some(15.0),
             (Role::HkBuzzsaw, WeaponKind::Bullet) => Some(7.0),
             (Role::ImSardaukar, WeaponKind::Bullet) => Some(9.0),
+            (Role::ImAdvSardaukar, WeaponKind::Laser) => Some(10.0),
+            // Its knife, `Stab_B`.
+            (Role::ImAdvSardaukar, WeaponKind::Pistol) => Some(1.0),
             (Role::TlContaminator, WeaponKind::Pistol) => Some(1.0),
             (Role::FrAdvFremen, WeaponKind::Sonic) => Some(5.0),
             (Role::GuMaker, WeaponKind::Mortar) => Some(9.0),
@@ -3936,6 +3959,12 @@ impl Unit {
             };
         }
         true
+    }
+
+    /// Whether it has a shield up: its kind has one, it has not been broken, and it is no
+    /// replica.
+    pub fn shield_is_up(&self) -> bool {
+        self.role.shield_health().is_some() && !self.shield.down && !self.is_replica()
     }
 
     /// How much of its shield it has, as a share of a whole one, and whether that is up: none
@@ -4603,6 +4632,8 @@ impl Unit {
     /// ground, but its rockets go up after aircraft too.
     pub fn can_aim_at(&self, altitude: f32) -> bool {
         self.weapon.can_target(altitude)
+            // Its `InfLaser_B` is `AntiAircraft`, as the laser tank's is not.
+            || (self.role == Role::ImAdvSardaukar && self.weapon == WeaponKind::Laser)
             || (self.role == Role::HkDevastator && WeaponKind::Rockets.can_target(altitude))
     }
 
@@ -9360,6 +9391,53 @@ pub fn open_crates(
     opened
 }
 
+/// How near an enemy soldier has to be for an elite Sardaukar to take its knife to him: its
+/// rules' own `MaxRange` of 5 tiles.
+const KNIFE_REACH: f32 = 5.0 * CELL_SIDE;
+
+/// Has each elite Sardaukar draw its knife on the enemy soldier it is after, or on the nearest
+/// it sees within `KNIFE_REACH` if it is after nobody, and go up to him; and take up its laser
+/// otherwise. GAME.EXE's own class for it (0x5664b0) has its knife used, and its gun held, on
+/// a soldier that near.
+fn draw_knives(units: &mut [Unit], teams: &[usize]) {
+    for i in 0..units.len() {
+        let unit = units[i];
+        if unit.role != Role::ImAdvSardaukar || !unit.alive || unit.is_stricken() {
+            continue;
+        }
+        let near = |other: &Unit| {
+            other.alive
+                && other.kind == UnitKind::Infantry
+                && are_enemies(teams, unit.owner, other.owner)
+                && !other.hidden_from(unit.owner, teams)
+                && (other.x - unit.x).hypot(other.z - unit.z) <= KNIFE_REACH
+        };
+        let after = match unit.target {
+            Some(Target::Unit(id) | Target::Forced(id)) => units.iter().find(|u| u.id == id),
+            _ => None,
+        };
+        let blade = match (unit.target, after) {
+            (Some(_), after) => after.filter(|u| near(u)).map(|u| u.id),
+            (None, _) => units
+                .iter()
+                .filter(|u| near(u))
+                .min_by(|a, b| {
+                    let away = |u: &&Unit| (u.x - unit.x).hypot(u.z - unit.z);
+                    away(a).total_cmp(&away(b))
+                })
+                .map(|u| u.id),
+        };
+        let fighter = &mut units[i];
+        match blade {
+            Some(id) => {
+                fighter.weapon = WeaponKind::Pistol;
+                fighter.go_after(id);
+            }
+            None => fighter.weapon = WeaponKind::Laser,
+        }
+    }
+}
+
 /// Takes each replica on through its life: it comes into sight, lasts its time, and fades away
 /// once that is up or its projector is gone, to be gone itself at the end.
 fn age_replicas(units: &mut [Unit], dt: f32) {
@@ -9434,6 +9512,7 @@ pub fn project_replicas(units: &mut Vec<Unit>, terrain: &Terrain, next_id: &mut 
 /// Advances every unit by `dt` seconds. Units killed meanwhile are left marked as not alive.
 pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) {
     age_replicas(units, dt);
+    draw_knives(units, teams);
     for unit in units.iter_mut() {
         // What a worm has caught goes nowhere and does nothing, whatever it is told.
         if unit.caught.is_some() {

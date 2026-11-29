@@ -187,6 +187,9 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
   shows them. Not done: the shield's look on the model (`?{SHIELD}`), and its sounds: the
   rules' `ShieldOn` and `ShieldOff` are in none of the disc's sound tables, so nothing plays.
   While a shield is up, GAME.EXE also spares the unit `HitSlowDownAmount`, which we lack.
+  A laser (`IsLaser`: the laser tank's `Laser_B`, the elite Sardaukar's `InfLaser_B`) that
+  hits a shield that is up destroys both what it hit and what fired it, as GAME.EXE's damage
+  does; both blow up as they die, but the `LaserHit` GAME.EXE puts at each is not drawn.
 - **The sonic wave** of the sonic tank and the Fedaykin is `Continuous`: ours flies straight
   at its `Speed` to its `MaxRange` and hurts each unit it goes through once, by its shot's
   `Damage`, friends by `FriendlyDamageAmount`. Its width, half a tile beyond touching, is ours:

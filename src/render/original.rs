@@ -276,6 +276,7 @@ const MODELS: &[(Role, Option<Faction>, &str)] = {
             "Units\\IN_FemaleCiv_H0.xbf",
         ),
         (Role::ImSardaukar, None, "Units\\IM_Sardaukar_H0.xbf"),
+        (Role::ImAdvSardaukar, None, "Units\\im_advsardaukar_h0.xbf"),
         (Role::TlContaminator, None, "Units\\TL_Contaminator_H0.xbf"),
         (Role::IxInfiltrator, None, "Units\\IX_Infiltrator_H0.xbf"),
         (Role::GuMaker, None, "Units\\GU_Maker_H0.xbf"),
@@ -716,6 +717,12 @@ const ICONS: &[(Role, Option<Faction>, &str, &str)] = {
         // Its `ArtIni` gives it the radar's icons, as its model.
         (Role::IxProjector, None, "IX_Radar", "grey_IX_Radar"),
         (Role::ImSardaukar, None, "IM_Sardaukar", "grey_IM_Sardaukar"),
+        (
+            Role::ImAdvSardaukar,
+            None,
+            "IM_ADVSardaukar",
+            "grey_IM_ADVSardaukar",
+        ),
         (Role::FrFremen, None, "FR_Fremen", "Grey_FR_Fremen"),
         (Role::FrAdvFremen, None, "FR_ADVFremen", "grey_FR_ADVFremen"),
     ]
@@ -827,7 +834,6 @@ const EXTRAS: &[(&str, &str)] = &[
     ("GUMegaCannon", "Buildings\\in_gu_megacannon_h0.xbf"),
     ("GUNIAP", "Units\\gu_in_niap_h0.xbf"),
     ("GUpyramid", "Buildings\\gu_pyramid_h0.xbf"),
-    ("IMADVSardaukar", "Units\\im_advsardaukar_h0.xbf"),
     ("IMGeneral", "Units\\im_general_h0.xbf"),
     ("IMMonument", "Buildings\\im_monument_h0.xbf"),
     ("INBuggy", "Units\\in_buggy_h0.xbf"),

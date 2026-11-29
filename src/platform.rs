@@ -371,6 +371,7 @@ unsafe extern "C" {
     fn oe_sound_playing() -> i32;
     fn oe_play_line(samples: *const f32, frames: u32, channels: i32, rate: i32);
     fn oe_stop_line();
+    fn oe_pause_line(paused: i32);
     fn oe_play_effect(samples: *const f32, frames: u32, channels: i32, rate: i32, volume: f32);
     fn oe_set_volumes(music: f32, lines: f32, effects: f32);
     fn oe_shutdown();
@@ -591,6 +592,12 @@ impl Platform {
     pub fn stop_line(&mut self) {
         // SAFETY: stopping is always safe, saying or not.
         unsafe { oe_stop_line() }
+    }
+
+    /// Holds the line being said where it is, or goes on with it from there.
+    pub fn pause_line(&mut self, paused: bool) {
+        // SAFETY: it takes a plain number, a line being said or not.
+        unsafe { oe_pause_line(i32::from(paused)) }
     }
 
     /// How loud, from 0 to 1, the music and movies play, the lines units speak, and the

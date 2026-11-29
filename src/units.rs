@@ -584,8 +584,8 @@ const SUB_HOUSE_SMALL: [Level; 3] = harder_then_armoured([4, 8, 16]);
 const SARDAUKAR: [Level; 3] = harder_then_armoured([6, 16, 32]);
 const FREMEN: [Level; 3] = harder_then_armoured([4, 14, 28]);
 const GU_NIAB_TANK: [Level; 3] = harder_then_armoured([18, 20, 40]);
-/// What the NIAB tank, the deviator and the projector mend themselves by each update from the
-/// first, their rules' `CanSelfRepair`.
+/// What the machines that mend themselves from the first mend by each update, their rules'
+/// `CanSelfRepair`: every Ordos machine, the Ix ones and the NIAB tank.
 const SELF_REPAIR: f32 = 1.0;
 const SM_QUAD: [Level; 3] = harder_then_armoured([6, 14, 28]);
 
@@ -4124,7 +4124,17 @@ impl Unit {
     /// levels give it.
     pub fn self_repair(&self) -> f32 {
         let own = match self.role {
-            Role::GuNiabTank | Role::OrDeviator | Role::IxProjector => SELF_REPAIR,
+            Role::OrLaserTank
+            | Role::OrDustScout
+            | Role::OrApc
+            | Role::OrKobra
+            | Role::OrEits
+            | Role::OrDeviator
+            | Role::IxProjector
+            | Role::IxInfiltrator
+            | Role::GuNiabTank => SELF_REPAIR,
+            // Only `ORADVCarryall` of the houses' advanced carryalls.
+            Role::AdvCarryall if self.house == Faction::Ordos => SELF_REPAIR,
             _ => 0.0,
         };
         let levels = self.from_levels(|level| level.repair).unwrap_or(0.0);
@@ -16503,5 +16513,35 @@ mod tests {
         assert_eq!(Role::OrLaserTank.shield_health(), Some(300.0));
         assert_eq!(Role::OrApc.shield_health(), Some(500.0));
         assert_eq!(Role::HkAssault.shield_health(), None);
+    }
+
+    #[test]
+    fn the_machines_their_rules_give_can_self_repair_mend_one_an_update_from_the_first() {
+        let machine = |role, house| {
+            let mut unit = unit_at(0.0, 0.0, UnitKind::Vehicle);
+            (unit.role, unit.house) = (role, house);
+            unit.self_repair() / UPDATES_PER_SECOND
+        };
+        for role in [
+            Role::OrLaserTank,
+            Role::OrDustScout,
+            Role::OrApc,
+            Role::OrKobra,
+            Role::OrEits,
+            Role::OrDeviator,
+            Role::IxProjector,
+            Role::IxInfiltrator,
+            Role::GuNiabTank,
+        ] {
+            assert_eq!(machine(role, Faction::Ordos), 1.0, "{role:?}");
+        }
+        assert_eq!(machine(Role::AdvCarryall, Faction::Ordos), 1.0);
+        assert_eq!(machine(Role::AdvCarryall, Faction::Atreides), 0.0);
+        assert_eq!(
+            machine(Role::OrAdp, Faction::Ordos),
+            0.0,
+            "commented out in its rules"
+        );
+        assert_eq!(machine(Role::HkAssault, Faction::Harkonnen), 0.0);
     }
 }

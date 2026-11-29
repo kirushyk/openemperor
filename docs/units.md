@@ -142,7 +142,7 @@ we have no upgrades yet (TASK-16). The drop ship is called in, not built.
 | Ix | IXInfiltrator | Ixian Infiltrator: unseen and unarmed; deployed, it blows up with a saboteur's bomb | IXResCentre | House of Ix | Factory |
 | Ix | IXProjector | Projector: a machine gun; deployed, it projects a replica of a unit it is sent at, 4 tiles ahead, which lasts 240 s, fades when hit, and fires shots of 100 | IXResCentre (upgraded) | House of Ix | Factory |
 | Tleilaxu | TLContaminator | Tleilaxu Contaminator: stabs up close; doesn't turn whom it kills yet | TLFleshVat | Tleilaxu Flesh Vat | Factory |
-| Tleilaxu | TLLeech | — (needs an upgrade) | | | |
+| Tleilaxu | TLLeech | Leech: lobs a leech (`Leech_B`, 7 tiles) that feeds on an enemy vehicle, 2 an update, until it dies and a new leech comes out of it; its own side's fire wears the leech out | TLFleshVat (upgraded) | Tleilaxu Flesh Vat | Factory |
 | Sardaukar | IMSardaukar | Imperial Sardaukar: a heavy machine gun | IMBarracks | Sardaukar Barracks | Barracks |
 | Sardaukar | IMADVSardaukar | Elite Sardaukar: an infantry laser (`InfLaser_B`, 10 tiles, at the air too), and his knife (`Stab_B`) on soldiers within 5 tiles | IMBarracks (upgraded) | Sardaukar Barracks | Barracks |
 | Sardaukar | IMDropShip | — | | | |

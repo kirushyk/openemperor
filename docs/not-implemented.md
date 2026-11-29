@@ -195,6 +195,9 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
   `Damage`, friends by `FriendlyDamageAmount`. Its width, half a tile beyond touching, is ours:
   the rules give none, and how GAME.EXE spreads a continuous shot's damage over time was not
   traced. The Fedaykin's thumper and worm riding are not done (TASK-230).
+- **The leech** feeds and breeds as GAME.EXE's (0x488b6e, 0x55ec80). Not done: the leech's
+  mark on its vehicle (`?~~2{LEECH}`), the warnings the player hears of a unit taken, and a
+  leech dying once its side is beaten.
 - **The deviator** is built and fights as GAME.EXE's, but opponents never build one, nor
   use one as its own `AiUnitDeviator.cpp` would.
 - **The repair vehicle** heals by our own rate; the original's `RepairRate` is 12.
@@ -226,8 +229,7 @@ done:
   the right one first, by its `Refinery Pad` sequences, and harvesters dock on the pads where
   the model has them. The rules' `DeployTile` and `DeployAngle` (45 degrees) are not used:
   the models' side pads stand 54 degrees out.
-- **The mini-houses' upgraded units** (`TLLeech`, `IMADVSardaukar`, `FRADVFremen`): their
-  buildings can be upgraded, but we have none of these. The Guild's `GUNIABTank` is made at
+- **The mini-houses' upgraded units**: each is made at its upgraded building. The Guild's `GUNIABTank` is made at
   an upgraded palace. Deployed, it opens its portal and turns its gun off; sent anywhere
   then, it goes in and comes out there, and cannot be used for its `TeleportSleepTime`. Not done: its bolt hurting all it passes through (it hits its target
   only), its `Land` run, and opponents sending it through its portal.

@@ -632,7 +632,7 @@ const SCORES: [(&str, u32); 32] = [
 ];
 
 /// Every role but the palaces, which are one a house.
-const ALL_ROLES: [Role; 69] = [
+const ALL_ROLES: [Role; 70] = [
     Role::AtInfantry,
     Role::Scout,
     Role::AtSniper,
@@ -702,6 +702,7 @@ const ALL_ROLES: [Role; 69] = [
     Role::OrAaTrooper,
     Role::AtSonicTank,
     Role::ImAdvSardaukar,
+    Role::TlLeech,
 ];
 
 /// Every kind there is: our roles, the props and scenery, and the extras.
@@ -867,7 +868,7 @@ struct ExtraKind {
 }
 
 #[rustfmt::skip]
-const EXTRAS: [ExtraKind; 44] = [
+const EXTRAS: [ExtraKind; 43] = [
     ExtraKind { rules_name: "INYak", name: "Yak", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakHauder", name: "Yak Hauler", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakRider", name: "Yak Rider", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
@@ -908,7 +909,6 @@ const EXTRAS: [ExtraKind; 44] = [
     ExtraKind { rules_name: "SMQuad", name: "Quad", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1000.0, speed: 6.0, turn: 0.175, armour: Armour::Light, view: 4.0, crushes: false, weapon: WeaponKind::TowerRockets, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "StuntATADVCarryall", name: "Carryall", kind: UnitKind::Vehicle, house: Some(Faction::Atreides), incidental: false, health: 900.0, speed: 17.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "TLINGreenhouse", name: "Greenhouse", kind: UnitKind::Building, house: None, incidental: true, health: 10.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 0.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (4, 4), roof: 80.0 },
-    ExtraKind { rules_name: "TLLeech", name: "Leech", kind: UnitKind::Vehicle, house: None, incidental: false, health: 1000.0, speed: 14.0, turn: 0.3, armour: Armour::Light, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "TLScientist", name: "Tleilaxu Scientist", kind: UnitKind::Infantry, house: None, incidental: false, health: 700.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "TLTurret", name: "Tleilaxu Turret", kind: UnitKind::Tower, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::TowerGun, plot: (2, 2), roof: 80.0 },
     ExtraKind { rules_name: "Whale", name: "Whale", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
@@ -1209,6 +1209,8 @@ pub enum Role {
     /// The Emperor's elite Sardaukar, `IMADVSardaukar`: an infantry laser, and a knife for
     /// soldiers that come near.
     ImAdvSardaukar,
+    /// The Tleilaxu's machine whose leeches feed on vehicles and breed in them.
+    TlLeech,
 }
 
 /// What a unit is made of, as the original's `[ArmourTypes]`, in its order: each warhead
@@ -1343,6 +1345,18 @@ pub struct Replica {
     pub left: f32,
     /// Whether it has just come and is still to be heard doing so.
     pub fresh: bool,
+}
+
+/// A Tleilaxu leech feeding on a vehicle: whose it is, in what colour, and how much more it
+/// takes from the vehicle's own side's fire before it dies. Once it has drained the vehicle, a
+/// new leech comes out of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Leech {
+    pub owner: usize,
+    pub color: TeamColor,
+    pub life: f32,
+    /// Whether it has drained its vehicle to death, to come out of it.
+    pub drained: bool,
 }
 
 /// How far a replica is with coming into sight or fading away.
@@ -1550,7 +1564,8 @@ impl Role {
             | Role::GuNiabTank
             | Role::OrDeviator
             | Role::IxProjector
-            | Role::AtSonicTank => UnitKind::Vehicle,
+            | Role::AtSonicTank
+            | Role::TlLeech => UnitKind::Vehicle,
             Role::AdvCarryall
             | Role::Carryall
             | Role::HkAdp
@@ -1613,6 +1628,7 @@ impl Role {
             Role::HkTrooper => "Trooper",
             Role::OrAaTrooper => "AA Trooper",
             Role::AtSonicTank => "Sonic Tank",
+            Role::TlLeech => "Leech",
             Role::OrSaboteur => "Saboteur",
             Role::OrMortar => "Mortar Infantry",
             Role::AtTrike => "Sand Bike",
@@ -1706,6 +1722,7 @@ impl Role {
             Role::Civilian(_) | Role::HkGeneral => WeaponKind::Unarmed,
             Role::ImSardaukar => WeaponKind::Bullet,
             Role::ImAdvSardaukar => WeaponKind::Laser,
+            Role::TlLeech => WeaponKind::Leech,
             Role::TlContaminator => WeaponKind::Pistol,
             Role::GuMaker => WeaponKind::Mortar,
             Role::GuNiabTank | Role::IxProjector => WeaponKind::Bullet,
@@ -1802,6 +1819,7 @@ impl Role {
             Role::GuNiabTank => 3000.0,
             Role::OrDeviator => 1300.0,
             Role::AtSonicTank => 2000.0,
+            Role::TlLeech => 1000.0,
             Role::IxProjector => 1000.0,
             Role::Prop(prop) => prop.health(),
             Role::Windtrap => 1500.0,
@@ -1945,10 +1963,10 @@ impl Role {
             Role::GuNiabTank => &GU_NIAB_TANK,
             Role::OrDeviator => &OR_DEVIATOR,
             Role::AtSonicTank => &AT_SONIC_TANK,
+            Role::TlLeech => &SUB_HOUSE_SMALL,
             Role::IxProjector => &SUB_HOUSE_SMALL,
             Role::Extra(extra) => match extra.rules_name() {
                 "ATGeneral" | "DukeAchillus" => &GENERAL,
-                "TLLeech" => &SUB_HOUSE_SMALL,
                 "IMTank" => &HK_TANK,
                 "GUNIAP" => &AT_ADP,
                 "SMQuad" => &SM_QUAD,
@@ -2017,6 +2035,7 @@ impl Role {
             Role::OrDeviator => 8.0,
             Role::IxProjector => 14.0,
             Role::AtSonicTank => 4.0,
+            Role::TlLeech => 14.0,
             Role::Engineer
             | Role::AtKindjal
             | Role::HkLightInf
@@ -2098,6 +2117,8 @@ impl Role {
             Role::FrFremen | Role::ImSardaukar | Role::TlContaminator | Role::IxInfiltrator => 11.0,
             // Brought by missions, never made.
             Role::Civilian(_) | Role::HkGeneral => 11.0,
+            // Its 589 against a contaminator's 432.
+            Role::TlLeech => 15.0,
             // Its 689 against a Sardaukar's 432.
             Role::ImAdvSardaukar => 18.0,
             // Its 589 against a Fremen warrior's 432.
@@ -2182,6 +2203,7 @@ impl Role {
             Role::GuNiabTank => 2000,
             Role::OrDeviator => 950,
             Role::AtSonicTank => 1400,
+            Role::TlLeech => 800,
             Role::IxProjector => 1500,
         }
     }
@@ -2367,6 +2389,7 @@ impl Role {
                 | Role::IxProjector
                 | Role::FrAdvFremen
                 | Role::ImAdvSardaukar
+                | Role::TlLeech
         )
     }
 
@@ -2745,7 +2768,8 @@ impl Role {
             | Role::GuNiabTank
             | Role::OrDeviator
             | Role::IxProjector
-            | Role::AtSonicTank => [1.0, 1.0, 1.0],
+            | Role::AtSonicTank
+            | Role::TlLeech => [1.0, 1.0, 1.0],
             Role::Prop(prop) => {
                 let (cols, rows) = prop.plot_size(house);
                 [
@@ -2902,7 +2926,8 @@ impl Role {
             | Role::GuNiabTank
             | Role::OrDeviator
             | Role::IxProjector
-            | Role::AtSonicTank => [1.0, 1.0, 1.0],
+            | Role::AtSonicTank
+            | Role::TlLeech => [1.0, 1.0, 1.0],
             Role::Windtrap => [1.0, 1.4, 1.0],
             // The plain block drawn for a building with no model of its own.
             Role::Starport => [2.2, 0.86, 1.824],
@@ -3064,7 +3089,7 @@ impl Role {
         match (self, self.kind()) {
             (Role::FrFremen | Role::FrAdvFremen, _) => Some(Role::FrCamp),
             (Role::ImSardaukar | Role::ImAdvSardaukar, _) => Some(Role::ImBarracks),
-            (Role::TlContaminator, _) => Some(Role::TlFleshVat),
+            (Role::TlContaminator | Role::TlLeech, _) => Some(Role::TlFleshVat),
             (Role::IxInfiltrator | Role::IxProjector, _) => Some(Role::IxResCentre),
             (Role::GuMaker | Role::GuNiabTank, _) => Some(Role::GuPalace),
             (_, UnitKind::Infantry) => Some(Role::Barracks),
@@ -3578,6 +3603,8 @@ pub struct Unit {
     pub replica: Option<Replica>,
     /// For a deployed projector, the unit it was sent at, by id, to project a replica of.
     pub projecting: Option<u32>,
+    /// The leech feeding on it, if one is.
+    pub leech: Option<Leech>,
     /// Seconds since a worm coming up from below caught it: it stands still where it is,
     /// sinking, until the worm swallows it.
     pub caught: Option<f32>,
@@ -3922,7 +3949,7 @@ impl Unit {
         self.kind == UnitKind::Vehicle
             && !self.is_replica()
             && self.role != Role::GuMaker
-            && !matches!(self.role, Role::Extra(extra) if extra.rules_name() == "TLLeech")
+            && self.role != Role::TlLeech
     }
 
     /// Turns it to fight for another side for the rules' `DeviateDuration`, as the deviator's
@@ -3985,6 +4012,17 @@ impl Unit {
             self.shield.down = false;
             self.shield.flipped = true;
         }
+    }
+
+    /// Whether a leech could feed on it: a vehicle on the ground with none on it already, not
+    /// one of the rules' `CantBeLeeched` (the leech itself and the Buzzsaw), nor a replica.
+    pub fn can_be_leeched(&self) -> bool {
+        self.alive
+            && self.kind == UnitKind::Vehicle
+            && self.altitude <= 0.0
+            && self.leech.is_none()
+            && !self.is_replica()
+            && !matches!(self.role, Role::TlLeech | Role::HkBuzzsaw)
     }
 
     /// Whether it is a projector's replica of a unit.
@@ -4184,6 +4222,7 @@ impl Unit {
             | Role::OrDeviator
             | Role::IxProjector
             | Role::IxInfiltrator
+            | Role::TlLeech
             | Role::GuNiabTank => SELF_REPAIR,
             // Only `ORADVCarryall` of the houses' advanced carryalls.
             Role::AdvCarryall if self.house == Faction::Ordos => SELF_REPAIR,
@@ -5162,6 +5201,7 @@ impl Unit {
             shield: Shield::default(),
             replica: None,
             projecting: None,
+            leech: None,
             caught: None,
             reloading: 0.0,
             theft: None,
@@ -5339,6 +5379,7 @@ fn place_unit(
         shield: Shield::default(),
         replica: None,
         projecting: None,
+        leech: None,
         caught: None,
         reloading: 0.0,
         theft: None,
@@ -9391,6 +9432,55 @@ pub fn open_crates(
     opened
 }
 
+/// What a leech takes from the vehicle it feeds on each second, the `ShieldHealth` its
+/// `Leech_B` gives for it: 2 an update. And how much of its vehicle's own side's fire it takes
+/// before it dies, its `Health` of 200.
+const LEECH_DRAIN: f32 = 2.0 * UPDATES_PER_SECOND;
+pub const LEECH_LIFE: f32 = 200.0;
+
+/// Has each leech feed on its vehicle, its own health going, as GAME.EXE's (0x55ec80): drained
+/// to nothing, the vehicle dies, to bring out a new leech.
+fn feed_leeches(units: &mut [Unit], dt: f32) {
+    for unit in units.iter_mut().filter(|u| u.alive) {
+        let Some(leech) = &mut unit.leech else {
+            continue;
+        };
+        unit.health -= LEECH_DRAIN * dt;
+        if unit.health <= 0.0 {
+            leech.drained = true;
+            unit.alive = false;
+            unit.selected = false;
+        }
+    }
+}
+
+/// Each vehicle a leech drained to death brings out a new leech, of the leech's side, where it
+/// stood and facing its way, as GAME.EXE's does.
+pub fn hatch_leeches(units: &mut Vec<Unit>, terrain: &Terrain, next_id: &mut u32) {
+    for i in 0..units.len() {
+        let host = units[i];
+        let Some(leech) = host.leech.filter(|leech| leech.drained && !host.alive) else {
+            continue;
+        };
+        units[i].leech = None;
+        let role = Role::TlLeech;
+        let side = (leech.owner, leech.color);
+        place_unit(
+            units,
+            terrain,
+            (host.x, host.z),
+            role,
+            role.weapon(),
+            side,
+            *next_id,
+        );
+        *next_id += 1;
+        if let Some(hatched) = units.last_mut() {
+            hatched.heading = host.heading;
+        }
+    }
+}
+
 /// How near an enemy soldier has to be for an elite Sardaukar to take its knife to him: its
 /// rules' own `MaxRange` of 5 tiles.
 const KNIFE_REACH: f32 = 5.0 * CELL_SIDE;
@@ -9513,6 +9603,7 @@ pub fn project_replicas(units: &mut Vec<Unit>, terrain: &Terrain, next_id: &mut 
 pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) {
     age_replicas(units, dt);
     draw_knives(units, teams);
+    feed_leeches(units, dt);
     for unit in units.iter_mut() {
         // What a worm has caught goes nowhere and does nothing, whatever it is told.
         if unit.caught.is_some() {
@@ -16645,5 +16736,40 @@ mod tests {
             "commented out in its rules"
         );
         assert_eq!(machine(Role::HkAssault, Faction::Harkonnen), 0.0);
+    }
+
+    #[test]
+    fn a_vehicle_drained_by_its_leech_dies_and_brings_out_a_new_leech_of_the_leechs_side() {
+        let terrain = open_ground();
+        let mut tank = unit_at(MAP_MIDDLE_X, 2263.0, UnitKind::Vehicle);
+        (tank.role, tank.owner, tank.health, tank.heading) = (Role::HkAssault, 1, 100.0, 0.7);
+        tank.leech = Some(Leech {
+            owner: 0,
+            color: TeamColor::Red,
+            life: LEECH_LIFE,
+            drained: false,
+        });
+        let mut units = vec![tank];
+        // 100 health at 50 a second.
+        advance(&mut units, terrain, &[0, 1], 1.9);
+        assert!(units[0].alive);
+        advance(&mut units, terrain, &[0, 1], 0.2);
+        assert!(!units[0].alive);
+        let mut next_id = 5;
+        hatch_leeches(&mut units, terrain, &mut next_id);
+        let hatched = units[1];
+        assert_eq!(
+            (hatched.role, hatched.owner, hatched.color),
+            (Role::TlLeech, 0, TeamColor::Red)
+        );
+        assert_eq!(
+            (hatched.x, hatched.z, hatched.heading),
+            (units[0].x, units[0].z, 0.7)
+        );
+        assert_eq!(next_id, 6);
+        hatch_leeches(&mut units, terrain, &mut next_id);
+        assert_eq!(units.len(), 2, "once");
+        assert_eq!(Role::TlLeech.made_in(), Some(Role::TlFleshVat));
+        assert!(Role::TlLeech.needs_upgraded_maker());
     }
 }

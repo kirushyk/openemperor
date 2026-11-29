@@ -741,6 +741,7 @@ impl Ally {
             Ally::Ix => Some(Role::IxProjector),
             Ally::Fremen => Some(Role::FrAdvFremen),
             Ally::Sardaukar => Some(Role::ImAdvSardaukar),
+            Ally::Tleilaxu => Some(Role::TlLeech),
             _ => None,
         }
     }
@@ -6183,6 +6184,7 @@ impl Game {
             self.combat.drop_bombs(&eye, terrain);
         }
         units::project_replicas(&mut self.units, terrain, &mut self.next_unit_id);
+        units::hatch_leeches(&mut self.units, terrain, &mut self.next_unit_id);
         // Shields going down and coming up are heard, and replicas coming.
         for unit in &mut self.units {
             if unit.shield.flipped {
@@ -12593,7 +12595,11 @@ mod tests {
             if let Some(upgraded) = ally.upgraded_unit() {
                 assert!(matches!(
                     upgraded,
-                    Role::GuNiabTank | Role::IxProjector | Role::FrAdvFremen | Role::ImAdvSardaukar
+                    Role::GuNiabTank
+                        | Role::IxProjector
+                        | Role::FrAdvFremen
+                        | Role::ImAdvSardaukar
+                        | Role::TlLeech
                 ));
                 assert_eq!(upgraded.made_in(), Some(building));
                 assert!(upgraded.needs_upgraded_maker());

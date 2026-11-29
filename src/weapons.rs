@@ -10,9 +10,9 @@ use std::f32::consts::{PI, TAU};
 
 use crate::units::{
     Armour, BURNS_PAST, CANNON_HEIGHT, CANNON_SIDES, CONSTRUCTION_DOWN, CONSTRUCTION_UP, Debris,
-    Point, REPLICA_BULLET_DAMAGE, ROCKET_SIDES, Role, SMOKES_PAST, TUBE_HEIGHT, Target,
-    UPDATES_PER_SECOND, Unit, UnitKind, Wound, are_enemies, are_friends, distance, substeps,
-    turn_between,
+    LEECH_LIFE, Leech, Point, REPLICA_BULLET_DAMAGE, ROCKET_SIDES, Role, SMOKES_PAST, TUBE_HEIGHT,
+    Target, UPDATES_PER_SECOND, Unit, UnitKind, Wound, are_enemies, are_friends, distance,
+    substeps, turn_between,
 };
 
 /// A unit with nothing in range looks again this often, in seconds.
@@ -309,6 +309,8 @@ pub enum WeaponKind {
     Repair,
     /// The Ordos deviator's gas, flying straight: what it hits fights for its side a while.
     Deviate,
+    /// The Tleilaxu leech's `Leech_B`, lobbed: a leech that feeds on the vehicle it lands on.
+    Leech,
     /// A sonic wave, the sonic tank's and the Fedaykin's: `Continuous`, it flies straight to
     /// its range and hurts everyone it passes through.
     Sonic,
@@ -338,6 +340,7 @@ impl WeaponKind {
             WeaponKind::Gas => 3.0,
             WeaponKind::Deviate => 8.0,
             WeaponKind::Sonic => 10.0,
+            WeaponKind::Leech => 7.0,
             // The original's repair vehicle reaches only what comes to it.
             WeaponKind::Repair => return 135.8,
             WeaponKind::Bomb | WeaponKind::Unarmed => 0.0,
@@ -444,6 +447,7 @@ impl WeaponKind {
             WeaponKind::Repair => 0.4,
             WeaponKind::Deviate => 6.0,
             WeaponKind::Sonic => 45.0 / UPDATES_PER_SECOND,
+            WeaponKind::Leech => 30.0 / UPDATES_PER_SECOND,
             WeaponKind::Bomb | WeaponKind::Unarmed => RETARGET_SECONDS,
         }
     }
@@ -499,6 +503,8 @@ impl WeaponKind {
             WeaponKind::Deviate => Bullet::new(250, Deviate, 150).flies(16.0, 0.0),
             // The sonic tank's `Sound_B`.
             WeaponKind::Sonic => Bullet::new(900, Sound, 45).flies(20.0, 0.0).friendly(50),
+            // `Leech_B`'s `Damage` is what it does to what it cannot feed on.
+            WeaponKind::Leech => Bullet::new(100, Whole, 30),
             WeaponKind::Repair | WeaponKind::Unarmed => Bullet::new(0, Whole, 30),
         }
     }
@@ -2829,7 +2835,11 @@ impl Combat {
                 }
                 units[i].second_tube = !units[i].second_tube;
             }
-            WeaponKind::Mortar | WeaponKind::Bombard | WeaponKind::Siege | WeaponKind::Cistern => {
+            WeaponKind::Mortar
+            | WeaponKind::Bombard
+            | WeaponKind::Siege
+            | WeaponKind::Cistern
+            | WeaponKind::Leech => {
                 let flat = (to.0 - from.0).hypot(to.2 - from.2);
                 let (speed, arc) = match weapon {
                     WeaponKind::Bombard => (BOMBARD_SPEED, BOMBARD_ARC),
@@ -3295,6 +3305,12 @@ impl Combat {
             } else {
                 shell.landing
             };
+            if shell.weapon == WeaponKind::Leech {
+                land_leech(units, landing, shell.shooter, teams);
+                let (bx, by, bz) = shell.position_at((shell.elapsed - 0.05).max(0.0));
+                self.hit_effect(landing, direction_to((bx, by, bz), landing), shell.gun());
+                continue;
+            }
             let blast_radius = shell.shooter.bullet.blast.unwrap_or(SHELL_BLAST_RADIUS);
             // An inkvine catapult's shell burns, its `InkVine_B` being `Burnt`.
             let wound = if shell.shooter.gun.role == Role::HkInkVine {
@@ -3459,6 +3475,34 @@ fn hit(units: &mut [Unit], victim: usize, weapon: WeaponKind, shooter: Shooter, 
     harm(units, victim, damage, shooter, teams);
 }
 
+/// A leech come down: on the vehicle it lands on, if that is an enemy's it can feed on, it
+/// takes hold, harming it no more for now, as GAME.EXE's `Leech` bullet does; what it cannot
+/// feed on, it hurts by its `Damage`.
+fn land_leech(units: &mut [Unit], at: Point, shooter: Shooter, teams: &[usize]) {
+    let struck = (0..units.len())
+        .filter(|&i| units[i].alive && !units[i].kind.flies())
+        .filter(|&i| distance(at, units[i].center()) <= units[i].radius() + MISSILE_FUSE)
+        .min_by(|&a, &b| {
+            distance(at, units[a].center()).total_cmp(&distance(at, units[b].center()))
+        });
+    let Some(index) = struck else {
+        return;
+    };
+    if !are_enemies(teams, shooter.owner, units[index].owner) {
+        return;
+    }
+    if units[index].can_be_leeched() {
+        units[index].leech = Some(Leech {
+            owner: shooter.owner,
+            color: shooter.color,
+            life: LEECH_LIFE,
+            drained: false,
+        });
+    } else {
+        hit(units, index, WeaponKind::Leech, shooter, teams);
+    }
+}
+
 /// How far to each side of its line a sonic wave reaches beyond touching: the rules give it no
 /// width, so ours is half a tile.
 const SONIC_HALF_WIDTH: f32 = CELL_SIDE / 2.0;
@@ -3493,6 +3537,15 @@ fn harm(units: &mut [Unit], victim: usize, damage: f32, shooter: Shooter, teams:
     if units[victim].is_replica() {
         units[victim].fade();
         return;
+    }
+    // Its own side's fire wears out the leech on it, which dies once it has taken its life.
+    if let Some(leech) = &mut units[victim].leech
+        && shooter.owner == units[victim].owner
+    {
+        leech.life -= damage;
+        if leech.life <= 0.0 {
+            units[victim].leech = None;
+        }
     }
     let was_alive = units[victim].alive;
     hurt(&mut units[victim], damage);
@@ -7829,5 +7882,72 @@ mod tests {
             "beyond his MaxRange of 5"
         );
         assert!(units[0].can_aim_at(100.0), "InfLaser_B is AntiAircraft");
+    }
+
+    /// A leech of the player's, red, and an enemy tank of blue 150 away.
+    fn leech_and_tank() -> [Unit; 2] {
+        let mut leech = Unit::for_test(0.0, 2715.0, UnitKind::Vehicle);
+        (leech.role, leech.weapon, leech.id, leech.color) =
+            (Role::TlLeech, WeaponKind::Leech, 1, TeamColor::Red);
+        let mut tank = Unit::for_test(150.0, 2715.0, UnitKind::Vehicle);
+        (tank.role, tank.weapon, tank.id, tank.owner) =
+            (Role::HkAssault, WeaponKind::Unarmed, 2, 1);
+        tank.health = tank.max_health();
+        [leech, tank]
+    }
+
+    #[test]
+    fn a_leech_lands_on_a_vehicle_and_feeds_on_it_unhurt_by_the_shot() {
+        let mut units = leech_and_tank();
+        let health = units[1].health;
+        let mut combat = Combat::default();
+        combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
+        assert_eq!(combat.shells.len(), 1, "lobbed, its Trajectory");
+        units[0].weapon = WeaponKind::Unarmed;
+        run(&mut combat, &mut units, 2.0);
+        let leech = units[1].leech.expect("it took hold");
+        assert_eq!((leech.owner, leech.color), (0, TeamColor::Red));
+        assert_eq!(units[1].health, health, "the shot itself does it no harm");
+        // Then 2 an update, its Leech_B's ShieldHealth.
+        crate::units::advance(&mut units, flat(), &TEAMS, 1.0);
+        assert!((health - units[1].health - 50.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_leech_on_a_soldier_or_a_buzzsaw_only_hurts_it() {
+        for (role, kind) in [
+            (Role::HkLightInf, UnitKind::Infantry),
+            (Role::HkBuzzsaw, UnitKind::Vehicle),
+        ] {
+            let [leech, mut other] = leech_and_tank();
+            (other.role, other.kind) = (role, kind);
+            other.health = other.max_health();
+            let health = other.health;
+            let mut units = [leech, other];
+            {
+                let (at, shooter) = (units[1].center(), Shooter::of(&units[0]));
+                land_leech(&mut units, at, shooter, &TEAMS);
+            }
+            assert!(units[1].leech.is_none(), "{role:?}");
+            assert!(units[1].health < health, "{role:?} takes Leech_B's Damage");
+        }
+    }
+
+    #[test]
+    fn its_own_sides_fire_frees_a_vehicle_of_its_leech() {
+        let mut units = leech_and_tank();
+        {
+            let (at, shooter) = (units[1].center(), Shooter::of(&units[0]));
+            land_leech(&mut units, at, shooter, &TEAMS);
+        }
+        let mut friend = units[1];
+        (friend.id, friend.weapon) = (3, WeaponKind::Cannon);
+        let mut units = [units[0], units[1], friend];
+        // Two Assault cannon shots, 2 x 300 at Light's... enough to pass its Health of 200.
+        for _ in 0..3 {
+            let shooter = Shooter::of(&units[2]);
+            hit(&mut units, 1, WeaponKind::Cannon, shooter, &TEAMS);
+        }
+        assert!(units[1].leech.is_none());
     }
 }

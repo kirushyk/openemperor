@@ -8,9 +8,10 @@ use crate::hud::{
     UPGRADE_BUTTON, WAYPOINT_BUTTON,
 };
 use crate::maps;
-use crate::mission::{self, Script, Token};
+use crate::mission::{self, Script};
 use crate::platform::{Event, Key, Modifier};
 use crate::strategy::Strategy;
+use crate::tok::Token;
 use crate::units::{self, Facing, Role, Unit, UnitKind};
 use crate::weapons::OVERKILL_BLOWS_APART;
 use crate::weapons::{Combat, Made, Noise, Show, Superweapon};

@@ -6,6 +6,7 @@
 use crate::archive;
 use crate::game::{Faction, Said, Speech};
 use crate::music::{self, Track};
+use crate::tok;
 use crate::units::{self, Role};
 use crate::video;
 use crate::weapons::Superweapon;
@@ -21,16 +22,12 @@ const BAG: &str = "INSTALL/DATA/SFX/AUDIO.BAG";
 const DIALOG_BAG: &str = "INSTALL/DATA/DIALOG/DIALOG.BAG";
 /// The table of what is spoken, in the game's text: a mission's script names a line by its
 /// place among the entries of the table's `MISSION_MESSAGES` sections, the first being
-/// `FIRST_SPOKEN`; blank lines, comments, briefings and debriefings are not counted. Its names
+/// `tok::FIRST_SPOKEN`; blank lines, comments, briefings and debriefings are not counted. Its names
 /// are those of the recordings of `sounds.txt`, whose names in the bags leave off the
 /// language's letter.
 const TEXT_INDEX: &str = "\\data\\STRINGS0001.RFH";
 const TEXT_DATA: &str = "\\data\\STRINGS0001.RFD";
 const SPOKEN: &str = "E_Output_Pickup.txt";
-const FIRST_SPOKEN: u16 = 502;
-/// What the table's sections of what missions say start with, and what every section ends with.
-const MISSION_MESSAGES: &str = "MissionMessages";
-const SECTION_END: &str = "[END]";
 const RECORDINGS: &str = "\\data\\Sounds\\sounds.txt";
 const LANGUAGE: char = 'E';
 /// A house disc's bag of what is said in its missions.
@@ -184,7 +181,7 @@ pub fn load_house_dialog(discs: &[PathBuf]) {
 fn spoken_lines(cabinet: &Path) -> Option<(Vec<Option<String>>, Vec<Option<String>>)> {
     let index = archive::from_cabinet(cabinet, TEXT_INDEX)?;
     let data = archive::from_cabinet(cabinet, TEXT_DATA)?;
-    let spoken = crate::maps::utf16(&archive::read_in(&index, &data, SPOKEN)?);
+    let spoken = archive::utf16(&archive::read_in(&index, &data, SPOKEN)?);
     let recordings = archive::from_cabinet(cabinet, RECORDINGS)?;
     let recorded = recorded(&spoken, &String::from_utf8_lossy(&recordings));
     Some((recorded, written(&spoken)))
@@ -203,13 +200,13 @@ fn recorded(spoken: &str, recordings: &str) -> Vec<Option<String>> {
             })
         })
     };
-    mission_entries(spoken).map(recording).collect()
+    tok::mission_entries(spoken).map(recording).collect()
 }
 
 /// What each entry of a table of what is spoken that a mission's script can name says, as
 /// the table writes it after its name, between braces.
 fn written(spoken: &str) -> Vec<Option<String>> {
-    mission_entries(spoken)
+    tok::mission_entries(spoken)
         .map(|(_, text)| {
             let (_, text) = text.split_once('{')?;
             let (text, _) = text.rsplit_once('}')?;
@@ -218,39 +215,16 @@ fn written(spoken: &str) -> Vec<Option<String>> {
         .collect()
 }
 
-/// The entries of the sections of what missions say of a table of what is spoken, in order:
-/// each its name and what follows it.
-fn mission_entries(spoken: &str) -> impl Iterator<Item = (&str, &str)> {
-    let mut inside = false;
-    spoken
-        .lines()
-        .map(|line| {
-            let (id, rest) = line.split_once('\t').unwrap_or((line, ""));
-            (id.trim(), rest)
-        })
-        .filter(|(id, _)| !id.is_empty() && !id.starts_with(';'))
-        .filter(move |&(id, _)| {
-            if id.eq_ignore_ascii_case(MISSION_MESSAGES) {
-                inside = true;
-            } else if id.eq_ignore_ascii_case(SECTION_END) {
-                inside = false;
-            } else {
-                return inside;
-            }
-            false
-        })
-}
-
 /// What the line of speech a mission's script names by this number says, as the game's
 /// text writes it: "Mentat : Welcome Commander, …".
 pub fn mission_text(number: u16) -> Option<&'static str> {
-    let at = usize::from(number.checked_sub(FIRST_SPOKEN)?);
+    let at = usize::from(number.checked_sub(tok::FIRST_SPOKEN)?);
     SPOKEN_TEXTS.get()?.get(at)?.as_deref()
 }
 
 /// The line of speech a mission's script names by this number, from whichever disc has it.
 pub fn mission_line(number: u16) -> Option<Arc<Line>> {
-    let at = usize::from(number.checked_sub(FIRST_SPOKEN)?);
+    let at = usize::from(number.checked_sub(tok::FIRST_SPOKEN)?);
     let name = SPOKEN_LINES.get()?.get(at)?.as_ref()?.to_lowercase();
     let first = DIALOG_READ.get().into_iter();
     let houses = HOUSE_DIALOG.get().into_iter().flatten();
@@ -717,11 +691,11 @@ mod tests {
         let (lines, _) = spoken_lines(&disc.join(CABINET)).unwrap();
         // The two lines the Atreides' first mission says first, its Mentat's welcome.
         assert_eq!(
-            lines[usize::from(642 - FIRST_SPOKEN)].as_deref(),
+            lines[usize::from(642 - tok::FIRST_SPOKEN)].as_deref(),
             Some("KK-M680")
         );
         assert_eq!(
-            lines[usize::from(643 - FIRST_SPOKEN)].as_deref(),
+            lines[usize::from(643 - tok::FIRST_SPOKEN)].as_deref(),
             Some("KK-M682")
         );
         // The tutorial's welcome, past the blank lines and comment before it, and the other
@@ -729,7 +703,7 @@ mod tests {
         // before them.
         for (number, recording) in [(646, "UI-T000"), (901, "YK-M678"), (1098, "RA-M834")] {
             assert_eq!(
-                lines[usize::from(number - FIRST_SPOKEN)].as_deref(),
+                lines[usize::from(number - tok::FIRST_SPOKEN)].as_deref(),
                 Some(recording),
                 "{number}"
             );

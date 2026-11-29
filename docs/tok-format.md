@@ -400,7 +400,7 @@ left, where the script builds their base, and its `Primary` on the right, the Ha
 
 ## What we do with them
 
-`src/mission.rs` reads a `.tok` into its lines of tokens, and runs them: each line is a
+`src/tok.rs` reads a `.tok` into its lines of tokens, and `src/mission.rs` runs them: each line is a
 statement (an `if`, its end, a variable set, or a call), all of them run once an update with
 what is inside an `if` that does not hold left out, as the original's scripts are written to
 be run. The functions and keywords in the table above do what it says; the others do
@@ -418,3 +418,15 @@ beside the player, is the player's own here, as the battle has only two owners.
 A house's first battle in the campaign runs its start script (`ATStart.tok` for the
 Atreides): the battle starts with nothing but what the script puts down, the sides it makes
 are all the player's enemy, and its lines of speech play off the disc that has them.
+
+## Reading them as source
+
+`detok` prints a script as source: each function and keyword by its name above, each kind
+by its name in the rules, each line of speech by its id, and what an `if` or `else` holds
+indented. A number nothing names yet is left as it is, as `<tip 15>`.
+
+    cargo run --bin detok -- ATStart                # by its name on the disc
+    cargo run --bin detok -- path/to/ATStart.tok    # or a file
+    cargo run --bin detok -- --all scripts/         # every script, each as its .txt
+
+It reads the first disc at `/Volumes/EMPEROR1`, or the one `--disc` names.

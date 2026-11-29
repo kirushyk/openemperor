@@ -17,7 +17,7 @@ use crate::archive;
 use crate::battlefield::next_random;
 use crate::game::Faction;
 use crate::maps;
-use crate::mission::{self, Token};
+use crate::tok::{self, Token};
 use crate::xbf;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -41,7 +41,6 @@ const MISSIONS_DATA: &str = "\\data\\MISSIONS0001.RFD";
 const MODEL_INDEX: &str = "\\data\\MODEL0001.RFH";
 const MODEL_DATA: &str = "\\data\\MODEL0001.RFD";
 const RULES: &str = "Rules.txt";
-const KIND_LISTS: [&str; 2] = ["[BuildingTypes]", "[UnitTypes]"];
 /// The script of each house's first battle.
 const START_SCRIPTS: [(Faction, &str); 3] = [
     (Faction::Atreides, "ATStart.tok"),
@@ -213,11 +212,11 @@ fn read(disc: &Path) -> Option<Data> {
     let texts: Vec<String> = TEXTS
         .iter()
         .filter_map(|name| from(TEXT_INDEX, TEXT_DATA, name))
-        .map(|bytes| maps::utf16(&bytes))
+        .map(|bytes| archive::utf16(&bytes))
         .collect();
     let named = |id: &str| texts.iter().find_map(|text| maps::name_of(text, id));
     let spoken = from(TEXT_INDEX, TEXT_DATA, SPOKEN)
-        .map(|bytes| maps::utf16(&bytes))
+        .map(|bytes| archive::utf16(&bytes))
         .unwrap_or_default();
     let mut territories = territories(&campaign(CONNECTIONS)?, |n| named(&format!("#T{n}")));
     let scene = xbf::parse(&from(UI_INDEX, UI_DATA, SCENE)?)?;
@@ -236,7 +235,7 @@ fn read(disc: &Path) -> Option<Data> {
         .iter()
         .filter_map(|&(house, name)| {
             let script = from(MISSIONS_INDEX, MISSIONS_DATA, name)?;
-            Some((house, mission::read(&script)?))
+            Some((house, tok::read(&script)?))
         })
         .collect();
     // The missions the campaign lists, each with its script; their win and fail texts have
@@ -249,11 +248,11 @@ fn read(disc: &Path) -> Option<Data> {
         .filter_map(|line| line.trim().strip_suffix(".txt"))
         .filter_map(|name| {
             let script = from(MISSIONS_INDEX, MISSIONS_DATA, &format!("{name}.tok"))?;
-            Some((name.to_string(), mission::read(&script)?))
+            Some((name.to_string(), tok::read(&script)?))
         })
         .collect();
     let kinds = from(MODEL_INDEX, MODEL_DATA, RULES)
-        .map(|rules| kinds(&String::from_utf8_lossy(&rules)))
+        .map(|rules| tok::kinds(&String::from_utf8_lossy(&rules)))
         .unwrap_or_default();
     Some(Data {
         territories,
@@ -501,22 +500,6 @@ fn object_tips(texts: &[String]) -> Vec<String> {
 /// What the rules call the kind a script counts as this, if they have it.
 pub fn kind_name(kind: u16) -> Option<&'static str> {
     data()?.kinds.get(usize::from(kind)).map(String::as_str)
-}
-
-/// The kinds of the rules' lists of buildings and units, in the order of the file: the lists
-/// come several times, each adding to its own.
-fn kinds(rules: &str) -> Vec<String> {
-    let mut listing = false;
-    let mut kinds = Vec::new();
-    for line in rules.lines() {
-        let line = line.split("//").next().unwrap_or("").trim();
-        if line.starts_with('[') {
-            listing = KIND_LISTS.contains(&line);
-        } else if listing && let Some(kind) = line.split_whitespace().next() {
-            kinds.push(kind.to_string());
-        }
-    }
-    kinds
 }
 
 /// The territories out of their connections, a line for each listing the numbers, from 1, of
@@ -1570,15 +1553,11 @@ pub(crate) mod tests {
             .1;
         assert_eq!(script.len(), 754);
         assert_eq!(data.kinds[27], "ATConYard");
-        assert_eq!(
-            kinds("[UnitTypes]\nA\n[Other]\nB\n[UnitTypes]\nC // c\n"),
-            ["A", "C"]
-        );
         // Run on its own, the script puts down both bases at once and the Mentat speaks first;
         // the units it brings at its 49th update are a gift to a co-op game's second player,
         // and this is no co-op game.
         struct Written(i32, Vec<String>, Vec<String>, Vec<u16>, i32, Vec<String>);
-        impl mission::Battle for Written {
+        impl crate::mission::Battle for Written {
             fn now(&self) -> i32 {
                 self.0
             }
@@ -1615,7 +1594,7 @@ pub(crate) mod tests {
             fn pay(&mut self, _: i32, _: i32) {}
             fn win(&mut self) {}
         }
-        let mut script = mission::Script::new(script);
+        let mut script = crate::mission::Script::new(script);
         let mut written = Written(0, Vec::new(), Vec::new(), Vec::new(), 0, data.kinds.clone());
         script.run(&mut written);
         assert!(written.1.iter().any(|k| k == "ATConYard"));

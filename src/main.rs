@@ -20,6 +20,7 @@ mod render;
 #[cfg(target_os = "macos")]
 mod sounds;
 mod strategy;
+mod tok;
 mod units;
 #[cfg(target_os = "macos")]
 mod video;

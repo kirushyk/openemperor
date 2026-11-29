@@ -193,6 +193,17 @@ impl Entry {
     }
 }
 
+/// Text written as UTF-16 with its low bytes first, as the game's text files are.
+pub fn utf16(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
+        .trim_start_matches('\u{feff}')
+        .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

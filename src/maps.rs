@@ -3,7 +3,7 @@
 //! made of, in its own folder of the maps' data file. The campaign's maps come after them,
 //! for its battles, and show among the skirmish's only when asked for.
 
-use crate::archive::{self, Archive};
+use crate::archive::{self, Archive, utf16};
 use crate::battlefield;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -210,17 +210,6 @@ pub fn name_of(text: &str, id: &str) -> Option<String> {
             .0;
         (key == id).then(|| name.trim().to_string())
     })
-}
-
-/// Text written as UTF-16 with its low bytes first, as the game's text files are.
-pub fn utf16(bytes: &[u8]) -> String {
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .collect();
-    String::from_utf16_lossy(&units)
-        .trim_start_matches('\u{feff}')
-        .to_string()
 }
 
 #[cfg(test)]

@@ -169,8 +169,24 @@ const INF_ROCK_RANGE_BONUS: f32 = 2.0;
 /// blows itself up: well inside its blast.
 const BOMB_MARGIN: f32 = 16.0;
 /// Seconds what the deviator's gas hits fights for the deviator's side: the rules'
-/// `DeviateDuration` of 400 updates.
-const DEVIATE_SECONDS: f32 = 16.0;
+/// `DeviateDuration`. They give it twice in `[General]`, 400 and then 500 updates, and GAME.EXE
+/// keeps the last it reads.
+const DEVIATE_SECONDS: f32 = 500.0 / UPDATES_PER_SECOND;
+/// How much of a shield comes back each second: the rules' `CanSelfRepairShield` of 1 an
+/// update, for each of the kinds that have one.
+const SHIELD_REPAIR: f32 = UPDATES_PER_SECOND;
+/// Seconds a projector's replica takes to come into sight, its rules' `ReplicaProjectionTime`
+/// of 20 updates, and to fade away, `ReplicaVanishTime` of 5; and how long it lasts, the
+/// projector's `Lifespan` of 6000.
+pub const REPLICA_APPEARS_SECONDS: f32 = 20.0 / UPDATES_PER_SECOND;
+pub const REPLICA_FADES_SECONDS: f32 = 5.0 / UPDATES_PER_SECOND;
+pub const REPLICA_LIFESPAN_SECONDS: f32 = 6000.0 / UPDATES_PER_SECOND;
+/// What a replica's shots do, whatever it fires: the rules' `ReplicaBulletDamage`, which they
+/// leave at GAME.EXE's 100.
+pub const REPLICA_BULLET_DAMAGE: f32 = 100.0;
+/// How far ahead of a deployed projector, along +z where it faces, its replicas stand: 4 tiles,
+/// as GAME.EXE puts them from the projector's tiles.
+const REPLICA_AHEAD: f32 = 4.0 * CELL_SIDE;
 /// Seconds what the Atreides' hawk strikes flees the battle, and what the Ordos' lightning
 /// strikes turns on its own side: the rules' `HawkStrikeDuration` of 500 updates and
 /// `LightningDuration` of 300.
@@ -568,13 +584,14 @@ const SUB_HOUSE_SMALL: [Level; 3] = harder_then_armoured([4, 8, 16]);
 const SARDAUKAR: [Level; 3] = harder_then_armoured([6, 16, 32]);
 const FREMEN: [Level; 3] = harder_then_armoured([4, 14, 28]);
 const GU_NIAB_TANK: [Level; 3] = harder_then_armoured([18, 20, 40]);
-/// What the NIAB tank mends itself by each update from the first, its rules' `CanSelfRepair`.
-const NIAB_SELF_REPAIR: f32 = 1.0;
+/// What the NIAB tank, the deviator and the projector mend themselves by each update from the
+/// first, their rules' `CanSelfRepair`.
+const SELF_REPAIR: f32 = 1.0;
 const SM_QUAD: [Level; 3] = harder_then_armoured([6, 14, 28]);
 
 /// What killing one of these earns, the rules' `Score`, for those the rules name and that are
 /// no part of ours.
-const SCORES: [(&str, u32); 35] = [
+const SCORES: [(&str, u32); 34] = [
     ("HKFactoryFrigate", 3),
     ("ATFactoryFrigate", 3),
     ("ORFactoryFrigate", 3),
@@ -601,7 +618,6 @@ const SCORES: [(&str, u32); 35] = [
     ("CubScout", 1),
     ("ATMilitia", 2),
     ("ATSonicTank", 4),
-    ("ORDeviator", 4),
     ("StuntFrigate", 3),
     ("TLINFlyer", 3),
     ("GUScavenger", 3),
@@ -613,7 +629,7 @@ const SCORES: [(&str, u32); 35] = [
 ];
 
 /// Every role but the palaces, which are one a house.
-const ALL_ROLES: [Role; 64] = [
+const ALL_ROLES: [Role; 66] = [
     Role::AtInfantry,
     Role::Scout,
     Role::AtSniper,
@@ -678,6 +694,8 @@ const ALL_ROLES: [Role; 64] = [
     Role::IxInfiltrator,
     Role::GuMaker,
     Role::GuNiabTank,
+    Role::OrDeviator,
+    Role::IxProjector,
 ];
 
 /// Every kind there is: our roles, the props and scenery, and the extras.
@@ -843,7 +861,7 @@ struct ExtraKind {
 }
 
 #[rustfmt::skip]
-const EXTRAS: [ExtraKind; 49] = [
+const EXTRAS: [ExtraKind; 47] = [
     ExtraKind { rules_name: "INYak", name: "Yak", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakHauder", name: "Yak Hauler", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakRider", name: "Yak Rider", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
@@ -879,13 +897,11 @@ const EXTRAS: [ExtraKind; 49] = [
     ExtraKind { rules_name: "INTLWindtrap", name: "Windtrap", kind: UnitKind::Building, house: None, incidental: true, health: 1500.0, speed: 0.0, turn: 0.0, armour: Armour::Building, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (2, 2), roof: 70.0 },
     ExtraKind { rules_name: "IXMegaCannon", name: "Mega Cannon", kind: UnitKind::Tower, house: None, incidental: false, health: 2700.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (4, 4), roof: 20.0 },
     ExtraKind { rules_name: "IXWall", name: "Wall", kind: UnitKind::Building, house: None, incidental: false, health: 2000.0, speed: 0.0, turn: 0.0, armour: Armour::Building, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "IXProjector", name: "Projector", kind: UnitKind::Vehicle, house: None, incidental: false, health: 1000.0, speed: 14.0, turn: 0.1, armour: Armour::Light, view: 4.0, crushes: false, weapon: WeaponKind::Bullet, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "IXRefinery", name: "Ix Refinery", kind: UnitKind::Building, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Building, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (11, 10), roof: 80.0 },
     ExtraKind { rules_name: "IXScientist", name: "Ix Scientist", kind: UnitKind::Infantry, house: None, incidental: false, health: 700.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "IXSlave", name: "Slave", kind: UnitKind::Infantry, house: None, incidental: false, health: 300.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "IXWindtrap", name: "Windtrap", kind: UnitKind::Building, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Building, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (2, 2), roof: 70.0 },
     ExtraKind { rules_name: "ORAATrooper", name: "AA Trooper", kind: UnitKind::Infantry, house: Some(Faction::Ordos), incidental: false, health: 300.0, speed: 4.0, turn: 0.2, armour: Armour::None, view: 8.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "ORDeviator", name: "Deviator", kind: UnitKind::Vehicle, house: Some(Faction::Ordos), incidental: false, health: 1300.0, speed: 8.0, turn: 0.05, armour: Armour::Light, view: 4.0, crushes: false, weapon: WeaponKind::Deviate, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "SMQuad", name: "Quad", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1000.0, speed: 6.0, turn: 0.175, armour: Armour::Light, view: 4.0, crushes: false, weapon: WeaponKind::TowerRockets, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "StuntATADVCarryall", name: "Carryall", kind: UnitKind::Vehicle, house: Some(Faction::Atreides), incidental: false, health: 900.0, speed: 17.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "TLINGreenhouse", name: "Greenhouse", kind: UnitKind::Building, house: None, incidental: true, health: 10.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 0.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (4, 4), roof: 80.0 },
@@ -1177,6 +1193,11 @@ pub enum Role {
     /// The Guild's hover tank: an electrical bolt, and deployed, a portal that takes it
     /// anywhere on the map.
     GuNiabTank,
+    /// House Ordos's shielded machine, whose gas has what it hits fight for its side a while.
+    OrDeviator,
+    /// The house of Ix's machine: a machine gun on the move, and deployed, it projects
+    /// replicas of the units it is sent at.
+    IxProjector,
 }
 
 /// What a unit is made of, as the original's `[ArmourTypes]`, in its order: each warhead
@@ -1286,6 +1307,41 @@ pub enum Teleport {
     Arriving(f32),
     /// Come through, it cannot be used again for this many seconds more.
     Asleep(f32),
+}
+
+/// How much of its shield one that has one has lost, of its rules' `ShieldHealth`, and whether
+/// the shield is up. It starts whole and up.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Shield {
+    pub spent: f32,
+    pub down: bool,
+    /// Whether it has just gone down or come up, and is still to be heard doing so.
+    pub flipped: bool,
+}
+
+/// A projector's replica of a unit: the projector that made it, by id, how it looks, how far it
+/// is with coming into sight or fading away, and how long it has left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Replica {
+    pub projector: u32,
+    /// The colours it is drawn in: those of what it copies, as GAME.EXE's replica answers
+    /// what it copies' house for its looks.
+    pub looks: TeamColor,
+    pub phase: Projection,
+    /// Seconds more it lasts, shown as its health.
+    pub left: f32,
+    /// Whether it has just come and is still to be heard doing so.
+    pub fresh: bool,
+}
+
+/// How far a replica is with coming into sight or fading away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Projection {
+    /// Coming into sight, this many seconds in.
+    Appearing(f32),
+    Steady,
+    /// Fading away, this many seconds in, to be gone at the end.
+    Fading(f32),
 }
 
 /// How long a NIAB tank takes going into its portal and coming out, as its model's "Enter
@@ -1478,7 +1534,9 @@ impl Role {
             | Role::AtMinotaurus
             | Role::IxInfiltrator
             | Role::GuMaker
-            | Role::GuNiabTank => UnitKind::Vehicle,
+            | Role::GuNiabTank
+            | Role::OrDeviator
+            | Role::IxProjector => UnitKind::Vehicle,
             Role::AdvCarryall
             | Role::Carryall
             | Role::HkAdp
@@ -1584,6 +1642,8 @@ impl Role {
             Role::IxInfiltrator => "Ixian Infiltrator",
             Role::GuMaker => "Guild Maker",
             Role::GuNiabTank => "NIAB Tank",
+            Role::OrDeviator => "Deviator",
+            Role::IxProjector => "Projector",
         }
     }
 
@@ -1629,7 +1689,8 @@ impl Role {
             Role::ImSardaukar => WeaponKind::Bullet,
             Role::TlContaminator => WeaponKind::Pistol,
             Role::GuMaker => WeaponKind::Mortar,
-            Role::GuNiabTank => WeaponKind::Bullet,
+            Role::GuNiabTank | Role::IxProjector => WeaponKind::Bullet,
+            Role::OrDeviator => WeaponKind::Deviate,
             Role::AtSniper => WeaponKind::Sniper,
             Role::Engineer | Role::AtKindjal => WeaponKind::Pistol,
             Role::HkAssault => WeaponKind::Cannon,
@@ -1718,6 +1779,8 @@ impl Role {
             Role::ImSardaukar => 900.0,
             Role::TlContaminator | Role::GuMaker | Role::Wall => 1000.0,
             Role::GuNiabTank => 3000.0,
+            Role::OrDeviator => 1300.0,
+            Role::IxProjector => 1000.0,
             Role::Prop(prop) => prop.health(),
             Role::Windtrap => 1500.0,
             Role::HkAssault => 2400.0,
@@ -1813,7 +1876,8 @@ impl Role {
             | Role::HkDevastator
             | Role::HkAssault
             | Role::AtMinotaurus
-            | Role::OrKobra => 4,
+            | Role::OrKobra
+            | Role::OrDeviator => 4,
             _ => 0,
         }
     }
@@ -1853,12 +1917,13 @@ impl Role {
             Role::FrFremen | Role::FrAdvFremen => &FREMEN,
             Role::GuMaker => &SARDAUKAR,
             Role::GuNiabTank => &GU_NIAB_TANK,
+            Role::OrDeviator => &OR_DEVIATOR,
+            Role::IxProjector => &SUB_HOUSE_SMALL,
             Role::Extra(extra) => match extra.rules_name() {
                 "ORAATrooper" => &OR_MORTAR,
                 "ATGeneral" | "DukeAchillus" => &GENERAL,
                 "ATSonicTank" => &AT_SONIC_TANK,
-                "ORDeviator" => &OR_DEVIATOR,
-                "TLLeech" | "IXProjector" => &SUB_HOUSE_SMALL,
+                "TLLeech" => &SUB_HOUSE_SMALL,
                 "IMTank" => &HK_TANK,
                 "IMADVSardaukar" => &SARDAUKAR,
                 "GUNIAP" => &AT_ADP,
@@ -1923,6 +1988,8 @@ impl Role {
             Role::IxInfiltrator => 7.0,
             Role::GuMaker => 4.0,
             Role::GuNiabTank => 12.0,
+            Role::OrDeviator => 8.0,
+            Role::IxProjector => 14.0,
             Role::Engineer
             | Role::AtKindjal
             | Role::HkLightInf
@@ -1958,8 +2025,8 @@ impl Role {
             Role::AtMongoose | Role::HkBuzzsaw | Role::OrEits => 0.2,
             Role::OrAdp | Role::HkAdp => 0.2,
             Role::HkDevastator | Role::AtMinotaurus | Role::Harvester => 0.15,
-            Role::OrLaserTank | Role::Carryall | Role::AdvCarryall => 0.1,
-            Role::OrApc | Role::AtOrni | Role::AtAdp | Role::HkGunship => 0.05,
+            Role::OrLaserTank | Role::Carryall | Role::AdvCarryall | Role::IxProjector => 0.1,
+            Role::OrApc | Role::AtOrni | Role::AtAdp | Role::HkGunship | Role::OrDeviator => 0.05,
             Role::Extra(extra) => extra.kind().turn,
             _ => 0.175,
         };
@@ -2002,6 +2069,9 @@ impl Role {
             Role::GuMaker => 15.0,
             // The original's 720, against a Devastator's 648.
             Role::GuNiabTank => 50.0,
+            // Their 648, as a Devastator's, and 589.
+            Role::OrDeviator => 45.0,
+            Role::IxProjector => 41.0,
             Role::Outpost => 20.0,
             Role::Barracks => 15.0,
             Role::Factory | Role::Hanger => 20.0,
@@ -2073,17 +2143,22 @@ impl Role {
             Role::IxInfiltrator => 500,
             Role::GuMaker => 1000,
             Role::GuNiabTank => 2000,
+            Role::OrDeviator => 950,
+            Role::IxProjector => 1500,
         }
     }
 
     /// What else its builder must have standing besides a construction yard, as the original's
     /// `Rules.txt` has it: armed towers a barracks, a hangar a factory, a landing pad a hangar,
     /// a mini-house's main building a factory, or one that trains soldiers a barracks. A palace
-    /// needs a starport, and a starport a hangar. Of what is made, the Devastator and the
-    /// Atreides and Ordos air defence platforms need a starport, their `SecondaryBuilding`.
+    /// needs a starport, and a starport a hangar. Of what is made, the Devastator, the deviator
+    /// and the Atreides and Ordos air defence platforms need a starport, their
+    /// `SecondaryBuilding`.
     pub fn needs(self) -> Option<Role> {
         match self {
-            Role::HkDevastator | Role::AtAdp | Role::OrAdp => Some(Role::Starport),
+            Role::HkDevastator | Role::AtAdp | Role::OrAdp | Role::OrDeviator => {
+                Some(Role::Starport)
+            }
             Role::TlFleshVat | Role::IxResCentre | Role::GuPalace | Role::Hanger => {
                 Some(Role::Factory)
             }
@@ -2249,6 +2324,7 @@ impl Role {
                 | Role::OrEits
                 | Role::AdvCarryall
                 | Role::GuNiabTank
+                | Role::IxProjector
         )
     }
 
@@ -2319,7 +2395,19 @@ impl Role {
                 | Role::OrEits
                 | Role::IxInfiltrator
                 | Role::GuNiabTank
+                | Role::IxProjector
         )
+    }
+
+    /// How much its shield takes, the rules' `ShieldHealth`, for the kinds with one: House
+    /// Ordos's deviator, laser tank and APC.
+    pub fn shield_health(self) -> Option<f32> {
+        match self {
+            Role::OrDeviator => Some(800.0),
+            Role::OrApc => Some(500.0),
+            Role::OrLaserTank => Some(300.0),
+            _ => None,
+        }
     }
 
     /// Whether a building of this house can make it. Every barracks makes scouts and
@@ -2343,7 +2431,8 @@ impl Role {
             | Role::OrKobra
             | Role::OrApc
             | Role::OrAdp
-            | Role::OrEits => house == Faction::Ordos,
+            | Role::OrEits
+            | Role::OrDeviator => house == Faction::Ordos,
             Role::Palace(of) => house == of,
             Role::HkAssault
             | Role::HkBuzzsaw
@@ -2378,14 +2467,16 @@ impl Role {
     pub fn radius(self) -> f32 {
         match self {
             // The biggest machines take three tiles across.
-            Role::Mcv | Role::Harvester | Role::OrKobra | Role::Carryall | Role::AdvCarryall => {
-                CELL_SIDE * 1.5
-            }
+            Role::Mcv
+            | Role::Harvester
+            | Role::OrKobra
+            | Role::Carryall
+            | Role::AdvCarryall
+            | Role::IxProjector => CELL_SIDE * 1.5,
             Role::Refinery => 126.7,
             // Extras of the rules' `Size` 3, as big as a harvester.
             Role::Extra(extra)
-                if ["IXProjector", "StuntATADVCarryall", "FakeHarvester"]
-                    .contains(&extra.rules_name()) =>
+                if ["StuntATADVCarryall", "FakeHarvester"].contains(&extra.rules_name()) =>
             {
                 CELL_SIDE * 1.5
             }
@@ -2602,7 +2693,9 @@ impl Role {
                     rows as f32 * CELL_SIDE,
                 ]
             }
-            Role::Extra(_) | Role::GuNiabTank => [1.0, 1.0, 1.0],
+            Role::Extra(_) | Role::GuNiabTank | Role::OrDeviator | Role::IxProjector => {
+                [1.0, 1.0, 1.0]
+            }
             Role::Prop(prop) => {
                 let (cols, rows) = prop.plot_size(house);
                 [
@@ -2752,7 +2845,12 @@ impl Role {
             // Risen, with its gun out.
             Role::OrGasTurret => [1.0, 0.645, 1.0],
             Role::OrPopUpTurret => [1.0, 0.63, 1.0],
-            Role::Wall | Role::Prop(_) | Role::Extra(_) | Role::GuNiabTank => [1.0, 1.0, 1.0],
+            Role::Wall
+            | Role::Prop(_)
+            | Role::Extra(_)
+            | Role::GuNiabTank
+            | Role::OrDeviator
+            | Role::IxProjector => [1.0, 1.0, 1.0],
             Role::Windtrap => [1.0, 1.4, 1.0],
             // The plain block drawn for a building with no model of its own.
             Role::Starport => [2.2, 0.86, 1.824],
@@ -2915,7 +3013,7 @@ impl Role {
             (Role::FrFremen, _) => Some(Role::FrCamp),
             (Role::ImSardaukar, _) => Some(Role::ImBarracks),
             (Role::TlContaminator, _) => Some(Role::TlFleshVat),
-            (Role::IxInfiltrator, _) => Some(Role::IxResCentre),
+            (Role::IxInfiltrator | Role::IxProjector, _) => Some(Role::IxResCentre),
             (Role::GuMaker | Role::GuNiabTank, _) => Some(Role::GuPalace),
             (_, UnitKind::Infantry) => Some(Role::Barracks),
             (_, UnitKind::Vehicle) => Some(Role::Factory),
@@ -3026,7 +3124,7 @@ pub const CONSTRUCTION_SECONDS: f32 = 1.0;
 /// Where the nozzle of a carryall's right jet is, as [along, up, across] on its model: at the
 /// back of the jet on the end of the middle wing. The left one is across from it.
 pub const CARRYALL_JET_NOZZLE: [f32; 3] = [-0.2, 0.12, 0.4];
-/// The way an MCV faces to deploy: the map's left-bottom edge.
+/// The way an MCV faces to deploy, and a projector: along +z, to the map's left-bottom edge.
 const MCV_DEPLOY_HEADING: f32 = FRAC_PI_2;
 /// Where an MCV's drill is hinged, as [along, up].
 pub const MCV_DRILL_PIVOT: [f32; 2] = [1.0, 0.6];
@@ -3421,6 +3519,12 @@ pub struct Unit {
     pub deployment: Deployment,
     /// How far a NIAB tank is with going through its portal.
     pub teleport: Teleport,
+    /// How its shield is, for the kinds with one.
+    pub shield: Shield,
+    /// For a projector's replica, all that makes it one.
+    pub replica: Option<Replica>,
+    /// For a deployed projector, the unit it was sent at, by id, to project a replica of.
+    pub projecting: Option<u32>,
     /// Seconds since a worm coming up from below caught it: it stands still where it is,
     /// sinking, until the worm swallows it.
     pub caught: Option<f32>,
@@ -3731,6 +3835,7 @@ impl Unit {
             (Role::FrAdvFremen, WeaponKind::Sniper) => Some(5.0),
             (Role::GuMaker, WeaponKind::Mortar) => Some(9.0),
             (Role::GuNiabTank, WeaponKind::Bullet) => Some(9.0),
+            (Role::IxProjector, WeaponKind::Bullet) => Some(5.0),
             (Role::Extra(extra), WeaponKind::Missile) if extra.rules_name() == "GUNIAP" => {
                 Some(7.0)
             }
@@ -3754,17 +3859,126 @@ impl Unit {
         range * (1.0 + extra / 100.0) + rock
     }
 
+    /// Whether the deviator's gas can turn it, as the rules' `CanBeDeviated`: a machine, but
+    /// not the Tleilaxu leech nor the Guild maker, nor a replica. They give
+    /// `CanBeDeviated = FALSE` to every soldier, and the gas only hurts buildings.
+    pub fn can_be_deviated(&self) -> bool {
+        self.kind == UnitKind::Vehicle
+            && !self.is_replica()
+            && self.role != Role::GuMaker
+            && !matches!(self.role, Role::Extra(extra) if extra.rules_name() == "TLLeech")
+    }
+
     /// Turns it to fight for another side for the rules' `DeviateDuration`, as the deviator's
     /// gas does; hit again meanwhile, the time starts over, and it still goes back to whose it
-    /// was at first. It drops what it was doing.
+    /// was at first. Turned by its own side's gas, it is home for good. It drops what it was
+    /// doing.
     pub fn deviate(&mut self, (owner, color): (usize, TeamColor)) {
         let first = self
             .deviated
             .map_or((self.owner, self.color), |(o, c, _)| (o, c));
-        self.deviated = Some((first.0, first.1, DEVIATE_SECONDS));
+        self.deviated = (owner != first.0).then_some((first.0, first.1, DEVIATE_SECONDS));
         (self.owner, self.color) = (owner, color);
         self.stand_down();
         self.selected = false;
+    }
+
+    /// Takes harm on its shield, if its kind has one and it is up: all of it, as GAME.EXE's
+    /// shield takes even the hit that breaks it. What is out to destroy it whatever it is goes
+    /// through. Returns whether the shield took it.
+    pub fn shield_takes(&mut self, harm: f32) -> bool {
+        let Some(whole) = self.role.shield_health() else {
+            return false;
+        };
+        if self.shield.down || !harm.is_finite() {
+            return false;
+        }
+        if whole - self.shield.spent > harm {
+            self.shield.spent += harm;
+        } else {
+            self.shield = Shield {
+                spent: whole,
+                down: true,
+                flipped: true,
+            };
+        }
+        true
+    }
+
+    /// How much of its shield it has, as a share of a whole one, and whether that is up: none
+    /// for a kind with no shield.
+    pub fn shield_share(&self) -> Option<(f32, bool)> {
+        let whole = self.role.shield_health()?;
+        Some((1.0 - self.shield.spent / whole, !self.shield.down))
+    }
+
+    /// Wins back its shield bit by bit, `CanSelfRepairShield`, and puts it up once it is whole
+    /// again.
+    fn mend_shield(&mut self, dt: f32) {
+        if self.role.shield_health().is_none() || self.is_replica() {
+            return;
+        }
+        self.shield.spent = (self.shield.spent - SHIELD_REPAIR * dt).max(0.0);
+        if self.shield.spent <= 0.0 && self.shield.down {
+            self.shield.down = false;
+            self.shield.flipped = true;
+        }
+    }
+
+    /// Whether it is a projector's replica of a unit.
+    pub fn is_replica(&self) -> bool {
+        self.replica.is_some()
+    }
+
+    /// Has a replica fade away, as GAME.EXE's does once it is hit, struck by a superweapon,
+    /// worn out, or left without its projector.
+    pub fn fade(&mut self) {
+        if let Some(replica) = &mut self.replica
+            && !matches!(replica.phase, Projection::Fading(_))
+        {
+            replica.phase = Projection::Fading(0.0);
+        }
+    }
+
+    /// The colours it is drawn in: its side's, or for a replica, those of what it copies.
+    pub fn looks(&self) -> TeamColor {
+        self.replica.map_or(self.color, |replica| replica.looks)
+    }
+
+    /// How big it is drawn, against its own size: a replica swells up past that as it comes,
+    /// then settles to it, and shrinks away as it fades, as GAME.EXE scales it, by the sine of
+    /// half again the way through, a quarter turn at its end.
+    pub fn projection_scale(&self) -> f32 {
+        let through = match self.replica.map(|replica| replica.phase) {
+            Some(Projection::Appearing(since)) => since / REPLICA_APPEARS_SECONDS,
+            Some(Projection::Fading(since)) => 1.0 - since / REPLICA_FADES_SECONDS,
+            _ => return 1.0,
+        };
+        let swell = |through: f32| (1.5 * through.clamp(0.0, 1.0) * FRAC_PI_2).sin();
+        swell(through) / swell(1.0) + 0.01
+    }
+
+    /// The share of its health it has left, as its health bar shows it: for a replica, the
+    /// share of its life, as GAME.EXE gives it its `Lifespan` for health.
+    pub fn health_share(&self) -> f32 {
+        match self.replica {
+            Some(replica) => replica.left / REPLICA_LIFESPAN_SECONDS,
+            None => self.health / self.max_health(),
+        }
+    }
+
+    /// Whether it could project a replica of this, as GAME.EXE's projector checks: a deployed
+    /// projector, of another unit that is a machine or a soldier, not flying, and not a
+    /// replica. The rules' only units not `Projectable`, the carryall and the worms, fly or
+    /// are no units of ours.
+    pub fn can_project(&self, other: &Unit) -> bool {
+        self.role == Role::IxProjector
+            && self.alive
+            && self.deployed
+            && other.alive
+            && other.id != self.id
+            && matches!(other.kind, UnitKind::Vehicle | UnitKind::Infantry)
+            && !other.is_replica()
     }
 
     /// Whether a palace's superweapon has it in its power: its owner cannot tell it anything.
@@ -3776,7 +3990,9 @@ impl Unit {
     /// the hawk's mark (`HawkEffect`): what moves, and not a building or a tower. Struck again,
     /// the time starts over.
     pub fn strike_with_hawk(&mut self) {
-        if self.mark().is_some() && !self.kind.is_building() {
+        if self.is_replica() {
+            self.fade();
+        } else if self.mark().is_some() && !self.kind.is_building() {
             self.fleeing = HAWK_STRIKE_SECONDS;
             self.berserk = 0.0;
             self.stand_down();
@@ -3787,7 +4003,9 @@ impl Unit {
     /// Has it turn on its own side for the rules' `LightningDuration`, if the rules give its
     /// kind the lightning's mark (`ChaosEffect`): what moves, and towers.
     pub fn strike_with_chaos(&mut self) {
-        if self.mark().is_some() {
+        if self.is_replica() {
+            self.fade();
+        } else if self.mark().is_some() {
             self.berserk = LIGHTNING_SECONDS;
             self.fleeing = 0.0;
             self.stand_down();
@@ -3892,12 +4110,12 @@ impl Unit {
         rock * (1.0 - self.from_levels(|level| level.armour).unwrap_or(0.0) / 100.0)
     }
 
-    /// The health it wins back by itself each second, from its levels.
+    /// The health it wins back by itself each second: its rules' `CanSelfRepair`, or what its
+    /// levels give it.
     pub fn self_repair(&self) -> f32 {
-        let own = if self.role == Role::GuNiabTank {
-            NIAB_SELF_REPAIR
-        } else {
-            0.0
+        let own = match self.role {
+            Role::GuNiabTank | Role::OrDeviator | Role::IxProjector => SELF_REPAIR,
+            _ => 0.0,
         };
         let levels = self.from_levels(|level| level.repair).unwrap_or(0.0);
         own.max(levels) * UPDATES_PER_SECOND
@@ -4376,10 +4594,12 @@ impl Unit {
 
     /// Whether it would go to another unit to fix it, pick it up or blow itself up beside it.
     pub fn can_tend(&self, other: &Unit, teams: &[usize]) -> bool {
-        self.can_fix(other, teams)
-            || self.can_lift(other, teams)
-            || self.can_steal(other, teams)
-            || self.can_bomb(other, teams)
+        !self.is_replica()
+            && !other.is_replica()
+            && (self.can_fix(other, teams)
+                || self.can_lift(other, teams)
+                || self.can_steal(other, teams)
+                || self.can_bomb(other, teams))
     }
 
     /// Whether it could go up to this enemy and blow itself up beside it: a saboteur or an
@@ -4410,6 +4630,7 @@ impl Unit {
     /// Whether it could take this building over.
     pub fn can_capture(&self, other: &Unit, teams: &[usize]) -> bool {
         self.role == Role::Engineer
+            && !self.is_replica()
             && self.alive
             && other.alive
             && other.kind.is_building()
@@ -4864,6 +5085,9 @@ impl Unit {
             facing: Facing::default(),
             deployment: Deployment::Idle,
             teleport: Teleport::Ready,
+            shield: Shield::default(),
+            replica: None,
+            projecting: None,
             caught: None,
             reloading: 0.0,
             theft: None,
@@ -5038,6 +5262,9 @@ fn place_unit(
         facing: Facing::default(),
         deployment: Deployment::Idle,
         teleport: Teleport::Ready,
+        shield: Shield::default(),
+        replica: None,
+        projecting: None,
         caught: None,
         reloading: 0.0,
         theft: None,
@@ -6184,10 +6411,9 @@ fn place_base(
 /// everyone they have on board. Returns whether an MCV could not deploy where it stands.
 pub fn toggle_deploy(units: &mut Vec<Unit>, terrain: &Terrain) -> bool {
     let mut refused = false;
-    for unit in units
-        .iter_mut()
-        .filter(|u| u.selected && u.role.can_deploy() && u.teleport == Teleport::Ready)
-    {
+    for unit in units.iter_mut().filter(|u| {
+        u.selected && u.role.can_deploy() && u.teleport == Teleport::Ready && !u.is_replica()
+    }) {
         if can_deploy_here(unit, terrain) {
             start_deploying(unit);
         } else {
@@ -6195,7 +6421,7 @@ pub fn toggle_deploy(units: &mut Vec<Unit>, terrain: &Terrain) -> bool {
         }
     }
     for apc in 0..units.len() {
-        if units[apc].selected && units[apc].role.carries_infantry() {
+        if units[apc].selected && units[apc].role.carries_infantry() && !units[apc].is_replica() {
             unload(units, terrain, apc);
         }
     }
@@ -6269,11 +6495,13 @@ pub fn order_land(units: &mut [Unit], pad: usize) {
 }
 
 /// Switches one Kindjal infantry between its pistol and, standing still, its cannon.
-/// Tells a unit to deploy or pack up: an MCV on the move turns and takes its time about it,
-/// and all else is done at once.
+/// Tells a unit to deploy or pack up: an MCV on the move turns and takes its time about it, a
+/// projector turns first, and all else is done at once.
 pub fn start_deploying(unit: &mut Unit) {
     match (unit.role, unit.deployed, unit.deployment) {
-        (Role::Mcv, false, Deployment::Idle) => unit.deployment = Deployment::Turning,
+        (Role::Mcv | Role::IxProjector, false, Deployment::Idle) => {
+            unit.deployment = Deployment::Turning
+        }
         (Role::Mcv, false, _) => {}
         _ => switch_deployed(unit),
     }
@@ -6304,6 +6532,10 @@ pub fn switch_deployed(unit: &mut Unit) {
         // Its gun is off while its portal is open, as `TurretDisableIfUnitDeployed` has it.
         (Role::GuNiabTank, true) => WeaponKind::Unarmed,
         (Role::GuNiabTank, false) => WeaponKind::Bullet,
+        // Deployed, it projects instead, its `IXProjectorTurretGun` held as GAME.EXE's
+        // `CanFire` holds it.
+        (Role::IxProjector, true) => WeaponKind::Unarmed,
+        (Role::IxProjector, false) => WeaponKind::Bullet,
         _ => WeaponKind::Pistol,
     };
     unit.destination = (unit.x, unit.z);
@@ -6716,6 +6948,8 @@ pub fn cheer(units: &mut [Unit], won: impl Fn(usize) -> bool) {
 /// Whether this soldier could get into this APC: one of its own side's, with room left.
 pub fn can_board(soldier: &Unit, apc: &Unit) -> bool {
     soldier.kind == UnitKind::Infantry
+        && !soldier.is_replica()
+        && !apc.is_replica()
         && apc.alive
         && apc.role.carries_infantry()
         && apc.owner == soldier.owner
@@ -6900,17 +7134,22 @@ fn set_target(unit: &mut Unit, target: Target) {
 pub fn order_attack(units: &mut [Unit], chosen: usize, teams: &[usize]) {
     let chosen = units[chosen];
     for unit in units.iter_mut().filter(|u| u.selected) {
-        if unit.can_attack_when_told(&chosen, teams) || unit.can_tend(&chosen, teams) {
+        if unit.can_project(&chosen) {
+            unit.projecting = Some(chosen.id);
+        } else if unit.can_attack_when_told(&chosen, teams) || unit.can_tend(&chosen, teams) {
             set_target(unit, Target::Unit(chosen.id));
         }
     }
 }
 
-/// Like `order_attack`, but those able to fire on it do so even if it is a friend.
+/// Like `order_attack`, but those able to fire on it do so even if it is a friend, and a
+/// projector projects it whoever's it is.
 pub fn order_force_attack(units: &mut [Unit], chosen: usize, teams: &[usize]) {
     let chosen = units[chosen];
     for unit in units.iter_mut().filter(|u| u.selected) {
-        if unit.can_attack_when_told(&chosen, teams) || unit.can_tend(&chosen, teams) {
+        if unit.can_project(&chosen) {
+            unit.projecting = Some(chosen.id);
+        } else if unit.can_attack_when_told(&chosen, teams) || unit.can_tend(&chosen, teams) {
             set_target(unit, Target::Unit(chosen.id));
         } else if unit.can_fire_on(&chosen) {
             set_target(unit, Target::Forced(chosen.id));
@@ -8251,14 +8490,19 @@ fn set_up_or_pack(unit: &mut Unit, dt: f32) {
 }
 
 /// Brings an MCV that was told to deploy round to the way it deploys facing, and then through
-/// the second that it takes.
+/// the second that it takes; a projector round to its way, along +z as GAME.EXE's
+/// `UnitProjector.CPP` turns it, and deployed there.
 fn go_on_deploying(unit: &mut Unit, dt: f32) {
     match unit.deployment {
         Deployment::Idle => return,
         Deployment::Turning => {
             let turn = turn_between(unit.heading, MCV_DEPLOY_HEADING);
             let most = unit.role.turn_rate() * dt;
-            if turn.abs() <= most {
+            if turn.abs() <= most && unit.role == Role::IxProjector {
+                unit.heading = MCV_DEPLOY_HEADING;
+                unit.deployment = Deployment::Idle;
+                switch_deployed(unit);
+            } else if turn.abs() <= most {
                 unit.heading = MCV_DEPLOY_HEADING;
                 unit.deployment = Deployment::Drilling;
                 unit.constructing = CONSTRUCTION_SECONDS;
@@ -8462,6 +8706,7 @@ pub fn tend_harvesters(units: &mut [Unit], terrain: &Terrain, money: &mut [i32],
         let unit = units[i];
         if !unit.alive
             || unit.role != Role::Harvester
+            || unit.is_replica()
             || unit.theft.is_some()
             || unit.is_stricken()
             || fetched.contains(&unit.id)
@@ -9072,8 +9317,80 @@ pub fn open_crates(
     opened
 }
 
+/// Takes each replica on through its life: it comes into sight, lasts its time, and fades away
+/// once that is up or its projector is gone, to be gone itself at the end.
+fn age_replicas(units: &mut [Unit], dt: f32) {
+    for i in 0..units.len() {
+        let Some(mut replica) = units[i].replica else {
+            continue;
+        };
+        let projector = replica.projector;
+        let projected = units.iter().any(|u| u.alive && u.id == projector);
+        replica.left -= dt;
+        replica.phase = match replica.phase {
+            Projection::Appearing(since) if since + dt >= REPLICA_APPEARS_SECONDS => {
+                Projection::Steady
+            }
+            Projection::Appearing(since) => Projection::Appearing(since + dt),
+            Projection::Steady if replica.left <= 0.0 || !projected => Projection::Fading(0.0),
+            Projection::Steady => Projection::Steady,
+            Projection::Fading(since) => Projection::Fading(since + dt),
+        };
+        let unit = &mut units[i];
+        unit.replica = Some(replica);
+        if matches!(replica.phase, Projection::Fading(since) if since >= REPLICA_FADES_SECONDS) {
+            unit.alive = false;
+            unit.selected = false;
+        }
+    }
+}
+
+/// Each deployed projector sent at a unit projects a replica of it, if it still can and there
+/// is room 4 tiles ahead of it: a unit of the same kind and house, its owner's, facing its
+/// way, drawn as what it copies, as GAME.EXE's projector makes one. Each is sent once.
+pub fn project_replicas(units: &mut Vec<Unit>, terrain: &Terrain, next_id: &mut u32) {
+    for i in 0..units.len() {
+        let Some(id) = units[i].projecting.take() else {
+            continue;
+        };
+        let projector = units[i];
+        let Some(&copied) = units
+            .iter()
+            .find(|u| u.id == id && projector.can_project(u))
+        else {
+            continue;
+        };
+        let (x, z) = (projector.x, projector.z + REPLICA_AHEAD);
+        let radius = copied.role.radius();
+        let free = terrain.on_map(x, z)
+            && terrain.can_go(copied.kind.going(), x, z)
+            && !units.iter().any(|u| {
+                u.alive && !u.kind.flies() && (u.x - x).hypot(u.z - z) < u.radius() + radius
+            });
+        if !free {
+            continue;
+        }
+        let role = copied.role;
+        let side = (projector.owner, projector.color);
+        place_unit(units, terrain, (x, z), role, role.weapon(), side, *next_id);
+        *next_id += 1;
+        if let Some(replica) = units.last_mut() {
+            replica.house = copied.house;
+            replica.heading = projector.heading;
+            replica.replica = Some(Replica {
+                projector: projector.id,
+                looks: copied.color,
+                phase: Projection::Appearing(0.0),
+                left: REPLICA_LIFESPAN_SECONDS,
+                fresh: true,
+            });
+        }
+    }
+}
+
 /// Advances every unit by `dt` seconds. Units killed meanwhile are left marked as not alive.
 pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) {
+    age_replicas(units, dt);
     for unit in units.iter_mut() {
         // What a worm has caught goes nowhere and does nothing, whatever it is told.
         if unit.caught.is_some() {
@@ -9086,6 +9403,7 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) 
         unit.let_out += dt;
         go_on_deploying(unit, dt);
         set_up_or_pack(unit, dt);
+        unit.mend_shield(dt);
         unit.come_back(dt);
         unit.wear_off(dt);
         unit.on_inf_rock = unit.kind == UnitKind::Infantry
@@ -16004,5 +16322,176 @@ mod tests {
         order_move(&mut units, cliff, terrain, &[0]);
         advance(&mut units, terrain, &[0], PORTAL_IN_SECONDS + 0.01);
         assert_eq!((units[0].x, units[0].z), (1000.0, 1000.0));
+    }
+
+    /// A projector of the player's at the middle of open ground, deployed there facing +z,
+    /// and an enemy tank of blue beside it.
+    fn projector_and_tank() -> Vec<Unit> {
+        let terrain = open_ground();
+        let mut projector = unit_at(MAP_MIDDLE_X, 2263.0, UnitKind::Vehicle);
+        (projector.role, projector.weapon, projector.id) =
+            (Role::IxProjector, WeaponKind::Bullet, 1);
+        projector.heading = 0.3;
+        projector.selected = true;
+        let mut tank = unit_at(MAP_MIDDLE_X + 400.0, 2263.0, UnitKind::Vehicle);
+        (tank.role, tank.id, tank.owner, tank.color) = (Role::HkAssault, 2, 1, TeamColor::Blue);
+        tank.house = Faction::Harkonnen;
+        let mut units = vec![projector, tank];
+        toggle_deploy(&mut units, terrain);
+        assert!(!units[0].deployed, "it turns first");
+        for _ in 0..100 {
+            advance(&mut units, terrain, &[0, 1], 0.04);
+        }
+        units
+    }
+
+    #[test]
+    fn a_projector_turns_to_face_along_z_then_deploys_and_holds_its_gun() {
+        let units = projector_and_tank();
+        assert!(units[0].deployed);
+        assert_eq!(units[0].heading, MCV_DEPLOY_HEADING);
+        assert_eq!(units[0].weapon, WeaponKind::Unarmed);
+        assert_eq!(Role::IxProjector.made_in(), Some(Role::IxResCentre));
+        assert!(Role::IxProjector.needs_upgraded_maker());
+        assert_eq!(
+            Role::IxProjector.radius() * 2.0 / CELL_SIDE,
+            3.0,
+            "its Size 3"
+        );
+    }
+
+    #[test]
+    fn a_deployed_projector_sent_at_a_unit_projects_a_replica_of_it_four_tiles_ahead() {
+        let terrain = open_ground();
+        let mut units = projector_and_tank();
+        order_attack(&mut units, 1, &[0, 1]);
+        assert_eq!(units[0].projecting, Some(2));
+        assert_eq!(units[0].target, None, "it goes nowhere");
+        let mut next_id = 3;
+        project_replicas(&mut units, terrain, &mut next_id);
+        assert_eq!((units.len(), next_id, units[0].projecting), (3, 4, None));
+        let replica = units[2];
+        assert_eq!(
+            (replica.role, replica.house),
+            (Role::HkAssault, Faction::Harkonnen)
+        );
+        assert_eq!(replica.owner, 0, "the projector's");
+        assert_eq!(replica.color, units[0].color);
+        assert_eq!(replica.looks(), TeamColor::Blue, "drawn as what it copies");
+        assert_eq!(
+            (replica.x, replica.z),
+            (units[0].x, units[0].z + 4.0 * CELL_SIDE)
+        );
+        assert_eq!(replica.heading, units[0].heading);
+        assert!(replica.replica.is_some_and(|r| r.fresh));
+        // Once is all it is sent for; and a replica, or what flies, it cannot copy.
+        project_replicas(&mut units, terrain, &mut next_id);
+        assert_eq!(units.len(), 3);
+        let mut flier = units[1];
+        flier.kind = UnitKind::Aircraft;
+        assert!(!units[0].can_project(&flier));
+        assert!(!units[0].can_project(&units[2]));
+        // Undeployed, it fires on the tank instead.
+        let mut packed = units[0];
+        switch_deployed(&mut packed);
+        assert!(!packed.can_project(&units[1]));
+    }
+
+    #[test]
+    fn a_replica_with_no_room_ahead_is_not_projected() {
+        let terrain = open_ground();
+        let mut units = projector_and_tank();
+        let mut blocker = units[1];
+        (blocker.id, blocker.x, blocker.z) = (9, units[0].x, units[0].z + 4.0 * CELL_SIDE);
+        units.push(blocker);
+        order_attack(&mut units, 1, &[0, 1]);
+        project_replicas(&mut units, terrain, &mut 10);
+        assert_eq!(units.len(), 3);
+    }
+
+    #[test]
+    fn a_replica_swells_into_sight_lasts_its_lifespan_and_fades_without_its_projector() {
+        let terrain = open_ground();
+        let mut units = projector_and_tank();
+        order_attack(&mut units, 1, &[0, 1]);
+        project_replicas(&mut units, terrain, &mut 3);
+        assert!(units[2].projection_scale() < 0.02, "it starts as a speck");
+        advance(
+            &mut units,
+            terrain,
+            &[0, 1],
+            REPLICA_APPEARS_SECONDS * 2.0 / 3.0,
+        );
+        assert!(
+            units[2].projection_scale() > 1.4,
+            "past its size two-thirds of the way"
+        );
+        advance(
+            &mut units,
+            terrain,
+            &[0, 1],
+            REPLICA_APPEARS_SECONDS / 3.0 + 0.01,
+        );
+        assert_eq!(units[2].projection_scale(), 1.0);
+        assert!(units[2].health_share() > 0.99);
+        advance(&mut units, terrain, &[0, 1], REPLICA_LIFESPAN_SECONDS / 2.0);
+        assert!(
+            (units[2].health_share() - 0.5).abs() < 0.01,
+            "its life shown as its health"
+        );
+        // Its projector gone, it fades, and is gone once it has.
+        units[0].alive = false;
+        advance(&mut units, terrain, &[0, 1], 0.04);
+        assert!(matches!(
+            units[2].replica.unwrap().phase,
+            Projection::Fading(_)
+        ));
+        assert!(units[2].alive);
+        advance(&mut units, terrain, &[0, 1], REPLICA_FADES_SECONDS);
+        assert!(!units[2].alive);
+    }
+
+    #[test]
+    fn a_replica_neither_deploys_nor_tends_nor_is_turned_by_the_deviator() {
+        let terrain = open_ground();
+        let mut units = projector_and_tank();
+        units[1].role = Role::Mcv;
+        order_attack(&mut units, 1, &[0, 1]);
+        project_replicas(&mut units, terrain, &mut 3);
+        units[2].selected = true;
+        units[0].selected = false;
+        toggle_deploy(&mut units, terrain);
+        assert_eq!(units[2].deployment, Deployment::Idle);
+        assert!(!units[2].can_be_deviated());
+        assert!(units[1].can_be_deviated());
+        let mut maker = units[1];
+        maker.role = Role::GuMaker;
+        assert!(!maker.can_be_deviated(), "CanBeDeviated FALSE");
+    }
+
+    #[test]
+    fn a_shield_takes_every_hit_until_it_breaks_and_comes_back_up_only_whole() {
+        let terrain = open_ground();
+        let mut deviator = unit_at(MAP_MIDDLE_X, 2263.0, UnitKind::Vehicle);
+        deviator.role = Role::OrDeviator;
+        assert_eq!(deviator.shield_share(), Some((1.0, true)));
+        assert!(deviator.shield_takes(500.0));
+        assert!(!deviator.shield.flipped);
+        // 300 left: a hit of 400 breaks it, and it takes all of that too.
+        assert!(deviator.shield_takes(400.0));
+        assert_eq!(deviator.shield_share(), Some((0.0, false)));
+        assert!(deviator.shield.flipped);
+        assert!(!deviator.shield_takes(10.0), "down, it lets hits through");
+        deviator.shield.flipped = false;
+        let mut units = vec![deviator];
+        // ShieldHealth 800 at CanSelfRepairShield's 1 an update: 32 seconds.
+        advance(&mut units, terrain, &[0], 31.0);
+        assert!(units[0].shield.down, "still coming back");
+        advance(&mut units, terrain, &[0], 1.01);
+        assert_eq!(units[0].shield_share(), Some((1.0, true)));
+        assert!(units[0].shield.flipped, "to be heard going up");
+        assert_eq!(Role::OrLaserTank.shield_health(), Some(300.0));
+        assert_eq!(Role::OrApc.shield_health(), Some(500.0));
+        assert_eq!(Role::HkAssault.shield_health(), None);
     }
 }

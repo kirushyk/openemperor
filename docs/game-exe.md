@@ -139,7 +139,7 @@ only that subsystem uses, and *Code* where the code refers to it.
 | Model effects | `FXDataHeader` `0x1c75c3`, `0x1f603c` | `0xb3bdf`, `0xb4376` | In part | TASK-174, TASK-129 |
 | Spice mounds, debris, scrap, splats | `SpiceMound.CPP` `0x22112c`, `debris.cpp` `0x1f4bf8`, `Splat.CPP` `0x22117c` | `0x141db6`, `0xa103c`, `0x143417` | Debris in part | TASK-175 |
 | Movies, splash, credits | `0x2214e8`, `0x1f90c8`, `0x2223c8` | `0xd6c3b`, `0x15ade5` | Movies play | TASK-176 |
-| Upgraded mini-house units | `UnitProjector.CPP` `0x222b2c`, `unitNiabTank.cpp` `0x222ad8` | `0x17024f`, `0x16e007` | None | TASK-16 |
+| Upgraded mini-house units | `UnitProjector.CPP` `0x222b2c`, `unitNiabTank.cpp` `0x222ad8` | `0x17024f`, `0x16e007` | Projector and its replicas (projector `0x16f890`–`0x1706eb`, vtable `0x1cd1c4`; replica `0x170b50`–`0x1710f9`, vtable `0x1cd71c`), NIAB tank | TASK-16, TASK-224 |
 | The Emperor Worm | `unitBigWorm.cpp` `0x222760` | `0x166ee8` | None | TASK-34 |
 | Tech levels, starport | Rules `TechLevel` `0x215e5c`, `0x220a18` | `0x13bcd6` | Starport done; tech levels not | TASK-27 |
 | Low power | `PowerDown` `0x1f7744` | `0xcfcd9` | Our guess | TASK-28 |

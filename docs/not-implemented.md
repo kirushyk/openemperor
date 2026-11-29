@@ -181,7 +181,14 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
   `deviatehit`, `bloodsplat`) is only boxes marking where its sparks fly, from the model's
   effects block we don't read: our own sparks and flash show there. Only the inkvine's splat
   has faces to draw.
-- **Shields**: the laser tank's `ShieldHealth` 300 and its self-repair.
+- **Shields**: the deviator's, the laser tank's and the Ordos APC's (`ShieldHealth` 800, 300
+  and 500) take every hit until one breaks them, and come back at `CanSelfRepairShield`'s 1 an
+  update, going up again only once whole, as GAME.EXE has them; a bar under the health bar
+  shows them. Not done: the shield's look on the model (`?{SHIELD}`), and its sounds: the
+  rules' `ShieldOn` and `ShieldOff` are in none of the disc's sound tables, so nothing plays.
+  While a shield is up, GAME.EXE also spares the unit `HitSlowDownAmount`, which we lack.
+- **The deviator** is built and fights as GAME.EXE's, but opponents never build one, nor
+  use one as its own `AiUnitDeviator.cpp` would.
 - **The repair vehicle** heals by our own rate; the original's `RepairRate` is 12.
 - **By house**: the original gives the Harkonnen engineer 600 health (ours 400 for every
   house) and the Atreides outpost 100 (ours 2500). A deployed MCV keeps the MCV's 4500 rather
@@ -211,12 +218,24 @@ done:
   the right one first, by its `Refinery Pad` sequences, and harvesters dock on the pads where
   the model has them. The rules' `DeployTile` and `DeployAngle` (45 degrees) are not used:
   the models' side pads stand 54 degrees out.
-- **The mini-houses' upgraded units** (`IXProjector`, `TLLeech`, `IMADVSardaukar`,
-  `FRADVFremen`): their buildings can be upgraded, but we have none of these. The Guild's
-  `GUNIABTank` is made at an upgraded palace. Deployed, it opens its portal and turns its gun
-  off; sent anywhere then, it goes in and comes out there, and cannot be used for its
-  `TeleportSleepTime`. Not done: its bolt hurting all it passes through (it hits its target
+- **The mini-houses' upgraded units** (`TLLeech`, `IMADVSardaukar`, `FRADVFremen`): their
+  buildings can be upgraded, but we have none of these. The Guild's `GUNIABTank` is made at
+  an upgraded palace. Deployed, it opens its portal and turns its gun off; sent anywhere
+  then, it goes in and comes out there, and cannot be used for its `TeleportSleepTime`. Not done: its bolt hurting all it passes through (it hits its target
   only), its `Land` run, and opponents sending it through its portal.
+- **The Ix projector** is made at an upgraded research centre. It turns to face +z before it
+  deploys, as GAME.EXE's does, and holds its gun deployed. Sent then at a unit, an enemy with a
+  click or anyone's with Control, it projects a replica of it 4 tiles ahead. Not as the
+  original, or not known:
+  - GAME.EXE checks the room for the replica over the projector's own tiles and those ahead
+    by its tiles; ours checks only that the spot ahead is open ground with nobody on it;
+  - a replica does nothing special: it neither harvests, deploys, captures, carries nor
+    mends, as GAME.EXE's replica, a plain unit, does not. It may still pick up crates;
+  - `ReplicaFlickerChanceWhenMoving` and `WhenStill` are 0 in the rules, so replicas never
+    flicker; we have no flicker;
+  - the original's cursor over what a deployed projector can copy is not known; ours is the
+    attack cursor;
+  - opponents never build or use a projector.
 - **The power gauge** round the minimap shows the share of power to spare and the number;
   the original's bar is its own model (`Power%02d`).
 
@@ -308,8 +327,8 @@ piece for how it joins its owner's walls beside it. Not done yet:
 
 - **Build menus** list what can be made now, packed from the first cell in the order of the
   original's `[UnitTypes]` and `[BuildingTypes]`. Not done yet:
-  - what we have no units for is missing from them: the Ordos AA trooper, the sonic tank
-    and the deviator;
+  - what we have no units for is missing from them: the Ordos AA trooper and the sonic
+    tank;
   - tech levels (`TechLevel`): nothing is held back by them;
   - the original's Next and Prev buttons, for a menu of more than 15: none of ours has that
     many;
@@ -430,8 +449,7 @@ later, as the original's `[General]` rules say. Not as the original, or not know
   does.
 - **Purchase and Cancel** are the menu's last two cells; the original has buttons of its own.
 - **Opponents** never order from a starport, nor build one.
-- **The sonic tank, the deviator, the Imperial and Guild units** on the original's list: we
-  have none.
+- **The sonic tank, the Imperial and Guild units** on the original's list: we have none.
 
 ## Sidebar buttons
 

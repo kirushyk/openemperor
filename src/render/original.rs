@@ -278,6 +278,8 @@ const MODELS: &[(Role, Option<Faction>, &str)] = {
         (Role::IxInfiltrator, None, "Units\\IX_Infiltrator_H0.xbf"),
         (Role::GuMaker, None, "Units\\GU_Maker_H0.xbf"),
         (Role::GuNiabTank, None, "Units\\gu_niabtank_h0.xbf"),
+        (Role::OrDeviator, None, "Units\\or_deviator_h0.xbf"),
+        (Role::IxProjector, None, "Units\\ix_radar_h0.xbf"),
     ]
 };
 
@@ -706,6 +708,9 @@ const ICONS: &[(Role, Option<Faction>, &str, &str)] = {
         ),
         (Role::GuMaker, None, "GU_Maker", "grey_GU_Maker"),
         (Role::GuNiabTank, None, "GU_NIABTank", "grey_GU_NIABTank"),
+        (Role::OrDeviator, None, "OR_Deviator", "grey_OR_Deviator"),
+        // Its `ArtIni` gives it the radar's icons, as its model.
+        (Role::IxProjector, None, "IX_Radar", "grey_IX_Radar"),
         (Role::ImSardaukar, None, "IM_Sardaukar", "grey_IM_Sardaukar"),
         (Role::FrFremen, None, "FR_Fremen", "Grey_FR_Fremen"),
     ]
@@ -837,13 +842,11 @@ const EXTRAS: &[(&str, &str)] = &[
     ("INTLWindtrap", "Buildings\\in_tl_windtrap_h0.xbf"),
     ("IXMegaCannon", "Buildings\\in_ix_megacannon_h0.xbf"),
     ("IXWall", "Buildings\\ix_wall_h0.xbf"),
-    ("IXProjector", "Units\\ix_radar_h0.xbf"),
     ("IXRefinery", "Buildings\\ix_refinery_h0.xbf"),
     ("IXScientist", "Units\\ix_scientist_h0.xbf"),
     ("IXSlave", "Units\\ix_slave_h0.xbf"),
     ("IXWindtrap", "Buildings\\ix_windtrap_h0.xbf"),
     ("ORAATrooper", "Units\\or_aatrooper_h0.xbf"),
-    ("ORDeviator", "Units\\or_deviator_h0.xbf"),
     ("SMQuad", "Units\\sm_quad_h0.xbf"),
     ("StuntATADVCarryall", "Units\\at_carryall_h0.xbf"),
     ("TLINGreenhouse", "Buildings\\tl_in_greenhouse_h0.xbf"),
@@ -2707,6 +2710,16 @@ fn sounds_in(sounds: &[(usize, String)], ranges: &[(usize, usize)]) -> Vec<(f32,
 /// with how many seconds after it is heard it plays.
 pub fn noise_sounds(noise: &Noise) -> Vec<(f32, String)> {
     let unit = &noise.unit;
+    // The rules' `SoundShieldOn` and `SoundShieldOff`, and GAME.EXE's own `ReplicaSpawn`.
+    let named = match noise.made {
+        Made::Shield { up: true } => Some("ShieldOn"),
+        Made::Shield { up: false } => Some("ShieldOff"),
+        Made::Projected => Some("ReplicaSpawn"),
+        _ => None,
+    };
+    if let Some(name) = named {
+        return vec![(0.0, name.to_string())];
+    }
     let Some((original, name)) = ORIGINAL.get().zip(model_name(unit)) else {
         return Vec::new();
     };
@@ -2741,6 +2754,7 @@ pub fn noise_sounds(noise: &Noise) -> Vec<(f32, String)> {
             },
         ),
         Made::Died { .. } => find(&[EXPLODE]),
+        Made::Shield { .. } | Made::Projected => None,
     };
     run.map_or_else(Vec::new, |ranges| sounds_in(&shape.sounds, ranges))
 }

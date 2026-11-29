@@ -10,8 +10,9 @@ use std::f32::consts::{PI, TAU};
 
 use crate::units::{
     Armour, BURNS_PAST, CANNON_HEIGHT, CANNON_SIDES, CONSTRUCTION_DOWN, CONSTRUCTION_UP, Debris,
-    Point, ROCKET_SIDES, Role, SMOKES_PAST, TUBE_HEIGHT, Target, UPDATES_PER_SECOND, Unit,
-    UnitKind, Wound, are_enemies, are_friends, distance, substeps, turn_between,
+    Point, REPLICA_BULLET_DAMAGE, ROCKET_SIDES, Role, SMOKES_PAST, TUBE_HEIGHT, Target,
+    UPDATES_PER_SECOND, Unit, UnitKind, Wound, are_enemies, are_friends, distance, substeps,
+    turn_between,
 };
 
 /// A unit with nothing in range looks again this often, in seconds.
@@ -517,12 +518,17 @@ pub struct Shooter {
 
 impl Shooter {
     fn of(unit: &Unit) -> Self {
+        let mut bullet = bullet_of(unit);
+        // A replica's shots do the rules' `ReplicaBulletDamage`, whatever it fires.
+        if unit.is_replica() {
+            bullet.damage = REPLICA_BULLET_DAMAGE;
+        }
         Shooter {
             id: unit.id,
             owner: unit.owner,
             color: unit.color,
             power: unit.attack_power(),
-            bullet: bullet_of(unit),
+            bullet,
             gun: Gun {
                 role: unit.role,
                 house: unit.house,
@@ -711,6 +717,8 @@ pub fn bullet_of(unit: &Unit) -> Bullet {
         (Role::GuMaker, _) => Some(Bullet::new(600, Howitzer, 30).bursts(96.0).even()),
         // Its `GUNIABTankGun` fires `NiabBullet_B`, which strikes at once.
         (Role::GuNiabTank, WeaponKind::Bullet) => Some(Bullet::new(1250, Heat, 100)),
+        // Its `IXProjectorTurretGun` fires `LMG_B`.
+        (Role::IxProjector, WeaponKind::Bullet) => Some(Bullet::new(219, Lmg, 30)),
         (Role::OrKobra, WeaponKind::Cannon) => {
             Some(Bullet::new(300, Howitzer, 30).bursts(64.0).friendly(50))
         }
@@ -1413,6 +1421,10 @@ pub enum Made {
     Fired { second: bool },
     /// As it was wounded, the second way of two if it has two.
     Died { wound: Wound, second: bool },
+    /// With its shield going down, or coming up again.
+    Shield { up: bool },
+    /// As a projector's replica, coming into sight.
+    Projected,
 }
 
 /// Everything in flight or lingering on the battlefield.
@@ -3361,23 +3373,29 @@ fn burst(
 }
 
 fn hit(units: &mut [Unit], victim: usize, weapon: WeaponKind, shooter: Shooter, teams: &[usize]) {
-    let damage = shooter.damage_to(units[victim].armour());
-    units[victim].wound = weapon.wound();
-    harm(units, victim, damage, shooter, teams);
-    // The deviator's gas has an enemy machine or soldier it hits fight for its side a while.
+    // The deviator's gas has a machine of another side it hits fight for its own a while, and
+    // does it no harm, as GAME.EXE's `Deviate` bullet; what cannot be turned, it hurts.
     let struck = &mut units[victim];
     if weapon == WeaponKind::Deviate
         && struck.alive
-        && matches!(struck.kind, UnitKind::Vehicle | UnitKind::Infantry)
+        && struck.can_be_deviated()
         && are_enemies(teams, shooter.owner, struck.owner)
     {
         struck.deviate((shooter.owner, shooter.color));
+        return;
     }
+    let damage = shooter.damage_to(units[victim].armour());
+    units[victim].wound = weapon.wound();
+    harm(units, victim, damage, shooter, teams);
 }
 
 /// Hurts a unit on someone's account. Whoever kills an enemy gains experience, if they
 /// still live. Killing a friend earns nothing.
 fn harm(units: &mut [Unit], victim: usize, damage: f32, shooter: Shooter, teams: &[usize]) {
+    if units[victim].is_replica() {
+        units[victim].fade();
+        return;
+    }
     let was_alive = units[victim].alive;
     hurt(&mut units[victim], damage);
     if was_alive && !units[victim].alive && are_enemies(teams, shooter.owner, units[victim].owner) {
@@ -3443,8 +3461,17 @@ fn heal_veterans(units: &mut [Unit], dt: f32) {
 }
 
 /// Takes health off a unit, less for the armour its levels give it.
+/// Hurts a unit: its shield first, if it has one up. A replica is not hurt but fades away.
 fn hurt(unit: &mut Unit, damage: f32) {
-    unit.health -= damage * unit.harm_taken();
+    if unit.is_replica() {
+        unit.fade();
+        return;
+    }
+    let harm = damage * unit.harm_taken();
+    if unit.shield_takes(harm) {
+        return;
+    }
+    unit.health -= harm;
     if unit.health <= 0.0 {
         unit.alive = false;
         unit.selected = false;
@@ -4948,18 +4975,22 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_deviators_gas_has_an_enemy_machine_fight_for_its_side_a_while_then_go_back() {
-        let (deviator_role, _) = Role::named("ORDeviator").unwrap();
+    /// A deviator of the player's, red, and an enemy tank of blue, both on open ground.
+    fn deviator_and_tank() -> [Unit; 2] {
         let mut deviator = Unit::for_test(0.0, 2715.0, UnitKind::Vehicle);
-        (deviator.role, deviator.weapon, deviator.id) = (deviator_role, WeaponKind::Deviate, 1);
+        (deviator.role, deviator.weapon, deviator.id) = (Role::OrDeviator, WeaponKind::Deviate, 1);
         deviator.color = TeamColor::Red;
         let mut tank = Unit::for_test(200.0, 2715.0, UnitKind::Vehicle);
         (tank.role, tank.weapon, tank.id, tank.owner) = (Role::HkAssault, WeaponKind::Cannon, 2, 1);
         tank.color = TeamColor::Blue;
-        tank.health = 100_000.0;
-        deviator.go_after(2);
-        let mut units = [deviator, tank];
+        [deviator, tank]
+    }
+
+    #[test]
+    fn a_deviators_gas_has_an_enemy_machine_fight_for_its_side_a_while_then_go_back() {
+        let mut units = deviator_and_tank();
+        let health = units[1].health;
+        units[0].go_after(2);
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 3.0);
         assert_eq!(
@@ -4967,7 +4998,12 @@ mod tests {
             (0, TeamColor::Red),
             "turned"
         );
-        crate::units::advance(&mut units, flat(), &TEAMS, 15.0);
+        assert_eq!(
+            units[1].health, health,
+            "unhurt, as GAME.EXE's Deviate bullet leaves it"
+        );
+        // The rules' second DeviateDuration, 500 updates, is the one GAME.EXE keeps.
+        crate::units::advance(&mut units, flat(), &TEAMS, 19.0);
         assert_eq!(units[1].owner, 0, "for a while");
         crate::units::advance(&mut units, flat(), &TEAMS, 1.1);
         assert_eq!(
@@ -7407,5 +7443,91 @@ mod tests {
         assert_eq!(choose_target(&units, 0, &TEAMS), None, "left alone");
         units[0].target = Some(Target::Unit(7));
         assert_eq!(choose_target(&units, 0, &TEAMS), Some(1), "unless told");
+    }
+
+    #[test]
+    fn a_deviators_gas_hurts_what_it_cannot_turn() {
+        let [deviator, mut soldier] = deviator_and_tank();
+        soldier.kind = UnitKind::Infantry;
+        soldier.role = Role::HkLightInf;
+        let health = soldier.health;
+        let mut units = [deviator, soldier];
+        {
+            let shooter = Shooter::of(&units[0]);
+            hit(&mut units, 1, WeaponKind::Deviate, shooter, &TEAMS);
+        }
+        assert_eq!(units[1].owner, 1, "CanBeDeviated FALSE");
+        assert!(units[1].health < health);
+    }
+
+    #[test]
+    fn a_unit_turned_back_by_its_own_sides_gas_is_home_for_good() {
+        let [mut deviator, tank] = deviator_and_tank();
+        let mut enemy_deviator = deviator;
+        (
+            enemy_deviator.owner,
+            enemy_deviator.color,
+            enemy_deviator.id,
+        ) = (1, TeamColor::Blue, 3);
+        deviator.owner = 0;
+        let mut units = [deviator, tank, enemy_deviator];
+        {
+            let shooter = Shooter::of(&units[0]);
+            hit(&mut units, 1, WeaponKind::Deviate, shooter, &TEAMS);
+        }
+        assert_eq!(units[1].owner, 0);
+        {
+            let shooter = Shooter::of(&units[2]);
+            hit(&mut units, 1, WeaponKind::Deviate, shooter, &TEAMS);
+        }
+        assert_eq!((units[1].owner, units[1].color), (1, TeamColor::Blue));
+        crate::units::advance(&mut units, flat(), &TEAMS, 30.0);
+        assert_eq!(units[1].owner, 1, "nothing left to go back from");
+    }
+
+    #[test]
+    fn a_shielded_deviator_is_hurt_only_once_its_shield_is_down() {
+        let [mut deviator, tank] = deviator_and_tank();
+        deviator.owner = 1;
+        let health = deviator.health;
+        let mut units = [deviator, tank];
+        let shooter = Shooter::of(&units[1]);
+        while !units[0].shield.down {
+            hit(&mut units, 0, WeaponKind::Cannon, shooter, &[0, 1]);
+            assert_eq!(units[0].health, health, "the shield takes it all");
+        }
+        hit(&mut units, 0, WeaponKind::Cannon, shooter, &[0, 1]);
+        assert!(
+            units[0].health < health,
+            "once it is down, the next shot hurts"
+        );
+    }
+
+    #[test]
+    fn a_replica_fades_when_hit_and_its_shots_do_the_rules_replica_damage() {
+        let [mut replica, tank] = deviator_and_tank();
+        replica.role = Role::HkAssault;
+        replica.weapon = WeaponKind::Cannon;
+        replica.replica = Some(crate::units::Replica {
+            projector: 7,
+            looks: TeamColor::Blue,
+            phase: crate::units::Projection::Steady,
+            left: 100.0,
+            fresh: false,
+        });
+        let mut units = [replica, tank];
+        let health = units[0].health;
+        {
+            let shooter = Shooter::of(&units[1]);
+            hit(&mut units, 0, WeaponKind::Cannon, shooter, &TEAMS);
+        }
+        assert_eq!(units[0].health, health);
+        assert!(matches!(
+            units[0].replica.unwrap().phase,
+            crate::units::Projection::Fading(_)
+        ));
+        let shot = Shooter::of(&units[0]);
+        assert_eq!(shot.bullet.damage, REPLICA_BULLET_DAMAGE);
+        assert!(Shooter::of(&units[1]).bullet.damage > REPLICA_BULLET_DAMAGE);
     }
 }

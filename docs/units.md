@@ -58,7 +58,7 @@ Without the disc, everything we have is drawn with our own models.
 | ORLaserTank | Ordos | Laser Tank | Ordos | Disc | |
 | ORKobra | Ordos | Kobra | Ordos | Disc | |
 | ORAPC | Ordos | APC | Ordos | Disc | |
-| ORDeviator | Ordos | — | — | — | The Deviator. The disc has its model (OR_Deviator). Where a map or script puts one, it fires its gas (`Deviate_B`, 8 tiles), turning an enemy machine or soldier it hits to its side for `DeviateDuration` (16 s). Not built, and without its shield. |
+| ORDeviator | Ordos | Deviator: its gas (`Deviate_B`, 8 tiles) turns a machine it hits to its side for `DeviateDuration` (500 updates, 20 s) and does it no harm; soldiers and buildings it hurts. Shielded (`ShieldHealth` 800) | Ordos | Disc | Factory and starport |
 
 ## Aircraft
 
@@ -140,7 +140,7 @@ we have no upgrades yet (TASK-16). The drop ship is called in, not built.
 | Faction | Original units | Ours | Original building | Ours | Needs |
 | --- | --- | --- | --- | --- | --- |
 | Ix | IXInfiltrator | Ixian Infiltrator: unseen and unarmed; deployed, it blows up with a saboteur's bomb | IXResCentre | House of Ix | Factory |
-| Ix | IXProjector | — (needs an upgrade) | | | |
+| Ix | IXProjector | Projector: a machine gun; deployed, it projects a replica of a unit it is sent at, 4 tiles ahead, which lasts 240 s, fades when hit, and fires shots of 100 | IXResCentre (upgraded) | House of Ix | Factory |
 | Tleilaxu | TLContaminator | Tleilaxu Contaminator: stabs up close; doesn't turn whom it kills yet | TLFleshVat | Tleilaxu Flesh Vat | Factory |
 | Tleilaxu | TLLeech | — (needs an upgrade) | | | |
 | Sardaukar | IMSardaukar | Imperial Sardaukar: a heavy machine gun | IMBarracks | Sardaukar Barracks | Barracks |

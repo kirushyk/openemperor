@@ -269,8 +269,7 @@ fn infantry_order(house: Faction) -> &'static [Role] {
 
 /// What each house's Vehicles menu lists, in the order of the original's `[UnitTypes]`: what
 /// its factory makes, then its hangar with its palace's superweapon among it, then every
-/// house's harvester, MCV and carryall. The sonic tank and the deviator are left out: we have
-/// none yet.
+/// house's harvester, MCV and carryall. The sonic tank is left out: we have none yet.
 fn vehicle_order(house: Faction) -> &'static [Entry] {
     use Entry::{Make, Superweapon};
     match house {
@@ -308,6 +307,7 @@ fn vehicle_order(house: Faction) -> &'static [Entry] {
             Make(Role::OrLaserTank),
             Make(Role::OrApc),
             Make(Role::OrKobra),
+            Make(Role::OrDeviator),
             Make(Role::OrEits),
             Make(Role::AdvCarryall),
             Superweapon,
@@ -731,10 +731,12 @@ impl Ally {
         }
     }
 
-    /// What it can make once its main building is upgraded too: the Guild's NIAB tank.
+    /// What it can make once its main building is upgraded too: the Guild's NIAB tank, and
+    /// the house of Ix's projector.
     pub fn upgraded_unit(self) -> Option<Role> {
         match self {
             Ally::Guild => Some(Role::GuNiabTank),
+            Ally::Ix => Some(Role::IxProjector),
             _ => None,
         }
     }
@@ -3309,18 +3311,21 @@ impl Game {
             && self.is_click_so_far()
     }
 
-    /// Who a click would send the selected units after: an enemy they can fight, or a friendly
-    /// vehicle a repair vehicle among them can fix. It must be under the cursor and no
-    /// farther from it than any other of the player's own.
+    /// Who a click would send the selected units after: an enemy they can fight or a deployed
+    /// projector among them can copy, or a friendly vehicle a repair vehicle among them can
+    /// fix. It must be under the cursor and no farther from it than any other of the player's
+    /// own.
     fn attackable_under_cursor(&self) -> Option<usize> {
         if !self.can_order_attack_here() {
             return None;
         }
         let selected = self.selected_units();
         let able = |u: &Unit| {
-            selected
-                .iter()
-                .any(|s| s.can_attack_when_told(u, &self.teams) || s.can_tend(u, &self.teams))
+            selected.iter().any(|s| {
+                s.can_attack_when_told(u, &self.teams)
+                    || s.can_tend(u, &self.teams)
+                    || (s.can_project(u) && units::are_enemies(&self.teams, s.owner, u.owner))
+            })
         };
         let (chosen, distance) = self.unit_near_cursor(able)?;
         let own = self.unit_near_cursor(Unit::is_selectable);
@@ -3334,8 +3339,8 @@ impl Game {
     pub fn menu(&self, tab: BuildTab) -> Vec<Entry> {
         let house = self.faction_of(0);
         let allies = self.player_allies();
-        // What the allies make goes in with its kind: the Ix infiltrator and the NIAB tank
-        // are vehicles.
+        // What the allies make goes in with its kind: the Ix infiltrator and projector and the
+        // NIAB tank are vehicles.
         let allied = |infantry: bool| {
             let made = allies.iter().filter_map(|ally| ally.unit());
             let made = made.chain(allies.iter().filter_map(|ally| ally.upgraded_unit()));
@@ -4491,6 +4496,7 @@ impl Game {
                 s.can_fire_on(u)
                     || s.can_attack_when_told(u, &self.teams)
                     || s.can_tend(u, &self.teams)
+                    || s.can_project(u)
             })
         };
         if let Some((unit, _)) = self.unit_near_cursor(able) {
@@ -4512,6 +4518,7 @@ impl Game {
             let armed = |s: &&Unit| {
                 s.can_attack_when_told(u, &self.teams)
                     || s.can_bomb(u, &self.teams)
+                    || s.can_project(u)
                     || (self.control_held && s.can_fire_on(u))
             };
             if selected.iter().any(armed) {
@@ -5137,6 +5144,8 @@ impl Game {
     /// Counts the dead, clears them away, and decides the battle if that ends it: it is won
     /// when no enemy of the player is left, and lost when the player has nothing left.
     fn settle_casualties(&mut self) {
+        // A replica that has faded away is simply gone.
+        self.units.retain(|u| u.alive || !u.is_replica());
         let mut lost_names = Vec::new();
         let mut lost_speeches = Vec::new();
         // What leaves a crate behind leaves it where it stood, to lie there until found.
@@ -5252,7 +5261,12 @@ impl Game {
         if self.outcome.is_some() {
             return;
         }
-        let standing = || self.units.iter().filter(|u| u.role.counts_for_losing());
+        // A replica keeps no side standing.
+        let standing = || {
+            self.units
+                .iter()
+                .filter(|u| u.role.counts_for_losing() && !u.is_replica())
+        };
         let player_left = standing().any(|u| u.owner == 0);
         let enemies_left = standing().any(|u| units::are_enemies(&self.teams, 0, u.owner));
         if !player_left {
@@ -5295,7 +5309,7 @@ impl Game {
             let beaten = !self
                 .units
                 .iter()
-                .any(|u| u.owner == owner && u.role.counts_for_losing());
+                .any(|u| u.owner == owner && u.role.counts_for_losing() && !u.is_replica());
             if beaten && !self.reported_defeated[owner] {
                 self.reported_defeated[owner] = true;
                 self.post_chat(format!("{} defeated", row.name));
@@ -6151,6 +6165,21 @@ impl Game {
             .advance(&mut self.units, &self.teams, terrain, dt);
         for eye in units::release_eyes(&mut self.units, terrain, &mut self.next_unit_id) {
             self.combat.drop_bombs(&eye, terrain);
+        }
+        units::project_replicas(&mut self.units, terrain, &mut self.next_unit_id);
+        // Shields going down and coming up are heard, and replicas coming.
+        for unit in &mut self.units {
+            if unit.shield.flipped {
+                unit.shield.flipped = false;
+                let up = !unit.shield.down;
+                self.combat.hear(unit, Made::Shield { up });
+            }
+            if let Some(replica) = &mut unit.replica
+                && replica.fresh
+            {
+                replica.fresh = false;
+                self.combat.hear(unit, Made::Projected);
+            }
         }
         self.combat.stir_tornados(terrain, dt);
         let news = self.worms.advance(&mut self.units, terrain, dt);
@@ -11180,6 +11209,7 @@ mod tests {
                     Role::OrLaserTank,
                     Role::OrApc,
                     Role::OrKobra,
+                    Role::OrDeviator,
                 ][..],
                 &[Role::OrEits][..],
                 Role::OrAdp,
@@ -12539,7 +12569,7 @@ mod tests {
             assert_eq!(ally.unit(), Some(role));
             assert_eq!(role.made_in(), Some(building));
             if let Some(upgraded) = ally.upgraded_unit() {
-                assert_eq!(upgraded, Role::GuNiabTank);
+                assert!(matches!(upgraded, Role::GuNiabTank | Role::IxProjector));
                 assert_eq!(upgraded.made_in(), Some(building));
                 assert!(upgraded.needs_upgraded_maker());
                 assert_eq!(upgraded.kind(), UnitKind::Vehicle);
@@ -17350,6 +17380,40 @@ mod tests {
             game.units
                 .iter()
                 .all(|u| u.role == Role::Mcv && !u.deployed)
+        );
+    }
+
+    #[test]
+    fn a_projected_replica_is_heard_coming_and_a_faded_one_leaves_nothing_behind() {
+        let mut game = in_battle();
+        let tank = game
+            .units
+            .iter()
+            .position(|u| u.owner == 0 && u.kind == UnitKind::Vehicle);
+        let tank = game.units[tank.unwrap()];
+        let mut projector = tank;
+        (projector.role, projector.id, projector.selected) = (Role::IxProjector, 900, true);
+        projector.x += 8.0 * battlefield::CELL_SIDE;
+        units::switch_deployed(&mut projector);
+        // Nothing else where the replica is to stand, 4 tiles ahead of the projector.
+        let spot = (projector.x, projector.z + 4.0 * battlefield::CELL_SIDE);
+        game.units
+            .retain(|u| u.id == tank.id || (u.x - spot.0).hypot(u.z - spot.1) > 300.0);
+        game.units.push(projector);
+        let at = game.units.iter().position(|u| u.id == tank.id).unwrap();
+        units::order_force_attack(&mut game.units, at, &game.teams);
+        game.combat.noises.clear();
+        game.advance_world(0.04);
+        let replica = game.units.iter().position(|u| u.is_replica());
+        assert!(replica.is_some(), "projected");
+        assert!(game.combat.noises.iter().any(|n| n.made == Made::Projected));
+        let count = game.units.len();
+        game.units[replica.unwrap()].fade();
+        game.advance_world(units::REPLICA_FADES_SECONDS + 0.04);
+        assert_eq!(
+            game.units.len(),
+            count - 1,
+            "gone, and nothing in its place"
         );
     }
 }

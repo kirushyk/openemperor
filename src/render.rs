@@ -123,6 +123,10 @@ const MISSILE_FLAME: Color = [1.0, 0.6, 0.15, 0.8];
 const SHELL_BODY: Color = [0.12, 0.12, 0.12, 1.0];
 const HEALTH_GOOD: Color = [0.3, 0.9, 0.3, 1.0];
 const HEALTH_BAD: Color = [0.9, 0.2, 0.15, 1.0];
+/// A shield's bar under the health bar: bright while the shield is up, dim while it comes back.
+const SHIELD_UP: Color = [0.35, 0.65, 1.0, 1.0];
+const SHIELD_DOWN: Color = [0.3, 0.35, 0.5, 1.0];
+const SHIELD_GONE: Color = [0.1, 0.12, 0.2, 1.0];
 const DEFEAT_RED: Color = [0.92, 0.22, 0.18, 1.0];
 const BOLT_GLOW: Color = [0.35, 0.55, 1.0, 0.25];
 const BOLT_HALO: Color = [0.55, 0.75, 1.0, 0.65];
@@ -2682,8 +2686,11 @@ fn draw_group_number(canvas: &mut Canvas, game: &Game, view: &battlefield::View,
     canvas.text_centered(&number.to_string(), x + 22.0 * s, y, px, TEXT);
 }
 
+/// A unit's health bar, once it is hurt, and under it its shield's, once that is not whole.
 fn draw_health_bar(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
-    if unit.health >= unit.max_health() {
+    let share = unit.health_share().clamp(0.0, 1.0);
+    let shield = unit.shield_share().filter(|&(left, _)| left < 1.0);
+    if share >= 1.0 && shield.is_none() {
         return;
     }
     let Some((x, y)) = view.project(unit.x, unit.pick_height() + 45.25, unit.z) else {
@@ -2691,9 +2698,14 @@ fn draw_health_bar(canvas: &mut Canvas, game: &Game, view: &battlefield::View, u
     };
     let s = ui_scale(game.height);
     let (width, height) = (30.0 * s, (4.0 * s).max(2.0));
-    let share = (unit.health / unit.max_health()).clamp(0.0, 1.0);
     canvas.rect(x - width / 2.0, y, width, height, HEALTH_BAD);
     canvas.rect(x - width / 2.0, y, width * share, height, HEALTH_GOOD);
+    if let Some((left, up)) = shield {
+        let below = y + height + (1.0 * s).max(1.0);
+        let fill = if up { SHIELD_UP } else { SHIELD_DOWN };
+        canvas.rect(x - width / 2.0, below, width, height, SHIELD_GONE);
+        canvas.rect(x - width / 2.0, below, width * left, height, fill);
+    }
 }
 
 /// A row of pips under where a health bar goes: for a machine short of rockets, lit for those
@@ -3754,8 +3766,22 @@ const REFINERY_LAMPS: [(f32, f32); 6] = [
 ];
 const LAMP_HALF: f32 = 4.0;
 
+/// A unit's model, a replica's swelling or shrinking as it comes or fades.
 fn draw_unit_model(canvas: &mut Canvas, game: &Game, unit: &Unit) {
-    let [r, g, b, _] = team_color(unit.color);
+    let drawn = canvas.objects.len();
+    draw_unit_shape(canvas, game, unit);
+    let scale = unit.projection_scale();
+    if scale != 1.0 {
+        for vertex in &mut canvas.objects[drawn..] {
+            vertex.x = unit.x + (vertex.x - unit.x) * scale;
+            vertex.y = unit.y + (vertex.y - unit.y) * scale;
+            vertex.z = unit.z + (vertex.z - unit.z) * scale;
+        }
+    }
+}
+
+fn draw_unit_shape(canvas: &mut Canvas, game: &Game, unit: &Unit) {
+    let [r, g, b, _] = team_color(unit.looks());
     let color = [r, g, b];
     if original::draw(canvas, unit, color, game.battle_time()) {
         return;

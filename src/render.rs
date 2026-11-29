@@ -2224,8 +2224,7 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     // seen from wherever it is, and their sights.
     for launch in &game.combat.launches {
         if let Some((at, way)) = launch.missile() {
-            let flown = launch.age - launch.weapon.opens_seconds();
-            original::draw_death_hand(canvas, at, way, flown);
+            original::draw_death_hand(canvas, at, way, launch.age);
         }
     }
     for spectacle in game.combat.spectacles.iter().filter(|p| seen(p.at)) {
@@ -4328,16 +4327,31 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
         draw_button(canvas, game, cell);
         let (cx, cy) = (cell.x + cell.w / 2.0, cell.y + cell.h / 2.0);
         if game.build_tab == BuildTab::Vehicles && game.superweapon_cell() == Some(i) {
-            let armed = game.superweapon().is_some();
+            let weapon = game.superweapon();
+            let armed = weapon.is_some();
             let ready = armed && game.recharge(0) == Some(0.0);
-            let color = if !ready {
-                QUIET
-            } else if game.aiming_strike {
-                SELECTED_RING
+            // The disc's button of its palace's superweapon, grey while it charges and green
+            // while it waits for where to strike; or else a symbol.
+            if let Some(layer) =
+                weapon.and_then(|weapon| original::superweapon_icon(weapon, !ready))
+            {
+                let half = cell.w / 2.0 - border_px(game.height) * 2.0;
+                let tint = if ready && game.aiming_strike {
+                    READY_TINT
+                } else {
+                    [1.0; 4]
+                };
+                canvas.picture_tinted((cx, cy), half, layer, tint);
             } else {
-                GOLD
-            };
-            draw_radiation_symbol(canvas, cx, cy, cell.w * 0.7, color);
+                let color = if !ready {
+                    QUIET
+                } else if game.aiming_strike {
+                    SELECTED_RING
+                } else {
+                    GOLD
+                };
+                draw_radiation_symbol(canvas, cx, cy, cell.w * 0.7, color);
+            }
             if let Some(left) = game.recharge(0).filter(|&left| armed && left > 0.0) {
                 let seconds = (left.ceil() as i32).to_string();
                 canvas.text_centered(&seconds, cx, cy, small_text_px(game.height), TEXT);

@@ -165,18 +165,6 @@ impl Superweapon {
         updates / UPDATES_PER_SECOND
     }
 
-    /// How long its palace takes to open for it before it leaves: the palace model's
-    /// `Move Start` run, 171 frames for the Harkonnen's, which raises the warhead, 69 for the
-    /// Atreides' and 147 for the Ordos'.
-    pub fn opens_seconds(self) -> f32 {
-        let frames = match self {
-            Superweapon::AtHawkWeapon => 69.0,
-            Superweapon::HkDeathHand => 171.0,
-            Superweapon::OrBeamWeapon => 147.0,
-        };
-        frames / UPDATES_PER_SECOND
-    }
-
     /// How fast it goes from its palace to where it was sent, in world units a second: the
     /// Death Hand's own `Speed` of 40 an update, `Hawk_B`'s of 16 and `Beserk_B`'s of 32.
     pub fn speed(self) -> f32 {
@@ -1294,9 +1282,9 @@ impl Launch {
         if self.weapon != Superweapon::HkDeathHand {
             return None;
         }
-        let flown = self.age - self.weapon.opens_seconds();
+        let flown = self.age;
         let seconds = self.flight_seconds();
-        if flown < 0.0 || flown >= seconds {
+        if flown >= seconds {
             return None;
         }
         let share = flown / seconds.max(f32::EPSILON);
@@ -2021,6 +2009,13 @@ impl Combat {
                 palace.y + palace.role.building_top(palace.house),
                 palace.z,
             ));
+        // It leaves at once, as the rules give it no wait: its palace's sight plays as it goes.
+        let show = match weapon {
+            Superweapon::HkDeathHand => Show::DeathHandAway,
+            Superweapon::AtHawkWeapon => Show::HawkBeam,
+            Superweapon::OrBeamWeapon => Show::PalaceLightning,
+        };
+        self.show(show, from, Some(shooter.id));
         self.launches.push(Launch {
             weapon,
             shooter,
@@ -2053,19 +2048,8 @@ impl Combat {
     /// it, with its palace's sight, and does what it does where it was sent once it is there.
     fn fly_launches(&mut self, units: &mut [Unit], teams: &[usize], dt: f32) {
         for mut launch in std::mem::take(&mut self.launches) {
-            let opens = launch.weapon.opens_seconds();
-            let was = launch.age;
             launch.age += dt;
-            if was < opens && launch.age >= opens {
-                let palace = Some(launch.shooter.id);
-                let show = match launch.weapon {
-                    Superweapon::HkDeathHand => Show::DeathHandAway,
-                    Superweapon::AtHawkWeapon => Show::HawkBeam,
-                    Superweapon::OrBeamWeapon => Show::PalaceLightning,
-                };
-                self.show(show, launch.from, palace);
-            }
-            if launch.age < opens + launch.flight_seconds() {
+            if launch.age < launch.flight_seconds() {
                 self.launches.push(launch);
                 continue;
             }
@@ -5476,17 +5460,14 @@ mod tests {
     }
 
     #[test]
-    fn the_death_hand_leaves_its_palace_once_raised_and_arcs_over_to_where_it_was_sent() {
+    fn the_death_hand_leaves_its_palace_at_once_and_arcs_over_to_where_it_was_sent() {
         let palace = palace_of(Faction::Harkonnen, 0);
         let mut units = [palace];
         let mut combat = Combat::default();
         let weapon = Superweapon::HkDeathHand;
         combat.launch_superweapon(weapon, &palace, (2000.0, 0.0, 2715.0));
-        // The palace raises its warhead first, for its model's Move Start of 171 frames.
-        run(&mut combat, &mut units, weapon.opens_seconds() - 0.1);
-        assert_eq!(combat.launches[0].missile(), None, "still in its palace");
-        // Then out at its Speed of 40 an update: 2000 away is two seconds.
-        run(&mut combat, &mut units, 0.2);
+        // Out at once at its Speed of 40 an update: 2000 away is two seconds.
+        run(&mut combat, &mut units, 0.1);
         let (at, way) = combat.launches[0].missile().expect("on its way");
         assert!(way.1 > 0.0 && way.0 > 0.0, "climbing away over: {way:?}");
         assert!(at.0 > 0.0 && at.0 < 200.0);
@@ -5528,7 +5509,7 @@ mod tests {
         let mut combat = Combat::default();
         let weapon = Superweapon::HkDeathHand;
         combat.launch_superweapon(weapon, &palace, (2000.0, 0.0, 2715.0));
-        let lands = weapon.opens_seconds() + 2.0;
+        let lands = 2.0;
         run(&mut combat, &mut units, lands + 0.05);
         // DeathHandBomb: 5000 by Death_W's 90 on what wears no armour, all the way out.
         assert!(!units[1].alive, "the enemy under it");
@@ -5584,7 +5565,7 @@ mod tests {
             let mut units = [palace, tank, tower, refinery, own, away];
             let mut combat = Combat::default();
             combat.launch_superweapon(weapon, &palace, (1000.0, 0.0, 2715.0));
-            let lands = weapon.opens_seconds() + 1000.0 / weapon.speed();
+            let lands = 1000.0 / weapon.speed();
             run(&mut combat, &mut units, lands - 0.1);
             assert_eq!(
                 units[1].health,

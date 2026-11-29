@@ -19,7 +19,8 @@ use crate::units::{
 };
 use crate::weapons::{
     BODY_SECONDS, BODY_SINK_SECONDS, Body, DEATH_HAND_SPLAT_SIZE, Effect, Gun, Made, Noise,
-    REVEAL_SECONDS, Ruin, SPLAT_SIZE, Show, Spectacle, Splat, Stain, Tornado, WeaponKind,
+    REVEAL_SECONDS, Ruin, SPLAT_SIZE, Show, Spectacle, Splat, Stain, Superweapon, Tornado,
+    WeaponKind,
 };
 use crate::xbf::{self, Animation, Bending, Image, Object, Sequence, Slide};
 pub(super) use crate::xbf::{point, times};
@@ -706,6 +707,18 @@ const ICONS: &[(Role, Option<Faction>, &str, &str)] = {
     ]
 };
 
+/// The buttons of the palaces' superweapons, lit and grey, as the original's `ArtIni.txt`
+/// names them.
+const SUPERWEAPON_ICONS: [(Superweapon, &str, &str); 3] = [
+    (
+        Superweapon::HkDeathHand,
+        "HK_DeathHand",
+        "grey_HK_DeathHand",
+    ),
+    (Superweapon::AtHawkWeapon, "AT_Hawk", "grey_AT_Hawk"),
+    (Superweapon::OrBeamWeapon, "OR_Chaos", "grey_OR_Chaos"),
+];
+
 /// The build buttons of what only the Upgrades menu shows, for each house: the pad a refinery
 /// gains, the original's RefineryDock, and the construction yard, lit and grey.
 const UPGRADE_ICONS: [(Faction, [(&str, &str); 2]); 3] = [
@@ -1062,6 +1075,8 @@ struct Original {
     icons: Vec<Option<(usize, usize)>>,
     /// Which of the pictures each of `UPGRADE_ICONS` is, a house's pad and then its yard.
     upgrade_icons: Vec<[Option<(usize, usize)>; 2]>,
+    /// Which of the pictures each of `SUPERWEAPON_ICONS` is, lit and grey, if the disc has it.
+    superweapon_icons: Vec<Option<(usize, usize)>>,
     /// The main menu's scene, if the disc has it.
     menu: Option<frontend::Scene>,
     /// The letters text is drawn with, if the disc has them.
@@ -1227,6 +1242,8 @@ struct Shape {
     /// Whether all its glowing faces show, as a shot's, a flash's or a hit's do, not only its
     /// lights'.
     glows: bool,
+    /// The parts its animation sets something off on, by name, as it was read.
+    cued: Vec<String>,
     /// The part that is the warhead a Harkonnen palace raises, for one that has it.
     warhead: Option<usize>,
 }
@@ -1294,10 +1311,21 @@ struct Veil {
 enum Shows {
     /// Added to what is behind it, as a light's glow.
     Glowing,
+    /// All of its picture's color added to what is behind it, whatever its alpha says, as the
+    /// original draws an effect's picture not marked to be seen through (0x4b3320, 0x40eee2):
+    /// the Hawk Strike's beams and hawk.
+    Added,
     /// Over what is behind it, in its own colors: a light's panel, as a windtrap's front.
     Unlit,
     /// Over what is behind it, lit as the model's solid parts are: a worm's dust.
     Lit,
+}
+
+impl Shows {
+    /// Whether it adds to what is behind it, and so shows from both sides.
+    fn adds(self) -> bool {
+        matches!(self, Shows::Glowing | Shows::Added)
+    }
 }
 
 impl Part {
@@ -1806,6 +1834,13 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             })
         })
         .collect();
+    let superweapon_icons = SUPERWEAPON_ICONS
+        .iter()
+        .map(|&(_, lit, grey)| {
+            let lit = give(lit)?;
+            Some((lit, give(grey).unwrap_or(lit)))
+        })
+        .collect();
     let symbols = read_symbols(disc).unwrap_or_default();
     let menu = read_interface(disc, frontend::SCENE)
         .and_then(|model| frontend::read(&model, &archive, &mut pictures, &mut layers));
@@ -1846,6 +1881,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         layers,
         icons,
         upgrade_icons,
+        superweapon_icons,
         menu,
         lettering,
         cursors,
@@ -2147,6 +2183,7 @@ fn read_shape(
         slides: std::mem::take(&mut model.slides),
         sounds: std::mem::take(&mut model.sounds),
         glows: is_effect(name),
+        cued: model.cues.iter().map(|(_, part)| part.clone()).collect(),
         ..Shape::default()
     };
     for object in &model.objects {
@@ -2331,9 +2368,13 @@ fn gather(
         shape.pivot = Some(to_place([world[3][0], world[3][1], world[3][2]]));
     }
     let head = in_head || turns_here;
+    // An effect's part that shows only when it is set off, painted with a picture not marked
+    // to be seen through, is added whole, as the Hawk Strike's beams and hawk are.
+    let added = shape.glows
+        && (object.name.starts_with(LIGHT_FACE_MARK) || shape.cued.contains(&object.name));
     let mut faces = Vec::new();
     // A part that bends is a body's, as a worm's jaw is, however it is named.
-    if !is_marker(&object.name) || object.bending.is_some() {
+    if (!is_marker(&object.name) || object.bending.is_some()) && !added {
         for face in &object.faces {
             let picture = face.texture.and_then(|n| pictures.get(n).copied());
             let Some((color, team)) = paint(face, picture) else {
@@ -2385,6 +2426,7 @@ fn gather(
         .filter_map(|face| {
             let (layer, shows) = match face.texture.and_then(|n| pictures.get(n).copied()) {
                 Some(Picture::Glow { layer, .. }) if lit && shown => (*layer, Shows::Glowing),
+                Some(Picture::Painted { layer, .. }) if added && shown => (*layer, Shows::Added),
                 // A light kept out of sight as a mark, painted with a picture not marked to
                 // glow, shows it unlit and covering what is behind, as a windtrap's front and
                 // back panels do; a box that only marks where a light is, `#`, shows nothing.
@@ -2780,6 +2822,15 @@ pub fn stealth(time: f32) -> Option<usize> {
 /// house, grey while it cannot be made, once the disc's are read.
 pub fn icon(role: Role, house: Faction, grey: bool) -> Option<usize> {
     let (lit, dim) = ORIGINAL.get()?.icons[icon_at(role, house)?]?;
+    Some(if grey { dim } else { lit })
+}
+
+/// Which of the pictures is a palace's superweapon's button, grey while it charges.
+pub fn superweapon_icon(weapon: Superweapon, grey: bool) -> Option<usize> {
+    let at = SUPERWEAPON_ICONS
+        .iter()
+        .position(|&(of, ..)| of == weapon)?;
+    let (lit, dim) = ORIGINAL.get()?.superweapon_icons[at]?;
     Some(if grey { dim } else { lit })
 }
 
@@ -4134,7 +4185,7 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
             // What is seen through shows only its front, as a tornado's funnel does; a glow
             // shows from both sides.
             let normals = normals.map(|n| to_place(normal(world, n)));
-            if veil.shows != Shows::Glowing && !model.sees_front(points, normals) {
+            if !veil.shows.adds() && !model.sees_front(points, normals) {
                 continue;
             }
             veils.extend((0..3).map(|n| {
@@ -4148,6 +4199,7 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
                     ],
                     level: match veil.shows {
                         Shows::Glowing => GLOW,
+                        Shows::Added => ADDED,
                         Shows::Unlit => SEEN_THROUGH,
                         Shows::Lit => LIT_SEEN_THROUGH,
                     },
@@ -4196,6 +4248,8 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
 
 /// What a decal's level is for a light's glow, which adds all of its picture.
 const GLOW: f32 = -1.0;
+/// What it is for an effect's part added whole, its picture's alpha left aside.
+const ADDED: f32 = -2.0;
 /// What it is for what is seen through, which lays all of its picture over what is behind.
 pub(super) const SEEN_THROUGH: f32 = 1.0;
 /// What it is for a model's part that is seen through, such as a worm's dust or the joins of
@@ -4850,6 +4904,56 @@ mod tests {
                 })
                 .collect();
             assert!(wind.len() >= 2, "{name}: its two streams of wind");
+        }
+    }
+
+    #[test]
+    fn the_hawk_strikes_beams_and_hawk_on_the_disc_are_added_whole_as_the_original_does() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(index) = archive::from_cabinet(&disc.join(CABINET), INDEX) else {
+            return;
+        };
+        let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
+        // Its beams, a part 1300 tall each, are painted with eaglebeam.tga, whose alpha is
+        // nothing anywhere: only added whole do they show.
+        for (name, least) in [(HAWK_STRIKE, 20), (HAWK_BEAM, 2), (HAWK_MARK, 1)] {
+            let shape = read_shape(&archive, name, &mut HashMap::new()).unwrap();
+            let added: Vec<&Part> = shape
+                .parts
+                .iter()
+                .filter(|part| part.veils.iter().any(|veil| veil.shows == Shows::Added))
+                .collect();
+            assert!(added.len() >= least, "{name}: {}", added.len());
+            assert!(
+                added.iter().all(|part| part.faces.is_empty()),
+                "{name}: nothing of them solid"
+            );
+        }
+        // A missile, not set off by its animation, stays solid.
+        let missile = read_shape(&archive, "Bullets\\missile.xbf", &mut HashMap::new()).unwrap();
+        assert!(
+            missile
+                .parts
+                .iter()
+                .all(|part| part.veils.iter().all(|veil| veil.shows != Shows::Added))
+        );
+        assert!(missile.parts.iter().any(|part| !part.faces.is_empty()));
+    }
+
+    #[test]
+    fn each_palaces_superweapon_has_its_button_on_the_disc_lit_and_grey() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(index) = archive::from_cabinet(&disc.join(CABINET), INDEX) else {
+            return;
+        };
+        let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
+        for (_, lit, grey) in SUPERWEAPON_ICONS {
+            for name in [lit, grey] {
+                assert!(
+                    archive.read(&format!("{TEXTURES}{name}.tga")).is_some(),
+                    "{name}"
+                );
+            }
         }
     }
 

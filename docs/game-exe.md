@@ -75,6 +75,7 @@ finding the local address.
 | `0x5c4a6`, `0x5c976` | `0x5c8f4`, `0x5cea8` | 22, 22 | The AI's unit classes (`Identified … unit %s`) | By their messages, TASK-159.3 |
 | `0x9c0e0` | `0x9c62c` | 42 | Interface script tokens (check boxes, labels) | No |
 | `0x192850` | `0x192f50` | 28 | Kinds of object saved and loaded (`CGObjectList::Load`) | No |
+| `0x40ee9d` (branches) | | 3 | How a model's picture is blended, by its flags at `+0x14`: neither `0x80` nor `0x200`, alpha over what is behind; `0x200`, added whole (D3D `ONE`/`ONE`, `0x40eee7`); `0x80`, multiplied (`ZERO`/`SRCCOLOR`) | Yes: an effect's set-off part with a picture not marked `@` is added whole (`Shows::Added`) |
 | `0x7cb00`, `0x7cef7`, `0x9e4e8`, `0x12380f`, `0x1897b7` | | 20–50 | Network and co-op messages, Westwood Online events | No (TASK-177) |
 | `0x1a3f98`, `0x1a4193`, `0x1a4587` | | 35–85 | DirectDraw error names | Not wanted |
 
@@ -170,4 +171,14 @@ these bits and clears the rest; any other letter is an error (`0x61f024`):
 So the first plane is what is the building, the second what ground units may cross, the third
 the room kept clear, the fourth the docking pads. Where the code that places buildings and
 moves units reads these planes is not traced yet (TASK-215).
+
+## How pictures are blended
+
+The picture loader at `0x41c931` reads the marks in a picture's name: `!` sets flag `0x4`, and
+`!` with `@` also `0x200`. The effect loaders at `0x4b3320` (called from `0x46e3d1`) and
+`0x4b34c0` (numbered pictures, `%s%d.tga`) clear `0x200` and set it again unless the name holds
+`@`, so an effect's picture not marked to be seen through is added whole, its alpha left aside.
+`0x4cfdb0` sets `0x200` on its picture whatever it is named. Hence the Hawk Strike's beams, the
+Atreides palace's beam and the hawk over what flees, painted with `eaglebeam.tga`, whose alpha
+is nothing anywhere, and its hawk's `eaglewing.tga`, show only added.
 

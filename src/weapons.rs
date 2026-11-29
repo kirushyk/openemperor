@@ -734,6 +734,8 @@ pub fn bullet_of(unit: &Unit) -> Bullet {
             Some(Bullet::new(300, HeatAir, 30).flies(28.0, 0.3))
         }
         (Role::HkTrooper, _) => Some(Bullet::new(375, HeatInf, 100).flies(20.0, 0.3)),
+        // Its `ORAATrooperGun` fires the same `HEATInf_B`, but every 40 updates.
+        (Role::OrAaTrooper, _) => Some(Bullet::new(375, HeatInf, 40).flies(20.0, 0.3)),
         (Role::OrApc, _) => Some(Bullet::new(200, Heat, 50).flies(28.0, 0.3)),
         (Role::AtMongoose, _) => Some(Bullet::new(425, Heat, 30).flies(28.0, 0.3)),
         (Role::ImSardaukar, _) => Some(Bullet::new(600, Hmg, 20)),
@@ -7529,5 +7531,23 @@ mod tests {
         let shot = Shooter::of(&units[0]);
         assert_eq!(shot.bullet.damage, REPLICA_BULLET_DAMAGE);
         assert!(Shooter::of(&units[1]).bullet.damage > REPLICA_BULLET_DAMAGE);
+    }
+
+    #[test]
+    fn the_aa_trooper_fires_the_troopers_homing_missile_twice_as_often_and_up_at_aircraft() {
+        let mut trooper = Unit::for_test(0.0, 0.0, UnitKind::Infantry);
+        (trooper.role, trooper.weapon) = (Role::OrAaTrooper, WeaponKind::Missile);
+        assert_eq!(Role::OrAaTrooper.rules_name(Faction::Ordos), "ORAATrooper");
+        assert!(Role::OrAaTrooper.made_by(Faction::Ordos));
+        assert!(!Role::OrAaTrooper.made_by(Faction::Atreides));
+        let bullet = bullet_of(&trooper);
+        assert_eq!(bullet.damage, 375.0, "HEATInf_B");
+        assert_eq!(
+            bullet.reload * UPDATES_PER_SECOND,
+            40.0,
+            "ORAATrooperGun's ReloadCount"
+        );
+        assert!(trooper.weapon.can_target(100.0), "AntiAircraft");
+        assert_eq!(trooper.range() / CELL_SIDE, 8.0);
     }
 }

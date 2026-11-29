@@ -34,7 +34,7 @@ Without the disc, everything we have is drawn with our own models.
 | ORChemical | Ordos | Chemical Trooper | Ordos | Disc | |
 | ORSaboteur | Ordos | Saboteur | Ordos | Disc | |
 | ORMortar | Ordos | Mortar Infantry | Ordos | Disc | Plays its deployed actions while dug in. |
-| ORAATrooper | Ordos | — | — | — | The AA Trooper. |
+| ORAATrooper | Ordos | AA Trooper: the trooper's homing `HEATInf_B`, every 40 updates, at the ground and the air | Ordos | Disc | |
 
 ## Vehicles
 

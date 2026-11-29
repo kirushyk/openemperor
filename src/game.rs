@@ -240,7 +240,7 @@ const UPGRADE_ORDER: [Role; 5] = [
 ];
 
 /// What each house's Infantry menu lists, in the order of the original's `[UnitTypes]` in
-/// `Rules.txt`. Ordos AA troopers are left out: we have none yet.
+/// `Rules.txt`.
 fn infantry_order(house: Faction) -> &'static [Role] {
     match house {
         Faction::Atreides => &[
@@ -260,6 +260,7 @@ fn infantry_order(house: Faction) -> &'static [Role] {
         Faction::Ordos => &[
             Role::Scout,
             Role::OrChemical,
+            Role::OrAaTrooper,
             Role::Engineer,
             Role::OrMortar,
             Role::OrSaboteur,
@@ -11316,39 +11317,44 @@ mod tests {
         for (house, expected) in [
             (
                 Faction::Atreides,
-                [
+                &[
                     Role::Scout,
                     Role::AtInfantry,
                     Role::AtSniper,
                     Role::Engineer,
                     Role::AtKindjal,
-                ],
+                ][..],
             ),
             (
                 Faction::Harkonnen,
-                [
+                &[
                     Role::Scout,
                     Role::HkLightInf,
                     Role::HkTrooper,
                     Role::Engineer,
                     Role::HkFlamer,
-                ],
+                ][..],
             ),
             (
                 Faction::Ordos,
-                [
+                &[
                     Role::Scout,
                     Role::OrChemical,
+                    Role::OrAaTrooper,
                     Role::Engineer,
                     Role::OrMortar,
                     Role::OrSaboteur,
-                ],
+                ][..],
             ),
         ] {
             let game = in_battle_as(house);
             assert_eq!(
                 game.menu(BuildTab::Infantry),
-                expected.map(Entry::Make),
+                expected
+                    .iter()
+                    .copied()
+                    .map(Entry::Make)
+                    .collect::<Vec<_>>(),
                 "{house:?}"
             );
         }
@@ -12897,38 +12903,39 @@ mod tests {
         for (house, names) in [
             (
                 Faction::Atreides,
-                [
+                &[
                     "Scout",
                     "Infantry",
                     "Sniper",
                     "Engineer",
                     "Kindjal Infantry",
-                ],
+                ][..],
             ),
             (
                 Faction::Harkonnen,
-                [
+                &[
                     "Scout",
                     "Light Infantry",
                     "Trooper",
                     "Engineer",
                     "Flamethrower Infantry",
-                ],
+                ][..],
             ),
             (
                 Faction::Ordos,
-                [
+                &[
                     "Scout",
                     "Chemical Trooper",
+                    "AA Trooper",
                     "Engineer",
                     "Mortar Infantry",
                     "Saboteur",
-                ],
+                ][..],
             ),
         ] {
             let mut game = in_battle_as(house);
             let all = names;
-            for (cell, name) in all.into_iter().enumerate() {
+            for (cell, &name) in all.iter().enumerate() {
                 let before = game.units.len();
                 click_hud(&mut game, Action::BuildCell(cell));
                 assert_eq!(game.units[before].name(), name, "{house:?}");

@@ -591,7 +591,7 @@ const SM_QUAD: [Level; 3] = harder_then_armoured([6, 14, 28]);
 
 /// What killing one of these earns, the rules' `Score`, for those the rules name and that are
 /// no part of ours.
-const SCORES: [(&str, u32); 34] = [
+const SCORES: [(&str, u32); 33] = [
     ("HKFactoryFrigate", 3),
     ("ATFactoryFrigate", 3),
     ("ORFactoryFrigate", 3),
@@ -606,7 +606,6 @@ const SCORES: [(&str, u32); 34] = [
     ("INSandCrawlerWreck", 3),
     ("IXWindtrap", 2),
     ("INTLWindtrap", 2),
-    ("ORAATrooper", 2),
     ("ORGeneral", 4),
     ("ATGeneral", 4),
     ("DukeAchillus", 4),
@@ -629,7 +628,7 @@ const SCORES: [(&str, u32); 34] = [
 ];
 
 /// Every role but the palaces, which are one a house.
-const ALL_ROLES: [Role; 66] = [
+const ALL_ROLES: [Role; 67] = [
     Role::AtInfantry,
     Role::Scout,
     Role::AtSniper,
@@ -696,6 +695,7 @@ const ALL_ROLES: [Role; 66] = [
     Role::GuNiabTank,
     Role::OrDeviator,
     Role::IxProjector,
+    Role::OrAaTrooper,
 ];
 
 /// Every kind there is: our roles, the props and scenery, and the extras.
@@ -861,7 +861,7 @@ struct ExtraKind {
 }
 
 #[rustfmt::skip]
-const EXTRAS: [ExtraKind; 47] = [
+const EXTRAS: [ExtraKind; 46] = [
     ExtraKind { rules_name: "INYak", name: "Yak", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakHauder", name: "Yak Hauler", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakRider", name: "Yak Rider", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
@@ -901,7 +901,6 @@ const EXTRAS: [ExtraKind; 47] = [
     ExtraKind { rules_name: "IXScientist", name: "Ix Scientist", kind: UnitKind::Infantry, house: None, incidental: false, health: 700.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "IXSlave", name: "Slave", kind: UnitKind::Infantry, house: None, incidental: false, health: 300.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "IXWindtrap", name: "Windtrap", kind: UnitKind::Building, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Building, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (2, 2), roof: 70.0 },
-    ExtraKind { rules_name: "ORAATrooper", name: "AA Trooper", kind: UnitKind::Infantry, house: Some(Faction::Ordos), incidental: false, health: 300.0, speed: 4.0, turn: 0.2, armour: Armour::None, view: 8.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "SMQuad", name: "Quad", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1000.0, speed: 6.0, turn: 0.175, armour: Armour::Light, view: 4.0, crushes: false, weapon: WeaponKind::TowerRockets, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "StuntATADVCarryall", name: "Carryall", kind: UnitKind::Vehicle, house: Some(Faction::Atreides), incidental: false, health: 900.0, speed: 17.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "TLINGreenhouse", name: "Greenhouse", kind: UnitKind::Building, house: None, incidental: true, health: 10.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 0.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (4, 4), roof: 80.0 },
@@ -1198,6 +1197,9 @@ pub enum Role {
     /// The house of Ix's machine: a machine gun on the move, and deployed, it projects
     /// replicas of the units it is sent at.
     IxProjector,
+    /// House Ordos's soldier with homing missiles, its rules' `ORAATrooper`, made to bring
+    /// down aircraft.
+    OrAaTrooper,
 }
 
 /// What a unit is made of, as the original's `[ArmourTypes]`, in its order: each warhead
@@ -1507,6 +1509,7 @@ impl Role {
             | Role::OrChemical
             | Role::HkLightInf
             | Role::HkTrooper
+            | Role::OrAaTrooper
             | Role::OrSaboteur
             | Role::OrMortar
             | Role::FrFremen
@@ -1597,6 +1600,7 @@ impl Role {
             Role::HkFlamer => "Flamethrower Infantry",
             Role::HkLightInf => "Light Infantry",
             Role::HkTrooper => "Trooper",
+            Role::OrAaTrooper => "AA Trooper",
             Role::OrSaboteur => "Saboteur",
             Role::OrMortar => "Mortar Infantry",
             Role::AtTrike => "Sand Bike",
@@ -1659,7 +1663,7 @@ impl Role {
             Role::OrApc => WeaponKind::TowerRockets,
             Role::OrLaserTank => WeaponKind::Laser,
             Role::OrKobra => WeaponKind::Cannon,
-            Role::HkTrooper => WeaponKind::Missile,
+            Role::HkTrooper | Role::OrAaTrooper => WeaponKind::Missile,
             Role::OrMortar => WeaponKind::Pistol,
             Role::HkFlame => WeaponKind::Flame,
             Role::HkDevastator => WeaponKind::Plasma,
@@ -1748,7 +1752,7 @@ impl Role {
             | Role::Mcv
             | Role::AtRocketTurret => 12.0,
             Role::AtKindjal | Role::AtAdp | Role::OrAdp => 10.0,
-            Role::OrMortar | Role::OrSaboteur | Role::OrChemical => 8.0,
+            Role::OrMortar | Role::OrSaboteur | Role::OrChemical | Role::OrAaTrooper => 8.0,
             Role::AtInfantry | Role::HkGeneral => 7.0,
             Role::Engineer | Role::HkLightInf => 6.0,
             role if role.kind().is_building() => BUILDING_VIEW,
@@ -1769,7 +1773,7 @@ impl Role {
             | Role::AtKindjal
             | Role::HkLightInf
             | Role::OrSaboteur => 600.0,
-            Role::HkTrooper => 300.0,
+            Role::HkTrooper | Role::OrAaTrooper => 300.0,
             Role::OrMortar => 700.0,
             Role::HkFlamer | Role::FrFremen | Role::IxInfiltrator | Role::OrLaserTank => 800.0,
             Role::FrAdvFremen => 1000.0,
@@ -1833,6 +1837,7 @@ impl Role {
             | Role::OrMortar
             | Role::OrChemical
             | Role::OrSaboteur
+            | Role::OrAaTrooper
             | Role::HkBuzzsaw
             | Role::HkAdp
             | Role::AtTrike
@@ -1892,7 +1897,8 @@ impl Role {
             Role::HkLightInf => &HK_LIGHT_INF,
             Role::HkFlamer | Role::HkTrooper => &HK_INFANTRY,
             Role::Engineer if house == Faction::Harkonnen => &HK_ENGINEER,
-            Role::OrMortar => &OR_MORTAR,
+            // The AA trooper's levels come at the same scores and bring the same.
+            Role::OrMortar | Role::OrAaTrooper => &OR_MORTAR,
             Role::OrChemical => &OR_CHEMICAL,
             Role::HkDevastator => &HK_DEVASTATOR,
             Role::HkFlame
@@ -1920,7 +1926,6 @@ impl Role {
             Role::OrDeviator => &OR_DEVIATOR,
             Role::IxProjector => &SUB_HOUSE_SMALL,
             Role::Extra(extra) => match extra.rules_name() {
-                "ORAATrooper" => &OR_MORTAR,
                 "ATGeneral" | "DukeAchillus" => &GENERAL,
                 "ATSonicTank" => &AT_SONIC_TANK,
                 "TLLeech" => &SUB_HOUSE_SMALL,
@@ -1995,6 +2000,7 @@ impl Role {
             | Role::HkLightInf
             | Role::HkTrooper
             | Role::HkFlamer
+            | Role::OrAaTrooper
             | Role::OrMortar => 4.0,
             Role::Mcv | Role::Harvester => 4.0,
             Role::AtTrike | Role::OrLaserTank => 12.0,
@@ -2041,7 +2047,7 @@ impl Role {
             Role::Scout => 3.0,
             Role::AtInfantry | Role::Engineer => 4.0,
             Role::HkFlamer | Role::OrChemical | Role::HkLightInf | Role::OrSaboteur => 5.0,
-            Role::HkTrooper | Role::OrMortar => 6.0,
+            Role::HkTrooper | Role::OrMortar | Role::OrAaTrooper => 6.0,
             Role::AtTrike => 6.0,
             Role::HkBuzzsaw | Role::HkFlame => 10.0,
             Role::HkDevastator => 45.0,
@@ -2095,7 +2101,7 @@ impl Role {
             Role::AtInfantry | Role::HkLightInf => 50,
             Role::HkFlamer | Role::OrChemical => 80,
             Role::AtKindjal | Role::HkTrooper => 90,
-            Role::OrSaboteur | Role::OrMortar => 100,
+            Role::OrSaboteur | Role::OrMortar | Role::OrAaTrooper => 100,
             Role::AtSniper => 120,
             Role::Engineer => 400,
             Role::AtTrike => 250,
@@ -2420,7 +2426,9 @@ impl Role {
             Role::OrGasTurret | Role::OrPopUpTurret => house == Faction::Ordos,
             Role::AtInfantry | Role::AtKindjal | Role::AtSniper => house == Faction::Atreides,
             Role::HkLightInf | Role::HkTrooper | Role::HkFlamer => house == Faction::Harkonnen,
-            Role::OrChemical | Role::OrSaboteur | Role::OrMortar => house == Faction::Ordos,
+            Role::OrChemical | Role::OrSaboteur | Role::OrMortar | Role::OrAaTrooper => {
+                house == Faction::Ordos
+            }
             Role::AtTrike
             | Role::AtRepairUnit
             | Role::AtMongoose
@@ -2600,8 +2608,10 @@ impl Role {
     /// What the original's rules call it, for a unit of this house: its own name, which our
     /// name for it is in Rust's case, or for one every house has, its house's letters before it.
     pub fn rules_name(self, house: Faction) -> String {
-        if self == Role::GuNiabTank {
-            return "GUNIABTank".to_string();
+        match self {
+            Role::GuNiabTank => return "GUNIABTank".to_string(),
+            Role::OrAaTrooper => return "ORAATrooper".to_string(),
+            _ => {}
         }
         let name = format!("{self:?}");
         match name.get(..2) {
@@ -2710,7 +2720,7 @@ impl Role {
             Role::Engineer => [14.0, 35.1, 14.0],
             Role::AtKindjal => [22.1, 37.3, 21.5],
             Role::HkFlamer => [14.0, 43.6, 14.0],
-            Role::OrChemical => [16.1, 33.6, 13.9],
+            Role::OrChemical | Role::OrAaTrooper => [16.1, 33.6, 13.9],
             Role::HkLightInf => [13.2, 34.4, 13.5],
             Role::HkTrooper => [15.7, 37.1, 15.4],
             Role::OrSaboteur => [12.6, 30.6, 12.0],
@@ -2793,7 +2803,7 @@ impl Role {
             Role::AtSniper => [0.645, 0.656, 0.2685],
             Role::Engineer => [0.4359, 0.675, 0.3266],
             Role::AtKindjal => [0.3509, 0.671, 0.2952],
-            Role::HkFlamer | Role::OrChemical => [0.545, 0.666, 0.2685],
+            Role::HkFlamer | Role::OrChemical | Role::OrAaTrooper => [0.545, 0.666, 0.2685],
             Role::HkLightInf => [0.415, 0.671, 0.2685],
             Role::HkTrooper => [0.6017, 0.671, 0.2842],
             Role::OrSaboteur => [0.2787, 0.664, 0.3125],
@@ -3822,7 +3832,7 @@ impl Unit {
     pub fn range(&self) -> f32 {
         let tiles = match (self.role, self.weapon) {
             (Role::AtTrike | Role::OrDustScout, WeaponKind::Bullet) => Some(7.0),
-            (Role::HkTrooper, WeaponKind::Missile) => Some(8.0),
+            (Role::HkTrooper | Role::OrAaTrooper, WeaponKind::Missile) => Some(8.0),
             (Role::OrApc, WeaponKind::TowerRockets) => Some(10.0),
             (Role::AtOrni, WeaponKind::Rockets) => Some(12.0),
             (Role::OrKobra, WeaponKind::Cannon) => Some(8.0),

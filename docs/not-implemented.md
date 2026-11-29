@@ -327,8 +327,7 @@ piece for how it joins its owner's walls beside it. Not done yet:
 
 - **Build menus** list what can be made now, packed from the first cell in the order of the
   original's `[UnitTypes]` and `[BuildingTypes]`. Not done yet:
-  - what we have no units for is missing from them: the Ordos AA trooper and the sonic
-    tank;
+  - what we have no units for is missing from them: the sonic tank;
   - tech levels (`TechLevel`): nothing is held back by them;
   - the original's Next and Prev buttons, for a menu of more than 15: none of ours has that
     many;

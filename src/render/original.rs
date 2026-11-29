@@ -102,6 +102,7 @@ const MODELS: &[(Role, Option<Faction>, &str)] = {
         (Role::HkTrooper, None, "Units\\HK_Trooper_H0.xbf"),
         (Role::HkFlamer, None, "Units\\HK_Flamer_H0.xbf"),
         (Role::OrChemical, None, "Units\\OR_Chemical_H0.xbf"),
+        (Role::OrAaTrooper, None, "Units\\or_aatrooper_h0.xbf"),
         (Role::OrSaboteur, None, "Units\\OR_Saboteur_H0.xbf"),
         (Role::OrMortar, None, "Units\\OR_Mortar_H0.xbf"),
         (
@@ -486,6 +487,7 @@ const ICONS: &[(Role, Option<Faction>, &str, &str)] = {
         (Role::HkTrooper, None, "HK_Trooper", "grey_HK_Trooper"),
         (Role::HkFlamer, None, "HK_Flamer", "grey_HK_Flamer"),
         (Role::OrChemical, None, "OR_Chemical", "Grey_OR_Chemical"),
+        (Role::OrAaTrooper, None, "OR_AATrooper", "Grey_OR_AATrooper"),
         (Role::OrSaboteur, None, "OR_Saboteur", "Grey_OR_Saboteur"),
         (Role::OrMortar, None, "OR_mortar", "grey_OR_mortar"),
         (Role::AtTrike, None, "At_Trike", "grey_AT_Trike"),
@@ -846,7 +848,6 @@ const EXTRAS: &[(&str, &str)] = &[
     ("IXScientist", "Units\\ix_scientist_h0.xbf"),
     ("IXSlave", "Units\\ix_slave_h0.xbf"),
     ("IXWindtrap", "Buildings\\ix_windtrap_h0.xbf"),
-    ("ORAATrooper", "Units\\or_aatrooper_h0.xbf"),
     ("SMQuad", "Units\\sm_quad_h0.xbf"),
     ("StuntATADVCarryall", "Units\\at_carryall_h0.xbf"),
     ("TLINGreenhouse", "Buildings\\tl_in_greenhouse_h0.xbf"),

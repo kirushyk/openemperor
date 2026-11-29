@@ -187,6 +187,11 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
   shows them. Not done: the shield's look on the model (`?{SHIELD}`), and its sounds: the
   rules' `ShieldOn` and `ShieldOff` are in none of the disc's sound tables, so nothing plays.
   While a shield is up, GAME.EXE also spares the unit `HitSlowDownAmount`, which we lack.
+- **The sonic wave** of the sonic tank and the Fedaykin is `Continuous`: ours flies straight
+  at its `Speed` to its `MaxRange` and hurts each unit it goes through once, by its shot's
+  `Damage`, friends by `FriendlyDamageAmount`. Its width, half a tile beyond touching, is ours:
+  the rules give none, and how GAME.EXE spreads a continuous shot's damage over time was not
+  traced. The Fedaykin's thumper and worm riding are not done (TASK-230).
 - **The deviator** is built and fights as GAME.EXE's, but opponents never build one, nor
   use one as its own `AiUnitDeviator.cpp` would.
 - **The repair vehicle** heals by our own rate; the original's `RepairRate` is 12.
@@ -327,7 +332,6 @@ piece for how it joins its owner's walls beside it. Not done yet:
 
 - **Build menus** list what can be made now, packed from the first cell in the order of the
   original's `[UnitTypes]` and `[BuildingTypes]`. Not done yet:
-  - what we have no units for is missing from them: the sonic tank;
   - tech levels (`TechLevel`): nothing is held back by them;
   - the original's Next and Prev buttons, for a menu of more than 15: none of ours has that
     many;

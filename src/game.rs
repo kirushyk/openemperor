@@ -270,7 +270,7 @@ fn infantry_order(house: Faction) -> &'static [Role] {
 
 /// What each house's Vehicles menu lists, in the order of the original's `[UnitTypes]`: what
 /// its factory makes, then its hangar with its palace's superweapon among it, then every
-/// house's harvester, MCV and carryall. The sonic tank is left out: we have none yet.
+/// house's harvester, MCV and carryall.
 fn vehicle_order(house: Faction) -> &'static [Entry] {
     use Entry::{Make, Superweapon};
     match house {
@@ -280,6 +280,7 @@ fn vehicle_order(house: Faction) -> &'static [Entry] {
             Make(Role::AtApc),
             Make(Role::AtRepairUnit),
             Make(Role::AtMinotaurus),
+            Make(Role::AtSonicTank),
             Make(Role::AtOrni),
             Make(Role::AdvCarryall),
             Superweapon,
@@ -738,6 +739,7 @@ impl Ally {
         match self {
             Ally::Guild => Some(Role::GuNiabTank),
             Ally::Ix => Some(Role::IxProjector),
+            Ally::Fremen => Some(Role::FrAdvFremen),
             _ => None,
         }
     }
@@ -11186,6 +11188,7 @@ mod tests {
                     Role::AtApc,
                     Role::AtRepairUnit,
                     Role::AtMinotaurus,
+                    Role::AtSonicTank,
                 ][..],
                 &[Role::AtOrni][..],
                 Role::AtAdp,
@@ -12575,11 +12578,18 @@ mod tests {
             assert_eq!(ally.unit(), Some(role));
             assert_eq!(role.made_in(), Some(building));
             if let Some(upgraded) = ally.upgraded_unit() {
-                assert!(matches!(upgraded, Role::GuNiabTank | Role::IxProjector));
+                assert!(matches!(
+                    upgraded,
+                    Role::GuNiabTank | Role::IxProjector | Role::FrAdvFremen
+                ));
                 assert_eq!(upgraded.made_in(), Some(building));
                 assert!(upgraded.needs_upgraded_maker());
-                assert_eq!(upgraded.kind(), UnitKind::Vehicle);
-                assert!(!offers(&game, BuildTab::Vehicles, upgraded));
+                let tab = if upgraded.kind() == UnitKind::Infantry {
+                    BuildTab::Infantry
+                } else {
+                    BuildTab::Vehicles
+                };
+                assert!(!offers(&game, tab, upgraded));
             }
             assert!(!game.can_produce(role), "{role:?} needs its {building:?}");
             // Its main building, up and standing beside the player's barracks.
@@ -12997,6 +13007,7 @@ mod tests {
             Some("APC"),
             Some("Repair Vehicle"),
             Some("Minotaurus"),
+            Some("Sonic Tank"),
             Some("Ornithopter"),
             Some("Advanced Carryall"),
             Some("Hawk Strike"),

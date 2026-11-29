@@ -53,7 +53,7 @@ Without the disc, everything we have is drawn with our own models.
 | ATMinotaurus | Atreides | Minotaurus | Atreides | Disc | |
 | ATAPC | Atreides | APC | Atreides | Disc | |
 | ATRepairUnit | Atreides | Repair Vehicle | Atreides | Disc | |
-| ATSonicTank | Atreides | — | — | — | The Sonic Tank. The disc has its model (AT_SonicTank). |
+| ATSonicTank | Atreides | Sonic Tank: its sonic wave (`Sound_B`, 10 tiles) flies straight to its range and hurts everyone it passes through once, friends by half | Atreides | Disc | Factory and starport |
 | ORDustScout | Ordos | Dust Scout | Ordos | Disc | |
 | ORLaserTank | Ordos | Laser Tank | Ordos | Disc | |
 | ORKobra | Ordos | Kobra | Ordos | Disc | |
@@ -146,7 +146,8 @@ we have no upgrades yet (TASK-16). The drop ship is called in, not built.
 | Sardaukar | IMSardaukar | Imperial Sardaukar: a heavy machine gun | IMBarracks | Sardaukar Barracks | Barracks |
 | Sardaukar | IMADVSardaukar, IMDropShip | — | | | |
 | Fremen | FRFremen | Fremen Warrior: unseen until it fires, with a sniper's rifle | FRCamp | Fremen Camp | Barracks |
-| Fremen | FRADVFremen, WormRider | — (needs an upgrade) | | | |
+| Fremen | FRADVFremen | Fremen Fedaykin: unseen until it fires, with the weaker, shorter sonic wave (`SoundInf_B`, 5 tiles) | FRCamp (upgraded) | Fremen Camp | Barracks |
+| Fremen | WormRider | — | | | |
 | Guild | GUMaker | Guild Maker: lobs a heavy shell far off | GUPalace | Guild Palace | Factory |
 | Guild | GUNIABTank | NIAB Tank: an electrical bolt; deployed, a portal to anywhere | GUPalace (upgraded) | Guild Palace | Factory |
 

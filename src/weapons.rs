@@ -309,6 +309,9 @@ pub enum WeaponKind {
     Repair,
     /// The Ordos deviator's gas, flying straight: what it hits fights for its side a while.
     Deviate,
+    /// A sonic wave, the sonic tank's and the Fedaykin's: `Continuous`, it flies straight to
+    /// its range and hurts everyone it passes through.
+    Sonic,
     /// Carries nothing.
     Unarmed,
 }
@@ -334,6 +337,7 @@ impl WeaponKind {
             WeaponKind::Flame => 4.0,
             WeaponKind::Gas => 3.0,
             WeaponKind::Deviate => 8.0,
+            WeaponKind::Sonic => 10.0,
             // The original's repair vehicle reaches only what comes to it.
             WeaponKind::Repair => return 135.8,
             WeaponKind::Bomb | WeaponKind::Unarmed => 0.0,
@@ -439,6 +443,7 @@ impl WeaponKind {
             WeaponKind::Flame | WeaponKind::Gas => 0.15,
             WeaponKind::Repair => 0.4,
             WeaponKind::Deviate => 6.0,
+            WeaponKind::Sonic => 45.0 / UPDATES_PER_SECOND,
             WeaponKind::Bomb | WeaponKind::Unarmed => RETARGET_SECONDS,
         }
     }
@@ -457,6 +462,7 @@ impl WeaponKind {
             | WeaponKind::AirMissile
             | WeaponKind::TowerRockets
             | WeaponKind::Plasma
+            | WeaponKind::Sonic
             | WeaponKind::Bomb => Wound::BlownUp,
             _ => Wound::Shot,
         }
@@ -491,6 +497,8 @@ impl WeaponKind {
             WeaponKind::Gas => Bullet::new(250, Flame, 40),
             WeaponKind::Bomb => Bullet::new(400, Howitzer, 30).bursts(64.0),
             WeaponKind::Deviate => Bullet::new(250, Deviate, 150).flies(16.0, 0.0),
+            // The sonic tank's `Sound_B`.
+            WeaponKind::Sonic => Bullet::new(900, Sound, 45).flies(20.0, 0.0).friendly(50),
             WeaponKind::Repair | WeaponKind::Unarmed => Bullet::new(0, Whole, 30),
         }
     }
@@ -561,6 +569,8 @@ pub enum Warhead {
     DevPlasma,
     DevRocket,
     Deviate,
+    /// The sonic wave's `Sound_W`.
+    Sound,
     /// The Death Hand's bomb, `Death_W`.
     Death,
     /// The radiation the Death Hand leaves, `DeathHandSplat_W`.
@@ -590,6 +600,7 @@ impl Warhead {
             Warhead::DevPlasma => [40, 40, 25, 60, 100, 100, 100, 100, 75, 40, 100, 0, 60],
             Warhead::DevRocket => [10, 10, 8, 50, 80, 100, 100, 70, 40, 20, 50, 0, 80],
             Warhead::Deviate => [20, 20, 10, 20, 20, 20, 100, 20, 20, 10, 20, 0, 20],
+            Warhead::Sound => [100, 2, 80, 80, 80, 80, 100, 50, 10, 20, 20, 0, 100],
             Warhead::Death => [90, 90, 75, 60, 60, 60, 100, 50, 75, 65, 60, 0, 60],
             Warhead::DeathHandSplat => [100, 100, 80, 50, 50, 50, 10, 10, 10, 10, 50, 0, 50],
             Warhead::Whole => [100; 13],
@@ -717,6 +728,10 @@ pub fn bullet_of(unit: &Unit) -> Bullet {
         (Role::GuMaker, _) => Some(Bullet::new(600, Howitzer, 30).bursts(96.0).even()),
         // Its `GUNIABTankGun` fires `NiabBullet_B`, which strikes at once.
         (Role::GuNiabTank, WeaponKind::Bullet) => Some(Bullet::new(1250, Heat, 100)),
+        // The Fedaykin's `FRADVFremenGun` fires `SoundInf_B`, weaker and shorter.
+        (Role::FrAdvFremen, WeaponKind::Sonic) => {
+            Some(Bullet::new(238, Sound, 40).flies(20.0, 0.0).friendly(50))
+        }
         // Its `IXProjectorTurretGun` fires `LMG_B`.
         (Role::IxProjector, WeaponKind::Bullet) => Some(Bullet::new(219, Lmg, 30)),
         (Role::OrKobra, WeaponKind::Cannon) => {
@@ -782,6 +797,11 @@ pub struct Shell {
 impl Missile {
     pub fn is_plasma(&self) -> bool {
         self.weapon == WeaponKind::Plasma
+    }
+
+    /// Whether it is a sonic wave.
+    pub fn is_sonic(&self) -> bool {
+        self.weapon == WeaponKind::Sonic
     }
 
     /// What fired it, for how it looks.
@@ -2742,12 +2762,16 @@ impl Combat {
             | WeaponKind::HeavyRockets
             | WeaponKind::TowerRockets
             | WeaponKind::Plasma
-            | WeaponKind::Deviate => {
+            | WeaponKind::Deviate
+            | WeaponKind::Sonic => {
                 // From the ground it is launched upward, so that it visibly rises and turns
                 // towards its target. From the air it has a clear shot.
                 let (dx, dz) = (to.0 - from.0, to.2 - from.2);
                 let flat = dx.hypot(dz).max(0.004525);
-                let straight = matches!(weapon, WeaponKind::Plasma | WeaponKind::Deviate);
+                let straight = matches!(
+                    weapon,
+                    WeaponKind::Plasma | WeaponKind::Deviate | WeaponKind::Sonic
+                );
                 let direction = if units[i].altitude > 0.0 || straight {
                     direction_to(from, to)
                 } else if units[i].role == Role::AtRocketTurret {
@@ -2760,9 +2784,16 @@ impl Combat {
                 };
                 // A Devastator's plasma cannot reach aircraft: only its rockets go after them.
                 if weapon.can_target(target.map_or(0.0, |t| units[t].height_as_target())) {
-                    if weapon == WeaponKind::Plasma {
+                    if matches!(weapon, WeaponKind::Plasma | WeaponKind::Sonic) {
                         self.hear(&units[i], Made::Fired { second: false });
                     }
+                    // A wave goes as far as its range, whatever it meets.
+                    let fuel = if weapon == WeaponKind::Sonic {
+                        let speed = shooter.bullet.speed.unwrap_or(MISSILE_SPEED);
+                        units[i].range() / speed
+                    } else {
+                        MISSILE_FUEL_SECONDS
+                    };
                     // A rocket turret's leave two at once, from one side's two tubes.
                     let froms = units[i].twin_muzzles().map_or(vec![from], Vec::from);
                     for position in froms {
@@ -2773,7 +2804,7 @@ impl Combat {
                             target_id: target.map_or(NO_UNIT, |t| units[t].id),
                             place: target.is_none().then_some(to),
                             shooter,
-                            fuel: MISSILE_FUEL_SECONDS,
+                            fuel,
                         });
                     }
                 }
@@ -3169,6 +3200,13 @@ impl Combat {
             let step = bullet.speed.unwrap_or(MISSILE_SPEED) * dt;
             missile.position = (x + dx * step, y + dy * step, z + dz * step);
             missile.fuel -= dt;
+            if missile.weapon == WeaponKind::Sonic {
+                pass_through(units, &missile, (x, y, z), step, teams);
+                if missile.fuel > 0.0 {
+                    flying.push(missile);
+                }
+                continue;
+            }
 
             let reached = target.filter(|&t| {
                 distance(missile.position, units[t].center()) <= units[t].radius() + MISSILE_FUSE
@@ -3389,6 +3427,34 @@ fn hit(units: &mut [Unit], victim: usize, weapon: WeaponKind, shooter: Shooter, 
     let damage = shooter.damage_to(units[victim].armour());
     units[victim].wound = weapon.wound();
     harm(units, victim, damage, shooter, teams);
+}
+
+/// How far to each side of its line a sonic wave reaches beyond touching: the rules give it no
+/// width, so ours is half a tile.
+const SONIC_HALF_WIDTH: f32 = CELL_SIDE / 2.0;
+
+/// A sonic wave's passing from where it was over this stretch: everyone it goes through there,
+/// but the one who sent it, takes its shot once, as it is `Continuous`; its own side and
+/// friends its `FriendlyDamageAmount` of it.
+fn pass_through(units: &mut [Unit], wave: &Missile, from: Point, step: f32, teams: &[usize]) {
+    let (dx, dy, dz) = wave.direction;
+    for index in 0..units.len() {
+        let unit = units[index];
+        if !unit.alive || unit.id == wave.shooter.id {
+            continue;
+        }
+        let (cx, cy, cz) = unit.center();
+        let (ox, oy, oz) = (cx - from.0, cy - from.1, cz - from.2);
+        let along = ox * dx + oy * dy + oz * dz;
+        let aside = distance((ox, oy, oz), (dx * along, dy * along, dz * along));
+        if (0.0..step).contains(&along) && aside <= SONIC_HALF_WIDTH + unit.radius() {
+            let mut shooter = wave.shooter;
+            if !are_enemies(teams, shooter.owner, unit.owner) {
+                shooter.power *= shooter.bullet.friendly;
+            }
+            hit(units, index, wave.weapon, shooter, teams);
+        }
+    }
 }
 
 /// Hurts a unit on someone's account. Whoever kills an enemy gains experience, if they
@@ -7549,5 +7615,102 @@ mod tests {
         );
         assert!(trooper.weapon.can_target(100.0), "AntiAircraft");
         assert_eq!(trooper.range() / CELL_SIDE, 8.0);
+    }
+
+    /// A sonic tank of the player's facing +x, an enemy tank in its way and one behind that,
+    /// a friend of its own beside its line, and a soldier off to the side.
+    fn sonic_line() -> [Unit; 5] {
+        let mut sonic = Unit::for_test(0.0, 2715.0, UnitKind::Vehicle);
+        (sonic.role, sonic.weapon, sonic.id, sonic.heading) =
+            (Role::AtSonicTank, WeaponKind::Sonic, 1, 0.0);
+        let enemy = |id, x, z| {
+            let mut tank = Unit::for_test(x, z, UnitKind::Vehicle);
+            (tank.role, tank.id, tank.owner, tank.health) = (Role::HkAssault, id, 1, 100_000.0);
+            // Nobody but the sonic tank fires.
+            tank.weapon = WeaponKind::Unarmed;
+            tank
+        };
+        let mut friend = enemy(4, 150.0, 2715.0 + 20.0);
+        friend.owner = 0;
+        let mut soldier = Unit::for_test(150.0, 2715.0 + 200.0, UnitKind::Infantry);
+        (soldier.id, soldier.owner, soldier.weapon) = (5, 1, WeaponKind::Unarmed);
+        [
+            sonic,
+            enemy(2, 100.0, 2715.0),
+            enemy(3, 250.0, 2715.0),
+            friend,
+            soldier,
+        ]
+    }
+
+    #[test]
+    fn a_sonic_wave_hurts_everyone_it_passes_through_once_and_friends_by_half() {
+        let mut units = sonic_line();
+        let before = units.map(|u| u.health);
+        let mut combat = Combat::default();
+        combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
+        assert_eq!(combat.missiles.len(), 1);
+        // One wave is all this looks at.
+        units[0].weapon = WeaponKind::Unarmed;
+        run(&mut combat, &mut units, 1.0);
+        assert!(
+            combat.missiles.is_empty(),
+            "gone once it has gone its range"
+        );
+        let lost = |i: usize| before[i] - units[i].health;
+        // Sound_B's 900, Sound_W's 80% against Medium.
+        let full = 900.0 * 0.8;
+        assert!((lost(1) - full).abs() < 1.0, "{}", lost(1));
+        assert!(
+            (lost(2) - full).abs() < 1.0,
+            "the one behind it too: {}",
+            lost(2)
+        );
+        assert!(
+            (lost(3) - full * 0.5).abs() < 1.0,
+            "a friend by half: {}",
+            lost(3)
+        );
+        assert_eq!(lost(4), 0.0, "off its line");
+        assert_eq!(lost(0), 0.0, "never its sender");
+    }
+
+    #[test]
+    fn a_sonic_wave_stops_at_its_range_and_spares_fremen_in_their_earplugs() {
+        let mut units = sonic_line();
+        units[2].x = 10.0 * CELL_SIDE + 100.0;
+        units[4].x = 60.0;
+        units[4].z = 2715.0;
+        units[4].role = Role::FrFremen;
+        let before = units.map(|u| u.health);
+        let mut combat = Combat::default();
+        combat.shoot(&mut units, 0, Aim::Unit(1), &TEAMS);
+        units[0].weapon = WeaponKind::Unarmed;
+        run(&mut combat, &mut units, 1.0);
+        assert_eq!(units[2].health, before[2], "beyond Sound_B's MaxRange 10");
+        let lost = before[4] - units[4].health;
+        assert!(
+            (lost - 900.0 * 0.02).abs() < 0.5,
+            "Earplugs take 2%: {lost}"
+        );
+    }
+
+    #[test]
+    fn the_fedaykin_fires_the_weaker_shorter_sonic_wave() {
+        let mut fedaykin = Unit::for_test(0.0, 0.0, UnitKind::Infantry);
+        (fedaykin.role, fedaykin.weapon) = (Role::FrAdvFremen, WeaponKind::Sonic);
+        let bullet = bullet_of(&fedaykin);
+        assert_eq!(bullet.damage, 238.0, "SoundInf_B");
+        assert_eq!(bullet.reload * UPDATES_PER_SECOND, 40.0);
+        assert_eq!(fedaykin.range() / CELL_SIDE, 5.0);
+        assert!(Role::FrAdvFremen.needs_upgraded_maker());
+        assert_eq!(Role::FrAdvFremen.made_in(), Some(Role::FrCamp));
+        let mut tank = fedaykin;
+        (tank.role, tank.kind) = (Role::AtSonicTank, UnitKind::Vehicle);
+        assert_eq!(bullet_of(&tank).damage, 900.0, "Sound_B");
+        assert_eq!(tank.range() / CELL_SIDE, 10.0);
+        assert!(Role::AtSonicTank.made_by(Faction::Atreides));
+        assert_eq!(Role::AtSonicTank.needs(), Some(Role::Starport));
+        assert!(Role::AtSonicTank.crushes());
     }
 }

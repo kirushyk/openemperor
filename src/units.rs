@@ -591,7 +591,7 @@ const SM_QUAD: [Level; 3] = harder_then_armoured([6, 14, 28]);
 
 /// What killing one of these earns, the rules' `Score`, for those the rules name and that are
 /// no part of ours.
-const SCORES: [(&str, u32); 33] = [
+const SCORES: [(&str, u32); 32] = [
     ("HKFactoryFrigate", 3),
     ("ATFactoryFrigate", 3),
     ("ORFactoryFrigate", 3),
@@ -616,7 +616,6 @@ const SCORES: [(&str, u32); 33] = [
     ("IXSlave", 2),
     ("CubScout", 1),
     ("ATMilitia", 2),
-    ("ATSonicTank", 4),
     ("StuntFrigate", 3),
     ("TLINFlyer", 3),
     ("GUScavenger", 3),
@@ -628,7 +627,7 @@ const SCORES: [(&str, u32); 33] = [
 ];
 
 /// Every role but the palaces, which are one a house.
-const ALL_ROLES: [Role; 67] = [
+const ALL_ROLES: [Role; 68] = [
     Role::AtInfantry,
     Role::Scout,
     Role::AtSniper,
@@ -696,6 +695,7 @@ const ALL_ROLES: [Role; 67] = [
     Role::OrDeviator,
     Role::IxProjector,
     Role::OrAaTrooper,
+    Role::AtSonicTank,
 ];
 
 /// Every kind there is: our roles, the props and scenery, and the extras.
@@ -861,13 +861,12 @@ struct ExtraKind {
 }
 
 #[rustfmt::skip]
-const EXTRAS: [ExtraKind; 46] = [
+const EXTRAS: [ExtraKind; 45] = [
     ExtraKind { rules_name: "INYak", name: "Yak", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakHauder", name: "Yak Hauler", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakRider", name: "Yak Rider", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "ATGeneral", name: "Atreides General", kind: UnitKind::Infantry, house: Some(Faction::Atreides), incidental: false, health: 1000.0, speed: 6.0, turn: 0.2, armour: Armour::Earplugs, view: 7.0, crushes: false, weapon: WeaponKind::Bullet, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "ATMilitia", name: "Militia", kind: UnitKind::Infantry, house: Some(Faction::Atreides), incidental: false, health: 300.0, speed: 6.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Bullet, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "ATSonicTank", name: "Sonic Tank", kind: UnitKind::Vehicle, house: Some(Faction::Atreides), incidental: false, health: 2000.0, speed: 4.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: true, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "ATINBrancastle", name: "Bran Castle", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (6, 6), roof: 80.0 },
     ExtraKind { rules_name: "BeaconFlare", name: "Beacon Flare", kind: UnitKind::Building, house: None, incidental: true, health: 3200.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "FakeHarvester", name: "Harvester", kind: UnitKind::Vehicle, house: None, incidental: false, health: 4500.0, speed: 4.0, turn: 0.15, armour: Armour::Harvester, view: 4.0, crushes: true, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
@@ -1200,6 +1199,8 @@ pub enum Role {
     /// House Ordos's soldier with homing missiles, its rules' `ORAATrooper`, made to bring
     /// down aircraft.
     OrAaTrooper,
+    /// House Atreides's slow tank whose sonic wave hurts all it passes through.
+    AtSonicTank,
 }
 
 /// What a unit is made of, as the original's `[ArmourTypes]`, in its order: each warhead
@@ -1539,7 +1540,8 @@ impl Role {
             | Role::GuMaker
             | Role::GuNiabTank
             | Role::OrDeviator
-            | Role::IxProjector => UnitKind::Vehicle,
+            | Role::IxProjector
+            | Role::AtSonicTank => UnitKind::Vehicle,
             Role::AdvCarryall
             | Role::Carryall
             | Role::HkAdp
@@ -1601,6 +1603,7 @@ impl Role {
             Role::HkLightInf => "Light Infantry",
             Role::HkTrooper => "Trooper",
             Role::OrAaTrooper => "AA Trooper",
+            Role::AtSonicTank => "Sonic Tank",
             Role::OrSaboteur => "Saboteur",
             Role::OrMortar => "Mortar Infantry",
             Role::AtTrike => "Sand Bike",
@@ -1688,7 +1691,8 @@ impl Role {
             | Role::Windtrap
             | Role::Starport
             | Role::IxInfiltrator => WeaponKind::Unarmed,
-            Role::FrFremen | Role::FrAdvFremen => WeaponKind::Sniper,
+            Role::FrFremen => WeaponKind::Sniper,
+            Role::FrAdvFremen | Role::AtSonicTank => WeaponKind::Sonic,
             Role::Civilian(_) | Role::HkGeneral => WeaponKind::Unarmed,
             Role::ImSardaukar => WeaponKind::Bullet,
             Role::TlContaminator => WeaponKind::Pistol,
@@ -1784,6 +1788,7 @@ impl Role {
             Role::TlContaminator | Role::GuMaker | Role::Wall => 1000.0,
             Role::GuNiabTank => 3000.0,
             Role::OrDeviator => 1300.0,
+            Role::AtSonicTank => 2000.0,
             Role::IxProjector => 1000.0,
             Role::Prop(prop) => prop.health(),
             Role::Windtrap => 1500.0,
@@ -1882,7 +1887,8 @@ impl Role {
             | Role::HkAssault
             | Role::AtMinotaurus
             | Role::OrKobra
-            | Role::OrDeviator => 4,
+            | Role::OrDeviator
+            | Role::AtSonicTank => 4,
             _ => 0,
         }
     }
@@ -1924,10 +1930,10 @@ impl Role {
             Role::GuMaker => &SARDAUKAR,
             Role::GuNiabTank => &GU_NIAB_TANK,
             Role::OrDeviator => &OR_DEVIATOR,
+            Role::AtSonicTank => &AT_SONIC_TANK,
             Role::IxProjector => &SUB_HOUSE_SMALL,
             Role::Extra(extra) => match extra.rules_name() {
                 "ATGeneral" | "DukeAchillus" => &GENERAL,
-                "ATSonicTank" => &AT_SONIC_TANK,
                 "TLLeech" => &SUB_HOUSE_SMALL,
                 "IMTank" => &HK_TANK,
                 "IMADVSardaukar" => &SARDAUKAR,
@@ -1962,7 +1968,8 @@ impl Role {
             | Role::OrLaserTank
             | Role::AtApc
             | Role::GuMaker
-            | Role::GuNiabTank => Armour::Medium,
+            | Role::GuNiabTank
+            | Role::AtSonicTank => Armour::Medium,
             Role::Harvester => Armour::Harvester,
             Role::HkAdp | Role::AtAdp | Role::AtOrni | Role::HkGunship => Armour::Aircraft,
             Role::Palace(_) | Role::GuPalace => Armour::Cy,
@@ -1995,6 +2002,7 @@ impl Role {
             Role::GuNiabTank => 12.0,
             Role::OrDeviator => 8.0,
             Role::IxProjector => 14.0,
+            Role::AtSonicTank => 4.0,
             Role::Engineer
             | Role::AtKindjal
             | Role::HkLightInf
@@ -2031,7 +2039,11 @@ impl Role {
             Role::AtMongoose | Role::HkBuzzsaw | Role::OrEits => 0.2,
             Role::OrAdp | Role::HkAdp => 0.2,
             Role::HkDevastator | Role::AtMinotaurus | Role::Harvester => 0.15,
-            Role::OrLaserTank | Role::Carryall | Role::AdvCarryall | Role::IxProjector => 0.1,
+            Role::OrLaserTank
+            | Role::Carryall
+            | Role::AdvCarryall
+            | Role::IxProjector
+            | Role::AtSonicTank => 0.1,
             Role::OrApc | Role::AtOrni | Role::AtAdp | Role::HkGunship | Role::OrDeviator => 0.05,
             Role::Extra(extra) => extra.kind().turn,
             _ => 0.175,
@@ -2071,12 +2083,14 @@ impl Role {
             Role::TlFleshVat | Role::IxResCentre | Role::ImBarracks | Role::FrCamp => 20.0,
             Role::FrFremen | Role::ImSardaukar | Role::TlContaminator | Role::IxInfiltrator => 11.0,
             // Brought by missions, never made.
-            Role::FrAdvFremen | Role::Civilian(_) | Role::HkGeneral => 11.0,
+            Role::Civilian(_) | Role::HkGeneral => 11.0,
+            // Its 589 against a Fremen warrior's 432.
+            Role::FrAdvFremen => 15.0,
             Role::GuMaker => 15.0,
             // The original's 720, against a Devastator's 648.
             Role::GuNiabTank => 50.0,
             // Their 648, as a Devastator's, and 589.
-            Role::OrDeviator => 45.0,
+            Role::OrDeviator | Role::AtSonicTank => 45.0,
             Role::IxProjector => 41.0,
             Role::Outpost => 20.0,
             Role::Barracks => 15.0,
@@ -2150,6 +2164,7 @@ impl Role {
             Role::GuMaker => 1000,
             Role::GuNiabTank => 2000,
             Role::OrDeviator => 950,
+            Role::AtSonicTank => 1400,
             Role::IxProjector => 1500,
         }
     }
@@ -2162,9 +2177,11 @@ impl Role {
     /// `SecondaryBuilding`.
     pub fn needs(self) -> Option<Role> {
         match self {
-            Role::HkDevastator | Role::AtAdp | Role::OrAdp | Role::OrDeviator => {
-                Some(Role::Starport)
-            }
+            Role::HkDevastator
+            | Role::AtAdp
+            | Role::OrAdp
+            | Role::OrDeviator
+            | Role::AtSonicTank => Some(Role::Starport),
             Role::TlFleshVat | Role::IxResCentre | Role::GuPalace | Role::Hanger => {
                 Some(Role::Factory)
             }
@@ -2331,6 +2348,7 @@ impl Role {
                 | Role::AdvCarryall
                 | Role::GuNiabTank
                 | Role::IxProjector
+                | Role::FrAdvFremen
         )
     }
 
@@ -2433,7 +2451,8 @@ impl Role {
             | Role::AtRepairUnit
             | Role::AtMongoose
             | Role::AtMinotaurus
-            | Role::AtApc => house == Faction::Atreides,
+            | Role::AtApc
+            | Role::AtSonicTank => house == Faction::Atreides,
             Role::OrDustScout
             | Role::OrLaserTank
             | Role::OrKobra
@@ -2703,9 +2722,11 @@ impl Role {
                     rows as f32 * CELL_SIDE,
                 ]
             }
-            Role::Extra(_) | Role::GuNiabTank | Role::OrDeviator | Role::IxProjector => {
-                [1.0, 1.0, 1.0]
-            }
+            Role::Extra(_)
+            | Role::GuNiabTank
+            | Role::OrDeviator
+            | Role::IxProjector
+            | Role::AtSonicTank => [1.0, 1.0, 1.0],
             Role::Prop(prop) => {
                 let (cols, rows) = prop.plot_size(house);
                 [
@@ -2860,7 +2881,8 @@ impl Role {
             | Role::Extra(_)
             | Role::GuNiabTank
             | Role::OrDeviator
-            | Role::IxProjector => [1.0, 1.0, 1.0],
+            | Role::IxProjector
+            | Role::AtSonicTank => [1.0, 1.0, 1.0],
             Role::Windtrap => [1.0, 1.4, 1.0],
             // The plain block drawn for a building with no model of its own.
             Role::Starport => [2.2, 0.86, 1.824],
@@ -3020,7 +3042,7 @@ impl Role {
     /// The building that makes it, if anything does: a mini-house's own for its units.
     pub fn made_in(self) -> Option<Role> {
         match (self, self.kind()) {
-            (Role::FrFremen, _) => Some(Role::FrCamp),
+            (Role::FrFremen | Role::FrAdvFremen, _) => Some(Role::FrCamp),
             (Role::ImSardaukar, _) => Some(Role::ImBarracks),
             (Role::TlContaminator, _) => Some(Role::TlFleshVat),
             (Role::IxInfiltrator | Role::IxProjector, _) => Some(Role::IxResCentre),
@@ -3050,6 +3072,7 @@ impl Role {
                 | Role::AtMongoose
                 | Role::AtMinotaurus
                 | Role::OrKobra
+                | Role::AtSonicTank
         ) || matches!(self, Role::Extra(extra) if extra.kind().crushes)
     }
 
@@ -3842,7 +3865,7 @@ impl Unit {
             (Role::HkBuzzsaw, WeaponKind::Bullet) => Some(7.0),
             (Role::ImSardaukar, WeaponKind::Bullet) => Some(9.0),
             (Role::TlContaminator, WeaponKind::Pistol) => Some(1.0),
-            (Role::FrAdvFremen, WeaponKind::Sniper) => Some(5.0),
+            (Role::FrAdvFremen, WeaponKind::Sonic) => Some(5.0),
             (Role::GuMaker, WeaponKind::Mortar) => Some(9.0),
             (Role::GuNiabTank, WeaponKind::Bullet) => Some(9.0),
             (Role::IxProjector, WeaponKind::Bullet) => Some(5.0),

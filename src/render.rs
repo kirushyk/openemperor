@@ -101,6 +101,8 @@ const REPAIR_GLOW: Color = [0.3, 1.0, 0.5, 0.35];
 const REPAIR_CORE: Color = [0.85, 1.0, 0.9, 1.0];
 const FIRE_COLOR: [f32; 3] = [1.0, 0.5, 0.1];
 const SANDBAGS: [f32; 3] = [0.62, 0.55, 0.4];
+/// A sonic wave drawn without the disc.
+const SONIC_WAVE: Color = [0.75, 0.85, 1.0, 0.35];
 const PLASMA_TRAIL: Color = [0.35, 0.55, 1.0, 0.55];
 
 /// The walls and roofs a house builds, whatever side they are on: its side's color is only
@@ -2130,6 +2132,17 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
             continue;
         }
         let back = |by: f32| (x - dx * by, y - dy * by, z - dz * by);
+        if missile.is_sonic() {
+            // Without the disc's `lsonic`, a pale ripple as wide as the wave reaches.
+            canvas.deep_line(
+                view,
+                back(0.0),
+                back(24.89),
+                (10.0 * s).max(4.0),
+                SONIC_WAVE,
+            );
+            continue;
+        }
         if missile.is_plasma() {
             canvas.deep_line(
                 view,

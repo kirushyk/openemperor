@@ -103,6 +103,7 @@ const MODELS: &[(Role, Option<Faction>, &str)] = {
         (Role::HkFlamer, None, "Units\\HK_Flamer_H0.xbf"),
         (Role::OrChemical, None, "Units\\OR_Chemical_H0.xbf"),
         (Role::OrAaTrooper, None, "Units\\or_aatrooper_h0.xbf"),
+        (Role::AtSonicTank, None, "Units\\at_sonictank_h0.xbf"),
         (Role::OrSaboteur, None, "Units\\OR_Saboteur_H0.xbf"),
         (Role::OrMortar, None, "Units\\OR_Mortar_H0.xbf"),
         (
@@ -488,6 +489,7 @@ const ICONS: &[(Role, Option<Faction>, &str, &str)] = {
         (Role::HkFlamer, None, "HK_Flamer", "grey_HK_Flamer"),
         (Role::OrChemical, None, "OR_Chemical", "Grey_OR_Chemical"),
         (Role::OrAaTrooper, None, "OR_AATrooper", "Grey_OR_AATrooper"),
+        (Role::AtSonicTank, None, "AT_SonicTank", "grey_AT_SonicTank"),
         (Role::OrSaboteur, None, "OR_Saboteur", "Grey_OR_Saboteur"),
         (Role::OrMortar, None, "OR_mortar", "grey_OR_mortar"),
         (Role::AtTrike, None, "At_Trike", "grey_AT_Trike"),
@@ -715,6 +717,7 @@ const ICONS: &[(Role, Option<Faction>, &str, &str)] = {
         (Role::IxProjector, None, "IX_Radar", "grey_IX_Radar"),
         (Role::ImSardaukar, None, "IM_Sardaukar", "grey_IM_Sardaukar"),
         (Role::FrFremen, None, "FR_Fremen", "Grey_FR_Fremen"),
+        (Role::FrAdvFremen, None, "FR_ADVFremen", "grey_FR_ADVFremen"),
     ]
 };
 
@@ -814,7 +817,6 @@ const EXTRAS: &[(&str, &str)] = &[
     ("INYakRider", "Units\\in_yakrider_h0.xbf"),
     ("ATGeneral", "Units\\at_general_h0.xbf"),
     ("ATMilitia", "Units\\at_militia_h0.xbf"),
-    ("ATSonicTank", "Units\\at_sonictank_h0.xbf"),
     ("ATINBrancastle", "Buildings\\at_in_brancastle_h0.xbf"),
     ("BeaconFlare", "Buildings\\beaconflare_h0.xbf"),
     ("FakeHarvester", "Units\\g_harvester_h0.xbf"),

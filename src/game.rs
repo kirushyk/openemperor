@@ -4077,6 +4077,18 @@ impl Game {
     /// Whether a build tab can be used: the player has something that makes any of what is on
     /// it, or for the Vehicles tab a palace, as the superweapon is there. Otherwise it shows
     /// greyed out.
+    /// Whether a build tab has something ready and waiting to be taken, which lights it up:
+    /// a building to put down, or the palace's superweapon, charged, among the vehicles.
+    pub fn tab_has_ready(&self, tab: BuildTab) -> bool {
+        match tab {
+            BuildTab::Buildings => matches!(self.site, Site::Ready(_)),
+            BuildTab::Vehicles => {
+                self.superweapon().is_some() && self.recharge(0).is_some_and(|left| left <= 0.0)
+            }
+            _ => false,
+        }
+    }
+
     pub fn tab_enabled(&self, tab: BuildTab) -> bool {
         !self.menu(tab).is_empty()
     }
@@ -17434,5 +17446,26 @@ mod tests {
             count - 1,
             "gone, and nothing in its place"
         );
+    }
+
+    #[test]
+    fn a_tab_lights_up_while_it_has_something_ready() {
+        let mut game = in_battle();
+        assert!(!game.tab_has_ready(BuildTab::Buildings));
+        game.site = Site::Ready(Role::Windtrap);
+        assert!(
+            game.tab_has_ready(BuildTab::Buildings),
+            "a building to put down"
+        );
+        assert!(!game.tab_has_ready(BuildTab::Infantry));
+        game.site = Site::Placing(Role::Windtrap);
+        assert!(!game.tab_has_ready(BuildTab::Buildings), "taken");
+        // A charged superweapon is ready in the Vehicles tab, where its cell is.
+        give_palace(&mut game);
+        game.recharges.resize(game.money.len(), None);
+        game.recharges[0] = Some(1.0);
+        assert!(!game.tab_has_ready(BuildTab::Vehicles));
+        game.recharges[0] = Some(0.0);
+        assert!(game.tab_has_ready(BuildTab::Vehicles));
     }
 }

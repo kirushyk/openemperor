@@ -1313,7 +1313,7 @@ fn draw_button(canvas: &mut Canvas, game: &Game, b: Button) {
         } else {
             (cx, cy)
         };
-        if draw_symbol(canvas, symbol, at, b.h * 0.7, color) {
+        if draw_symbol(canvas, symbol, at, b.h * 0.7, color, None) {
             if !wide {
                 return;
             }
@@ -4426,7 +4426,7 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
             canvas.picture_tinted((cx, cy), half, layer, tint);
         } else {
             let symbol = if can_make { GOLD } else { GOLD_DIM };
-            draw_tab_symbol(canvas, game.build_tab, cx, cy, cell.w * 0.5, symbol);
+            draw_tab_symbol(canvas, game.build_tab, (cx, cy), cell.w * 0.5, symbol, None);
             let label = makes.map_or(format!("{letter}{}", i + 1), |role| {
                 short_name(role).to_string()
             });
@@ -4499,14 +4499,14 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
         } else {
             TEXT
         };
-        draw_tab_symbol(
-            canvas,
-            kind,
-            tab.x + tab.w / 2.0,
-            tab.y + tab.h / 2.0,
-            tab.w * 0.7,
-            color,
-        );
+        let middle = (tab.x + tab.w / 2.0, tab.y + tab.h / 2.0);
+        // Something ready and waiting in it lights its glow, as the original's sidebar does.
+        if enabled && game.tab_has_ready(kind) {
+            original::draw_tab_glow(&mut canvas.vertices, tab_symbol(kind), middle, tab.w);
+        }
+        // The tabs' symbols turn round as their models' own runs play.
+        let turning = enabled.then(|| game.screen_elapsed());
+        draw_tab_symbol(canvas, kind, middle, tab.w * 0.7, color, turning);
     }
 }
 
@@ -4610,6 +4610,7 @@ fn draw_symbol(
     (cx, cy): (f32, f32),
     size: f32,
     c: Color,
+    turning: Option<f32>,
 ) -> bool {
     // Glowing in its own pictures as the original's sidebar has it, dimmer when greyed out.
     let tint = if c == QUIET || c == GOLD_DIM {
@@ -4617,7 +4618,8 @@ fn draw_symbol(
     } else {
         1.0
     };
-    if original::draw_symbol_icon(&mut canvas.vertices, symbol, (cx, cy), size, tint) {
+    let at = (cx, cy);
+    if original::draw_turning_symbol(&mut canvas.vertices, symbol, at, size, tint, turning) {
         return true;
     }
     let Some(faces) = original_symbol(symbol) else {
@@ -4644,17 +4646,31 @@ fn command_symbol(action: Action) -> Option<Symbol> {
     }
 }
 
-/// Small vector pictures built from the same triangles as everything else.
-fn draw_tab_symbol(canvas: &mut Canvas, tab: BuildTab, cx: f32, cy: f32, size: f32, c: Color) {
-    // The disc's own, once it is read.
-    let symbol = match tab {
+/// The original sidebar's symbol for each tab.
+fn tab_symbol(tab: BuildTab) -> Symbol {
+    match tab {
         BuildTab::Infantry => Symbol::Infantry,
         BuildTab::Vehicles => Symbol::Vehicles,
         BuildTab::Buildings => Symbol::Buildings,
         BuildTab::Upgrades => Symbol::Upgrades,
         BuildTab::Starport => Symbol::Starport,
-    };
-    if draw_symbol(canvas, symbol, (cx, cy), size, c) {
+    }
+}
+
+/// The original sidebar's symbol for a tab, turning this many seconds into its animation if
+/// it is given one; without the disc, small vector pictures built from the same triangles as
+/// everything else.
+fn draw_tab_symbol(
+    canvas: &mut Canvas,
+    tab: BuildTab,
+    (cx, cy): (f32, f32),
+    size: f32,
+    c: Color,
+    turning: Option<f32>,
+) {
+    // The disc's own, once it is read.
+    let symbol = tab_symbol(tab);
+    if draw_symbol(canvas, symbol, (cx, cy), size, c, turning) {
         return;
     }
     let u = size / 10.0;
@@ -4731,7 +4747,14 @@ fn draw_upgrade_cell(canvas: &mut Canvas, game: &Game, cell: Button, role: Role)
         canvas.picture((cx, cy), half, layer);
     } else {
         let symbol = if can { GOLD } else { GOLD_DIM };
-        draw_tab_symbol(canvas, BuildTab::Upgrades, cx, cy, cell.w * 0.5, symbol);
+        draw_tab_symbol(
+            canvas,
+            BuildTab::Upgrades,
+            (cx, cy),
+            cell.w * 0.5,
+            symbol,
+            None,
+        );
         let (x, y) = (cell.x + 6.0 * s, cell.y + 14.0 * s);
         canvas.text_left(short_name(role), x, y, chat_px(game), TEXT);
     }

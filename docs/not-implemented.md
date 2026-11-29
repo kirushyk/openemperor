@@ -341,9 +341,14 @@ piece for how it joins its owner's walls beside it. Not done yet:
   - the "New construction options" line when something new can be made.
 
 - **The build menu's tabs** show the disc's symbols (the sidebar model's `infantrybody`,
-  `vehiclebody` and `buildingbody`) flat, in one colour. The original draws them as glowing
-  3D shapes (`!06%crimsonglow.tga`), with flares over the selected tab. The Upgrades tab
-  shows its `upgradebuildings`. Its Starport tab is our wide Starport button.
+  `vehiclebody` and `buildingbody`), glowing in their own pictures and turning round as their
+  model's 100-frame runs play. A tab lights its own glow (`glowinfantry`, `glowtank`,
+  `glowbuilding`) while something waits in it: a building ready to put down, or the charged
+  superweapon among the vehicles. Not known: whether GAME.EXE turns them all the time or only
+  at times, and what else lights a glow (its sidebar reads each icon's `GlowMesh` and
+  `FlareMesh`, 0x4d0c5e, but what sets them off was not traced). Not done: the flares over the
+  selected tab. The Upgrades tab shows its `upgradebuildings`; its Starport tab is our wide
+  Starport button.
 
 ## What the battlefield says
 

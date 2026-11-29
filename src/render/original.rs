@@ -1006,6 +1006,16 @@ pub enum Symbol {
     Guard,
 }
 
+/// The glow the sidebar's model has over each tab's symbol, lit while the tab has something
+/// ready.
+const TAB_GLOWS: [(Symbol, &str); 5] = [
+    (Symbol::Infantry, "glowinfantry"),
+    (Symbol::Vehicles, "glowtank"),
+    (Symbol::Buildings, "glowbuilding"),
+    (Symbol::Upgrades, "glowupgrade"),
+    (Symbol::Starport, "glowstarport"),
+];
+
 /// The parts of the sidebar's model each symbol is made of.
 const SYMBOLS: [(Symbol, &[&str]); 10] = [
     (Symbol::Infantry, &["infantrybody"]),
@@ -1103,6 +1113,8 @@ struct Original {
     sidebar_frame: Option<frontend::Scene>,
     /// Each of `SYMBOLS` as the sidebar's model draws it, glowing, if the disc has it.
     symbol_scenes: Vec<Option<frontend::Scene>>,
+    /// Each of `TAB_GLOWS`, if the disc has it.
+    tab_glows: Vec<Option<frontend::Scene>>,
     /// The symbol of each of `SYMBOLS`, as flat triangles in a square from -1 to 1 across and
     /// down: none for one the disc has not.
     symbols: Vec<Vec<[(f32, f32); 3]>>,
@@ -1883,7 +1895,15 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             frontend::read_parts(model, parts, &archive, &mut pictures, &mut layers)
         })
         .collect();
+    let tab_glows = TAB_GLOWS
+        .iter()
+        .map(|&(_, part)| {
+            let model = sidebar.as_ref()?;
+            frontend::read_parts(model, &[part], &archive, &mut pictures, &mut layers)
+        })
+        .collect();
     (!shapes.is_empty()).then_some(Original {
+        tab_glows,
         shapes,
         damaged,
         ruins,
@@ -2016,17 +2036,17 @@ fn read_symbols(disc: &Path) -> Option<Vec<Vec<[(f32, f32); 3]>>> {
     Some(symbols.collect())
 }
 
-/// A symbol of the original's sidebar: flat triangles in a square from -1 to 1 across and
-/// down, once the disc's are read.
 /// Draws one of the sidebar's symbols as the original does, glowing in its own pictures, as
-/// big as fits a square `size` wide with its middle at `at`, as bright as `tint`. Returns
-/// whether it was drawn.
-pub(super) fn draw_symbol_icon(
+/// big as fits a square `size` wide with its middle at `at`, as bright as `tint`, and this many
+/// seconds into its own animation if it is given one: the tabs' symbols turn round on the
+/// original's sidebar. Returns whether it was drawn.
+pub(super) fn draw_turning_symbol(
     vertices: &mut Vec<Vertex>,
     symbol: Symbol,
     at: (f32, f32),
     size: f32,
     tint: f32,
+    time: Option<f32>,
 ) -> bool {
     let at_symbol = SYMBOLS.iter().position(|&(of, _)| of == symbol);
     let scene = ORIGINAL
@@ -2034,11 +2054,32 @@ pub(super) fn draw_symbol_icon(
         .zip(at_symbol)
         .and_then(|(original, at)| original.symbol_scenes.get(at)?.as_ref());
     scene.is_some_and(|scene| {
-        scene.draw_icon(vertices, at, size, tint);
+        scene.draw_icon_at(vertices, at, size, tint, time);
         true
     })
 }
 
+/// Draws the glow the sidebar's model has for a tab's symbol, as big as fits a square `size`
+/// wide with its middle at `at`. Returns whether the disc has it.
+pub(super) fn draw_tab_glow(
+    vertices: &mut Vec<Vertex>,
+    symbol: Symbol,
+    at: (f32, f32),
+    size: f32,
+) -> bool {
+    let at_glow = TAB_GLOWS.iter().position(|&(of, _)| of == symbol);
+    let scene = ORIGINAL
+        .get()
+        .zip(at_glow)
+        .and_then(|(original, at)| original.tab_glows.get(at)?.as_ref());
+    scene.is_some_and(|scene| {
+        scene.draw_icon(vertices, at, size, 1.0);
+        true
+    })
+}
+
+/// A symbol of the original's sidebar: flat triangles in a square from -1 to 1 across and
+/// down, once the disc's are read.
 pub fn symbol(symbol: Symbol) -> Option<&'static [[(f32, f32); 3]]> {
     let at = SYMBOLS.iter().position(|&(of, _)| of == symbol)?;
     ORIGINAL

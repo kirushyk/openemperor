@@ -423,10 +423,25 @@ impl Scene {
         size: f32,
         tint: f32,
     ) {
+        self.draw_icon_at(vertices, (cx, cy), size, tint, None);
+    }
+
+    /// As `draw_icon`, but posed this many seconds into its animation, if it is given one: as
+    /// the sidebar's tab symbols turn. It is fitted as it stands at the end, so that it keeps
+    /// its size as it turns.
+    pub(super) fn draw_icon_at(
+        &self,
+        vertices: &mut Vec<Vertex>,
+        (cx, cy): (f32, f32),
+        size: f32,
+        tint: f32,
+        time: Option<f32>,
+    ) {
         // Seen as the sidebar's camera sees it, along its depth.
         let Front {
             faces, low, high, ..
         } = self.front();
+        let faces = time.map_or(faces, |time| self.posed(time));
         let (right, up) = (0, 1);
         let (wide, tall) = (
             (high[right] - low[right]).max(SLIVER),

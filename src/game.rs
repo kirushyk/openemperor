@@ -10,6 +10,7 @@ use crate::hud::{
 use crate::maps;
 use crate::mission::{self, Script};
 use crate::platform::{Event, Key, Modifier};
+use crate::save::{self, Saved};
 use crate::strategy::Strategy;
 use crate::tok::Token;
 use crate::units::{self, Facing, Role, Unit, UnitKind};
@@ -676,6 +677,10 @@ pub enum Screen {
     Briefing,
     /// The units a new tech level brings.
     NewUnits,
+    /// The original's load and save screen, `loadsave.xbf`, as it opens for loading a game,
+    /// with Load and Delete, and for saving one, with Save and Delete.
+    LoadGame,
+    SaveGame,
 }
 
 /// One line of the diplomacy window.
@@ -1083,6 +1088,17 @@ pub enum Action {
     TakeSide(Side),
     AcceptBriefing,
     ShowNewUnits,
+    /// A row of the load and save screen's list, by its place among those shown.
+    SavedGame(usize),
+    /// Scrolls that list a row up, or down.
+    ScrollSaves(bool),
+    /// The load and save screen's Load, Save and Delete.
+    ReadSave,
+    WriteSave,
+    DeleteSave,
+    /// The answer to the load and save screen's question, and the OK to its notice.
+    Answer(bool),
+    Dismiss,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1872,6 +1888,7 @@ pub fn buttons(screen: Screen, width: f32, height: f32) -> Vec<Button> {
         Screen::Options | Screen::Credits | Screen::FactionSelect | Screen::SkirmishSetup => {
             BACK_ONLY
         }
+        Screen::LoadGame | Screen::SaveGame => return load_save_buttons(screen, width, height),
     };
     let s = ui_scale(height);
     let centered = items.iter().filter(|i| i.2 == Anchor::Center).count() as f32;
@@ -1921,6 +1938,18 @@ pub fn buttons(screen: Screen, width: f32, height: f32) -> Vec<Button> {
     }
     if screen == Screen::CampaignMap {
         all.extend(territory_buttons(width, height));
+    }
+    // The campaign can be saved on its map, between battles, as the original's can.
+    if screen == Screen::CampaignMap {
+        let s = ui_scale(height);
+        all.push(Button {
+            action: Action::SaveGame,
+            label: "Save Game",
+            x: (width - CORNER_W * s) / 2.0,
+            y: (1080.0 - MARGIN - BUTTON_H) * s,
+            w: CORNER_W * s,
+            h: BUTTON_H * s,
+        });
     }
     if screen == Screen::Briefing {
         let s = ui_scale(height);
@@ -2976,6 +3005,18 @@ pub struct Game {
     battles_begun: u32,
     /// Seconds since the current screen opened.
     screen_elapsed: f32,
+    /// Where saved games are kept, if anywhere: `platform::saves_folder`.
+    pub saves_folder: Option<std::path::PathBuf>,
+    /// The load and save screen: the saved games it lists, how far down the list is scrolled,
+    /// which one is picked, the name typed for one, what it asks before going on and the notice
+    /// it shows, and where Back leads from it.
+    pub saves: Vec<save::Listed>,
+    pub saves_scroll: usize,
+    pub saves_picked: Option<usize>,
+    pub save_name: String,
+    pub save_question: Option<SaveQuestion>,
+    pub save_notice: Option<&'static str>,
+    saves_back: Screen,
 }
 
 impl Game {
@@ -3092,6 +3133,14 @@ impl Game {
             battle_time: 0.0,
             battles_begun: 0,
             screen_elapsed: 0.0,
+            saves_folder: None,
+            saves: Vec::new(),
+            saves_scroll: 0,
+            saves_picked: None,
+            save_name: String::new(),
+            save_question: None,
+            save_notice: None,
+            saves_back: Screen::MainMenu,
         }
     }
 
@@ -5375,10 +5424,15 @@ impl Game {
             BattleKind::Tutorial => self.set_screen(Screen::SinglePlayerMenu),
             BattleKind::Campaign => {
                 let won = self.outcome == Some(Outcome::Victory);
+                let phase = self.campaign.as_ref().map(|campaign| campaign.phase);
                 if let (Some(campaign), Some(mission)) = (&mut self.campaign, self.mission.take()) {
                     campaign.finish(mission, won);
                 }
                 self.picked = None;
+                // A chapter opening is saved, as the original saves it.
+                if self.campaign.as_ref().map(|campaign| campaign.phase) != phase {
+                    self.autosave();
+                }
                 match self.campaign.as_ref().map(Campaign::next) {
                     Some(Next::Fight(Mission::Start)) => self.fight(Mission::Start),
                     _ => self.set_screen(Screen::CampaignMap),
@@ -6016,7 +6070,9 @@ impl Game {
 
     /// The buttons that accept input right now.
     pub fn buttons(&self) -> Vec<Button> {
-        if self.confirming.is_some() {
+        if self.save_question.is_some() || self.save_notice.is_some() {
+            save_message_buttons(self.save_question.is_some(), self.width, self.height)
+        } else if self.confirming.is_some() {
             modal_buttons(self.width, self.height)
         } else if let Some(question) = self.question() {
             question_buttons(question, self.width, self.height)
@@ -6120,6 +6176,7 @@ impl Game {
             Screen::FactionSelect | Screen::SkirmishSetup => Some(Screen::SinglePlayerMenu),
             Screen::Briefing => Some(Screen::CampaignMap),
             Screen::NewUnits => Some(Screen::Briefing),
+            Screen::LoadGame | Screen::SaveGame => Some(self.saves_back),
             Screen::Intro
             | Screen::MainMenu
             | Screen::Loading
@@ -6586,7 +6643,9 @@ impl Game {
                 }
             }
             Event::Wheel(notches) => {
-                if self.dropdown_open {
+                if matches!(self.screen, Screen::LoadGame | Screen::SaveGame) {
+                    self.scroll_saves(notches > 0.0, notches.abs().ceil() as usize);
+                } else if self.dropdown_open {
                     self.scroll_maps(notches);
                 } else if self.screen == Screen::InGame && !self.key_paused {
                     self.camera.zoom_by(notches);
@@ -6653,6 +6712,9 @@ impl Game {
                 }
             }
             Event::KeyDown(key) if self.name_focused => self.edit_name(key),
+            Event::KeyDown(key) if matches!(self.screen, Screen::LoadGame | Screen::SaveGame) => {
+                self.save_screen_key(key);
+            }
             Event::KeyDown(key) => match (self.screen, key) {
                 (Screen::Intro, _) => self.set_screen(Screen::MainMenu),
                 (Screen::Movie(faction), _) => self.finish_movie(faction),
@@ -6851,12 +6913,17 @@ impl Game {
             Action::HudSmall(RETREAT_BUTTON) if self.in_battle && self.outcome.is_none() => {
                 self.retreat();
             }
+            Action::LoadGame => self.open_saves(Screen::LoadGame),
+            Action::SaveGame => self.open_saves(Screen::SaveGame),
+            Action::SavedGame(row) => self.pick_save(row),
+            Action::ScrollSaves(up) => self.scroll_saves(up, 1),
+            Action::ReadSave => self.read_save(),
+            Action::WriteSave => self.write_save(false),
+            Action::DeleteSave => self.delete_save(false),
+            Action::Answer(yes) => self.answer_save_question(yes),
+            Action::Dismiss => self.save_notice = None,
             // Not designed yet: these buttons respond to hover but do nothing.
-            Action::Multiplayer
-            | Action::LoadGame
-            | Action::SaveGame
-            | Action::HudSmall(_)
-            | Action::HudWide(_) => {}
+            Action::Multiplayer | Action::HudSmall(_) | Action::HudWide(_) => {}
         }
     }
 
@@ -6926,6 +6993,8 @@ impl Game {
         self.minimap_dragging = false;
         self.selection_anchor = None;
         self.confirming = None;
+        self.save_question = None;
+        self.save_notice = None;
         self.name_focused = false;
         self.close_lists();
         self.screen_elapsed = 0.0;
@@ -6952,6 +7021,489 @@ fn is_in_convex(corners: [(f32, f32); 4], (x, y): (f32, f32)) -> bool {
         (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0)
     });
     sides.clone().all(|side| side >= 0.0) || sides.clone().all(|side| side <= 0.0)
+}
+
+/// What the load and save screen asks before going on, in the original's words
+/// (`Overwritesave` and `Deletesave` in the disc's `E_Output_Text_Pickup.txt`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveQuestion {
+    Overwrite,
+    Delete,
+}
+
+impl SaveQuestion {
+    pub fn text(self) -> &'static str {
+        match self {
+            SaveQuestion::Overwrite => "Are you sure you want to overwrite this save game ?",
+            SaveQuestion::Delete => "Are you sure you want to delete this save game ?",
+        }
+    }
+}
+
+/// What the load and save screen may have to say.
+pub const ORIGINALS_SAVE: &str =
+    "This game was saved by the original Emperor, whose saves hold what only it can read.";
+pub const UNREADABLE_SAVE: &str = "This saved game cannot be read.";
+pub const UNWRITTEN_SAVE: &str = "The game could not be saved.";
+pub const NOWHERE_TO_SAVE: &str = "There is nowhere to keep saved games.";
+
+/// The tags of ours a saved game is written under: a battle, with the campaign it is part of,
+/// or the campaign alone, as it stands on its map between battles.
+const BATTLE_TAG: &str = "Battle";
+const CAMPAIGN_TAG: &str = "Campaign";
+
+/// How many rows of saved games the list shows at once.
+pub const SAVE_ROWS: usize = 10;
+
+/// Where the parts of `loadsave.xbf` stand once it has opened, as shares of the screen's
+/// height: across from its middle, and down from its top. Read off the scene's last frame.
+const LOAD_SAVE_PANEL: [f32; 4] = [-0.107, 0.273, 0.298, 0.728];
+const LOAD_SAVE_NAME: [f32; 4] = [-0.0781, 0.2852, 0.2364, 0.3182];
+const LOAD_SAVE_LIST: [f32; 4] = [-0.099, 0.341, 0.262, 0.699];
+/// The list's first row, as its highlight stands, and how tall each row is.
+const LOAD_SAVE_ROW_TOP: f32 = 0.343;
+const LOAD_SAVE_ROW: f32 = 0.033;
+const LOAD_SAVE_UP: [f32; 4] = [0.266, 0.339, 0.297, 0.370];
+const LOAD_SAVE_DOWN: [f32; 4] = [0.266, 0.676, 0.297, 0.706];
+const LOAD_SAVE_BAR: [f32; 4] = [0.267, 0.371, 0.297, 0.675];
+const LOAD_SAVE_LOAD: [f32; 4] = [-0.367, 0.364, -0.166, 0.411];
+const LOAD_SAVE_SAVE: [f32; 4] = [-0.367, 0.451, -0.166, 0.497];
+const LOAD_SAVE_DELETE: [f32; 4] = [-0.367, 0.537, -0.166, 0.583];
+const LOAD_SAVE_BACK: [f32; 4] = [-0.671, 0.905, -0.347, 0.953];
+/// The title's middle, down the screen.
+pub const LOAD_SAVE_TITLE: f32 = 0.046;
+
+/// A part of the load and save screen on a screen this wide and tall, as (x, y, w, h).
+fn load_save_rect([left, top, right, bottom]: [f32; 4], width: f32, height: f32) -> Rect {
+    (
+        width / 2.0 + left * height,
+        top * height,
+        (right - left) * height,
+        (bottom - top) * height,
+    )
+}
+
+/// A box on the screen: (x, y, w, h).
+pub type Rect = (f32, f32, f32, f32);
+
+/// How tall a row of the load and save screen's list is on a screen this tall.
+pub fn load_save_row_height(height: f32) -> f32 {
+    LOAD_SAVE_ROW * height
+}
+
+/// Where the load and save screen draws what is not a button.
+pub struct LoadSaveLayout {
+    pub panel: Rect,
+    pub name: Rect,
+    pub list: Rect,
+    pub bar: Rect,
+}
+
+pub fn load_save_layout(width: f32, height: f32) -> LoadSaveLayout {
+    LoadSaveLayout {
+        panel: load_save_rect(LOAD_SAVE_PANEL, width, height),
+        name: load_save_rect(LOAD_SAVE_NAME, width, height),
+        list: load_save_rect(LOAD_SAVE_LIST, width, height),
+        bar: load_save_rect(LOAD_SAVE_BAR, width, height),
+    }
+}
+
+/// The load and save screen's buttons: Load or Save, Delete and Back where the original's
+/// stand, the arrows of its scroll bar, and a row of its list for each it shows.
+fn load_save_buttons(screen: Screen, width: f32, height: f32) -> Vec<Button> {
+    let button = |action, label, place| {
+        let (x, y, w, h) = load_save_rect(place, width, height);
+        Button {
+            action,
+            label,
+            x,
+            y,
+            w,
+            h,
+        }
+    };
+    let mut all = vec![match screen {
+        Screen::SaveGame => button(Action::WriteSave, "Save", LOAD_SAVE_SAVE),
+        _ => button(Action::ReadSave, "Load", LOAD_SAVE_LOAD),
+    }];
+    all.push(button(Action::DeleteSave, "Delete", LOAD_SAVE_DELETE));
+    all.push(button(Action::Back, "Back", LOAD_SAVE_BACK));
+    all.push(button(Action::ScrollSaves(true), "", LOAD_SAVE_UP));
+    all.push(button(Action::ScrollSaves(false), "", LOAD_SAVE_DOWN));
+    let [left, _, right, _] = LOAD_SAVE_LIST;
+    all.extend((0..SAVE_ROWS).map(|row| {
+        let top = LOAD_SAVE_ROW_TOP + row as f32 * LOAD_SAVE_ROW;
+        button(
+            Action::SavedGame(row),
+            "",
+            [left, top, right, top + LOAD_SAVE_ROW],
+        )
+    }));
+    all
+}
+
+/// The buttons of the load and save screen's message box: Yes and No to its question, OK to
+/// its notice.
+fn save_message_buttons(question: bool, width: f32, height: f32) -> Vec<Button> {
+    if question {
+        return modal_pair(
+            (Action::Answer(true), "Yes"),
+            (Action::Answer(false), "No"),
+            width,
+            height,
+        );
+    }
+    let mut pair = modal_pair(
+        (Action::Dismiss, "OK"),
+        (Action::Dismiss, ""),
+        width,
+        height,
+    );
+    pair.truncate(1);
+    let (mx, _, mw, _) = modal_rect(width, height);
+    pair[0].x = mx + (mw - pair[0].w) / 2.0;
+    pair
+}
+
+/// The name an autosave of the campaign as it enters this phase goes by, as the original names
+/// it (0x48f430): the house's name in capitals and the chapter's, for those phases it saves at.
+fn autosave_name(house: Faction, phase: u32) -> Option<String> {
+    let chapter = match phase {
+        1 => "Chapter 1",
+        2 => "Chapter 2",
+        3 => "Chapter 3",
+        10 => "Heighliner",
+        11 => "Defense",
+        12 | 20 => "Assault",
+        13 => "Endgame",
+        14 | 15 => "Civil War",
+        _ => return None,
+    };
+    // The house as the original's `AtreidesCaps`, `HarkonnenCaps` and `OrdosCaps` have it.
+    let house = match house {
+        Faction::Atreides => "ATREIDES",
+        Faction::Harkonnen => "HARKONNEN",
+        Faction::Ordos => "ORDOS",
+    };
+    Some(format!("{house} {chapter}"))
+}
+
+/// The fields of the game, each either one a battle is made of, which a saved battle holds in
+/// this order, or not: so that a field added to the game must be put in one or the other.
+macro_rules! battle_state {
+    (saved: [$($saved:ident),* $(,)?], not: [$($not:ident),* $(,)?]) => {
+        impl Game {
+            fn put_battle(&self, out: &mut save::Writer) {
+                let Game { $($saved,)* $($not: _,)* } = self;
+                $(save::Saved::put($saved, out);)*
+            }
+
+            /// Reads a saved battle into a game of its own, then takes it over from there, so
+            /// that one that does not read leaves this game as it was.
+            fn take_battle(&mut self, from: &mut save::Reader) -> Option<()> {
+                let mut read = Game::new(self.width, self.height);
+                $(read.$saved = save::Saved::take(from)?;)*
+                $(std::mem::swap(&mut self.$saved, &mut read.$saved);)*
+                Some(())
+            }
+        }
+    };
+}
+
+battle_state! {
+    saved: [
+        faction, skirmish, battle_map, camera, in_battle, pausable, battle_kind, teams, outcome,
+        outcome_elapsed, killed, lost, campaign, mission, briefing, picked, units_shown, script,
+        script_updates, scene_playing, script_frozen, script_clock, script_sides, script_random,
+        script_side_of, script_enemies, script_hunting, script_leaving, script_ai,
+        script_ordered, script_teams, script_tips, script_colors, radar_given, radar_alert,
+        frigate, worms, mission_lines, units, carried, following, site, site_house,
+        opponent_random, placing_facing, wall_plan, start_random, home, strategies, combat,
+        routes, market, health_seen, was_short_of_power, constructing_seen, retreat_armed,
+        recharges, control_groups, next_unit_id, build_tab, money, refineries_served,
+        short_of_harvesters, crates, crate_wait, crate_random, chat, reported_defeated, fog,
+        battle_time,
+    ],
+    not: [
+        screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
+        name_focused, dropdown_open, map_folder, map_scroll, color_open, focused, key_paused,
+        stats_open, minimap_dragging, reply, last_pick, placing_press, wall_start,
+        aiming_strike, click_mode, speeches, last_said, selection_anchor, press_point,
+        scrolled_since_press, menu_seconds, movie_playing, control_held, battles_begun,
+        screen_elapsed, saves_folder, saves, saves_scroll, saves_picked, save_name,
+        save_question, save_notice, saves_back,
+    ]
+}
+
+impl Game {
+    /// Opens the load or the save screen, Back leading to where it was opened from.
+    fn open_saves(&mut self, screen: Screen) {
+        let back = self.screen;
+        self.set_screen(screen);
+        self.saves_back = back;
+        self.save_name.clear();
+        self.saves_scroll = 0;
+        self.saves_picked = None;
+        self.list_saves();
+    }
+
+    fn list_saves(&mut self) {
+        self.saves = self
+            .saves_folder
+            .as_deref()
+            .map(save::list)
+            .unwrap_or_default();
+        self.saves_picked = self.saves_picked.filter(|&at| at < self.saves.len());
+        self.saves_scroll = self
+            .saves_scroll
+            .min(self.saves.len().saturating_sub(SAVE_ROWS));
+    }
+
+    /// The saved game a row of the list shows, if it shows one.
+    pub fn saved_game_in_row(&self, row: usize) -> Option<(usize, &save::Listed)> {
+        let at = self.saves_scroll + row;
+        self.saves.get(at).map(|listed| (at, listed))
+    }
+
+    fn pick_save(&mut self, row: usize) {
+        if let Some((at, listed)) = self.saved_game_in_row(row) {
+            self.save_name = listed.name.clone();
+            self.saves_picked = Some(at);
+        }
+    }
+
+    fn scroll_saves(&mut self, up: bool, rows: usize) {
+        let most = self.saves.len().saturating_sub(SAVE_ROWS);
+        self.saves_scroll = if up {
+            self.saves_scroll.saturating_sub(rows)
+        } else {
+            (self.saves_scroll + rows).min(most)
+        };
+    }
+
+    /// What can be saved now: a battle, or else the campaign, which is on its map between
+    /// battles.
+    fn can_save(&self) -> bool {
+        self.in_battle || self.campaign.is_some()
+    }
+
+    /// The game as it stands, as a saved game: a battle with the campaign it is part of, or
+    /// the campaign alone on its map.
+    fn saved_file(&self) -> save::File {
+        let mut out = save::Writer::default();
+        let tag = if self.in_battle {
+            maps::folder_of(self.battle_map)
+                .unwrap_or_default()
+                .to_string()
+                .put(&mut out);
+            self.put_battle(&mut out);
+            BATTLE_TAG
+        } else {
+            self.campaign.put(&mut out);
+            self.picked.put(&mut out);
+            self.units_shown.put(&mut out);
+            CAMPAIGN_TAG
+        };
+        save::File {
+            header: save::Header {
+                build: 0,
+                game: 0,
+                battle: self.in_battle,
+                seed: self.start_random,
+                names: 0,
+            },
+            tags: vec![
+                (save::OURS.to_string(), save::bytes_of(&save::OURS_VERSION)),
+                (tag.to_string(), out.into_bytes()),
+            ],
+        }
+    }
+
+    /// Save pressed: saves under the name typed, after asking whether to put it in place of
+    /// one of that name already there.
+    fn write_save(&mut self, overwrite: bool) {
+        let name = save::cleaned_name(&self.save_name);
+        if name.is_empty() || !self.can_save() {
+            return;
+        }
+        let Some(folder) = self.saves_folder.clone() else {
+            self.save_notice = Some(NOWHERE_TO_SAVE);
+            return;
+        };
+        if !overwrite && save::exists(&folder, &name) {
+            self.save_question = Some(SaveQuestion::Overwrite);
+            return;
+        }
+        // A name that differs only in case is the same file on some disks: that one goes.
+        if let Some(listed) = self
+            .saves
+            .iter()
+            .find(|listed| listed.name.eq_ignore_ascii_case(&name) && listed.name != name)
+        {
+            let _ = save::delete(&folder, &listed.name);
+        }
+        match save::write(&folder, &name, &self.saved_file()) {
+            Ok(()) => {
+                let back = self.saves_back;
+                self.set_screen(back);
+                if self.in_battle {
+                    // The original's own words for it, `GameSaved`.
+                    self.post_chat("Game saved".to_string());
+                }
+            }
+            Err(_) => self.save_notice = Some(UNWRITTEN_SAVE),
+        }
+    }
+
+    /// Load pressed: loads the saved game picked, unless it is the original's.
+    fn read_save(&mut self) {
+        let (Some(folder), Some(at)) = (self.saves_folder.clone(), self.saves_picked) else {
+            return;
+        };
+        let Some(listed) = self.saves.get(at) else {
+            return;
+        };
+        let file = save::read(&folder, &listed.name);
+        match file {
+            Some(file) if !file.is_ours() => self.save_notice = Some(ORIGINALS_SAVE),
+            Some(file) if self.load(&file).is_some() => {}
+            _ => self.save_notice = Some(UNREADABLE_SAVE),
+        }
+    }
+
+    /// Takes up a saved game of ours: its battle, or its campaign on the campaign's map.
+    fn load(&mut self, file: &save::File) -> Option<()> {
+        if let Some(bytes) = file.tag(BATTLE_TAG) {
+            let mut from = save::Reader::new(bytes);
+            let folder = String::take(&mut from)?;
+            self.take_battle(&mut from)?;
+            if !folder.is_empty() {
+                self.battle_map = maps::by_folder(&folder).unwrap_or(self.battle_map);
+            }
+            self.in_battle = true;
+            self.key_paused = false;
+            self.stats_open = false;
+            self.battles_begun += 1;
+            self.set_screen(Screen::Loading);
+            return Some(());
+        }
+        let mut from = save::Reader::new(file.tag(CAMPAIGN_TAG)?);
+        let campaign: Option<Campaign> = Saved::take(&mut from)?;
+        let picked: Option<usize> = Saved::take(&mut from)?;
+        let units_shown = u32::take(&mut from)?;
+        from.is_done().then_some(())?;
+        self.campaign = Some(campaign?);
+        self.picked = picked;
+        self.units_shown = units_shown;
+        self.mission = None;
+        self.briefing = None;
+        self.in_battle = false;
+        self.key_paused = false;
+        self.stats_open = false;
+        self.battle_kind = BattleKind::Campaign;
+        self.set_screen(Screen::CampaignMap);
+        Some(())
+    }
+
+    /// Delete pressed, once it is answered: the saved game of the name typed or picked goes.
+    fn delete_save(&mut self, sure: bool) {
+        let Some(folder) = self.saves_folder.clone() else {
+            return;
+        };
+        let name = save::cleaned_name(&self.save_name);
+        let Some(listed) = self
+            .saves
+            .iter()
+            .find(|listed| listed.name.eq_ignore_ascii_case(&name))
+        else {
+            return;
+        };
+        if !sure {
+            self.save_question = Some(SaveQuestion::Delete);
+            return;
+        }
+        let _ = save::delete(&folder, &listed.name.clone());
+        self.save_name.clear();
+        self.saves_picked = None;
+        self.list_saves();
+    }
+
+    fn answer_save_question(&mut self, yes: bool) {
+        let question = self.save_question.take();
+        match question {
+            Some(SaveQuestion::Overwrite) if yes => self.write_save(true),
+            Some(SaveQuestion::Delete) if yes => self.delete_save(true),
+            _ => {}
+        }
+    }
+
+    /// A key on the load and save screen: a name typed for a game to save, Enter for Load or
+    /// Save, and Escape to answer No to its question, to close its notice, or to go back.
+    fn save_screen_key(&mut self, key: Key) {
+        if self.save_question.is_some() || self.save_notice.is_some() {
+            match key {
+                Key::Enter => match self.save_question {
+                    Some(_) => self.answer_save_question(true),
+                    None => self.save_notice = None,
+                },
+                Key::Escape => {
+                    self.save_question = None;
+                    self.save_notice = None;
+                }
+                _ => {}
+            }
+            return;
+        }
+        match key {
+            Key::Char(c)
+                if self.screen == Screen::SaveGame
+                    && save::may_be_in_name(c)
+                    && self.save_name.chars().count() < save::NAME_MAX =>
+            {
+                self.save_name.push(c);
+                self.saves_picked = None;
+            }
+            Key::Backspace if self.screen == Screen::SaveGame => {
+                self.save_name.pop();
+                self.saves_picked = None;
+            }
+            Key::Enter if self.screen == Screen::SaveGame => self.write_save(false),
+            Key::Enter => self.read_save(),
+            Key::Escape => self.go_back(),
+            _ => {}
+        }
+    }
+
+    /// Saves the campaign as it enters a phase the original saves at, under that chapter's
+    /// name, in place of any earlier autosave of it.
+    fn autosave(&mut self) {
+        let (Some(folder), Some(campaign)) = (self.saves_folder.clone(), &self.campaign) else {
+            return;
+        };
+        if let Some(name) = autosave_name(campaign.house, campaign.phase) {
+            let _ = save::write(&folder, &name, &self.saved_file());
+        }
+    }
+}
+
+// What of this goes into a saved game: see `crate::save`.
+crate::save::saved! {
+    enum Faction { Atreides, Harkonnen, Ordos }
+    enum TeamColor { Blue, Red, Cyan, Orange, Green, Violet, Yellow, LightPink }
+    enum Ally { None, Tleilaxu, Ix, Guild, Fremen, Sardaukar }
+    enum Difficulty { Easy, Normal, Hard }
+    enum OpponentKind { Defensive, Competent, Attacker }
+    struct Opponent { kind, faction, allies, color }
+    struct SkirmishConfig { commander, faction, color, allies, opponents, map, difficulty, ai_players, money, units, superweapons, prebuilt_base, living_world, crates, fog_of_war }
+    enum BattleKind { Tutorial, Skirmish, Campaign }
+    enum Outcome { Victory, Defeat }
+    struct Casualties { infantry, vehicles, aircraft, buildings }
+    enum Site { Idle, Building(a, b), Ready(a), Placing(a) }
+    struct Market { offers, order, frigate, price_in, stock_in, random }
+    struct Offer { role, price, stock }
+    struct Route { ids, ahead }
+    struct ChatLine { text, posted_at }
+    enum BuildTab { Infantry, Vehicles, Buildings, Upgrades, Starport }
 }
 
 #[cfg(test)]
@@ -17572,5 +18124,305 @@ mod tests {
                 .is_none_or(|w| w.health < units::SURFACE_WORM_HEALTH),
             "hurt, or gone below"
         );
+    }
+
+    /// A folder of saved games of a test's own, empty.
+    fn empty_saves_folder(name: &str) -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("oe-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        folder
+    }
+
+    fn type_text(game: &mut Game, text: &str) {
+        for c in text.chars() {
+            game.handle(Event::KeyDown(Key::Char(c)));
+        }
+    }
+
+    fn battle_bytes(game: &Game) -> Vec<u8> {
+        let mut out = save::Writer::default();
+        game.put_battle(&mut out);
+        out.into_bytes()
+    }
+
+    /// Saves the battle under this name from the battlefield's menu, and returns to it.
+    fn save_battle_as(game: &mut Game, name: &str) {
+        game.handle(Event::KeyDown(Key::Escape));
+        click(game, Action::SaveGame);
+        assert_eq!(game.screen, Screen::SaveGame);
+        type_text(game, name);
+        click(game, Action::WriteSave);
+    }
+
+    fn open_load_screen(game: &mut Game) {
+        click(game, Action::SinglePlayer);
+        click(game, Action::LoadGame);
+        assert_eq!(game.screen, Screen::LoadGame);
+    }
+
+    #[test]
+    fn a_skirmish_is_saved_from_its_menu_and_loaded_back_as_it_was() {
+        let mut game = in_battle();
+        game.saves_folder = Some(empty_saves_folder("skirmish"));
+        for _ in 0..50 {
+            game.update(0.04);
+        }
+        let before = battle_bytes(&game);
+        save_battle_as(&mut game, "Before the attack");
+        assert_eq!(
+            game.screen,
+            Screen::EscapeMenu,
+            "back where it was saved from"
+        );
+        assert!(game.chat.iter().any(|line| line.text == "Game saved"));
+        click(&mut game, Action::ExitGame);
+        assert!(!game.in_battle);
+
+        open_load_screen(&mut game);
+        let names: Vec<&str> = game.saves.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Before the attack"]);
+        click(&mut game, Action::SavedGame(0));
+        assert_eq!(game.save_name, "Before the attack");
+        click(&mut game, Action::ReadSave);
+        assert_eq!(game.screen, Screen::Loading);
+        game.update(LOADING_SECONDS);
+        assert_eq!(game.screen, Screen::InGame);
+        assert!(game.in_battle);
+        assert_eq!(battle_bytes(&game), before, "the battle as it was saved");
+    }
+
+    #[test]
+    fn a_loaded_battle_is_a_new_one_and_goes_on_as_the_saved_one_would() {
+        let mut game = in_battle();
+        game.saves_folder = Some(empty_saves_folder("goes-on"));
+        save_battle_as(&mut game, "Here");
+        let begun = game.battle();
+        let file = save::read(game.saves_folder.as_ref().unwrap(), "Here").unwrap();
+        let mut other = in_menu();
+        assert!(other.load(&file).is_some());
+        other.update(LOADING_SECONDS);
+        assert_ne!(other.battle(), None);
+        assert!(game.load(&file).is_some());
+        assert_ne!(
+            game.battle(),
+            begun,
+            "the Mentat's lines of the old one end"
+        );
+        game.update(LOADING_SECONDS);
+        for _ in 0..25 {
+            game.update(0.04);
+            other.update(0.04);
+        }
+        assert_eq!(battle_bytes(&game), battle_bytes(&other));
+    }
+
+    #[test]
+    fn the_campaign_is_saved_on_its_map_and_taken_up_there_again() {
+        let mut game = in_menu();
+        game.saves_folder = Some(empty_saves_folder("campaign"));
+        let mut campaign = Campaign::new(Faction::Ordos, 5);
+        campaign.tech = 3;
+        game.campaign = Some(campaign.clone());
+        game.picked = Some(4);
+        game.set_screen(Screen::CampaignMap);
+        click(&mut game, Action::SaveGame);
+        assert_eq!(game.screen, Screen::SaveGame);
+        type_text(&mut game, "Ordos");
+        click(&mut game, Action::WriteSave);
+        assert_eq!(game.screen, Screen::CampaignMap);
+        let file = save::read(game.saves_folder.as_ref().unwrap(), "Ordos").unwrap();
+        assert!(!file.header.battle, "saved between battles");
+
+        click(&mut game, Action::CampaignMenu);
+        assert_eq!(game.campaign, None);
+        open_load_screen(&mut game);
+        click(&mut game, Action::SavedGame(0));
+        click(&mut game, Action::ReadSave);
+        assert_eq!(game.screen, Screen::CampaignMap);
+        assert_eq!(game.campaign, Some(campaign));
+        assert_eq!(game.picked, Some(4));
+        assert_eq!(game.battle_kind, BattleKind::Campaign);
+    }
+
+    #[test]
+    fn a_name_saved_over_is_asked_about_first_and_a_picked_name_can_be_changed() {
+        let mut game = in_battle();
+        game.saves_folder = Some(empty_saves_folder("overwrite"));
+        save_battle_as(&mut game, "One");
+        game.handle(Event::KeyDown(Key::Escape));
+        game.handle(Event::KeyDown(Key::Escape));
+        click(&mut game, Action::SaveGame);
+        click(&mut game, Action::SavedGame(0));
+        assert_eq!(game.save_name, "One");
+        click(&mut game, Action::WriteSave);
+        assert_eq!(game.save_question, Some(SaveQuestion::Overwrite));
+        click(&mut game, Action::Answer(false));
+        assert_eq!(game.screen, Screen::SaveGame, "nothing saved");
+        assert_eq!(game.save_question, None);
+
+        game.handle(Event::KeyDown(Key::Backspace));
+        type_text(&mut game, "e more");
+        assert_eq!(game.save_name, "One more");
+        click(&mut game, Action::WriteSave);
+        assert_eq!(
+            game.screen,
+            Screen::EscapeMenu,
+            "a new name is not asked about"
+        );
+
+        click(&mut game, Action::SaveGame);
+        assert_eq!(game.saves.len(), 2);
+        click(&mut game, Action::SavedGame(0));
+        game.handle(Event::KeyDown(Key::Enter));
+        assert_eq!(game.save_question, Some(SaveQuestion::Overwrite));
+        click(&mut game, Action::Answer(true));
+        assert_eq!(game.screen, Screen::EscapeMenu);
+        let folder = game.saves_folder.clone().unwrap();
+        assert_eq!(save::list(&folder).len(), 2);
+    }
+
+    #[test]
+    fn a_saved_game_is_deleted_once_that_is_answered_yes() {
+        let mut game = in_battle();
+        game.saves_folder = Some(empty_saves_folder("delete"));
+        save_battle_as(&mut game, "Doomed");
+        click(&mut game, Action::LoadGame);
+        click(&mut game, Action::SavedGame(0));
+        click(&mut game, Action::DeleteSave);
+        assert_eq!(game.save_question, Some(SaveQuestion::Delete));
+        game.handle(Event::KeyDown(Key::Escape));
+        assert_eq!(game.save_question, None, "Escape answers no");
+        assert_eq!(game.saves.len(), 1);
+        click(&mut game, Action::DeleteSave);
+        click(&mut game, Action::Answer(true));
+        assert!(game.saves.is_empty());
+        assert_eq!(game.screen, Screen::LoadGame);
+        assert!(save::list(game.saves_folder.as_ref().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn the_originals_saved_games_are_listed_but_not_loaded() {
+        let mut game = in_menu();
+        let folder = empty_saves_folder("original");
+        game.saves_folder = Some(folder.clone());
+        let original = save::File {
+            header: save::Header {
+                build: 0,
+                game: 2,
+                battle: false,
+                seed: 1,
+                names: 0,
+            },
+            tags: vec![("CampaignManager Territory".to_string(), vec![0; 16])],
+        };
+        save::write(&folder, "ATREIDES Chapter 1", &original).unwrap();
+        open_load_screen(&mut game);
+        assert!(game.saves[0].original);
+        click(&mut game, Action::SavedGame(0));
+        click(&mut game, Action::ReadSave);
+        assert_eq!(game.save_notice, Some(ORIGINALS_SAVE));
+        assert_eq!(game.screen, Screen::LoadGame);
+        click(&mut game, Action::Dismiss);
+        assert_eq!(game.save_notice, None);
+    }
+
+    #[test]
+    fn the_campaign_saves_itself_as_a_chapter_opens() {
+        assert_eq!(
+            autosave_name(Faction::Atreides, 1).as_deref(),
+            Some("ATREIDES Chapter 1")
+        );
+        assert_eq!(
+            autosave_name(Faction::Harkonnen, 14).as_deref(),
+            Some("HARKONNEN Civil War")
+        );
+        assert_eq!(autosave_name(Faction::Ordos, 5), None);
+
+        let mut game = in_menu();
+        game.saves_folder = Some(empty_saves_folder("autosave"));
+        game.campaign = Some(Campaign::new(Faction::Ordos, 5));
+        game.battle_kind = BattleKind::Campaign;
+        game.mission = Some(Mission::Start);
+        game.outcome = Some(Outcome::Victory);
+        game.leave_battle_stats();
+        let phase = game.campaign.as_ref().unwrap().phase;
+        let saved = save::list(game.saves_folder.as_ref().unwrap());
+        match autosave_name(Faction::Ordos, phase) {
+            Some(name) => {
+                assert_eq!(saved.len(), 1);
+                assert_eq!(saved[0].name, name);
+            }
+            None => assert!(saved.is_empty(), "phase {phase} is not saved at"),
+        }
+    }
+
+    #[test]
+    fn the_load_and_save_screens_are_laid_out_as_the_originals() {
+        let mut game = in_menu();
+        game.saves_folder = Some(empty_saves_folder("layout"));
+        open_load_screen(&mut game);
+        let has = |game: &Game, action| actions(game).contains(&action);
+        assert!(has(&game, Action::ReadSave) && !has(&game, Action::WriteSave));
+        let load = *game
+            .buttons()
+            .iter()
+            .find(|b| b.action == Action::ReadSave)
+            .unwrap();
+        assert!(
+            (load.x - (W / 2.0 - 0.367 * H)).abs() < 0.5,
+            "left of the list"
+        );
+        assert!((load.y - 0.364 * H).abs() < 0.5);
+        let rows = actions(&game)
+            .iter()
+            .filter(|a| matches!(a, Action::SavedGame(_)))
+            .count();
+        assert_eq!(rows, SAVE_ROWS);
+        type_text(&mut game, "x");
+        assert_eq!(game.save_name, "", "no name is typed to load");
+        game.handle(Event::KeyDown(Key::Escape));
+        assert_eq!(game.screen, Screen::SinglePlayerMenu);
+
+        let mut game = in_battle();
+        game.handle(Event::KeyDown(Key::Escape));
+        click(&mut game, Action::SaveGame);
+        assert!(has(&game, Action::WriteSave) && !has(&game, Action::ReadSave));
+        type_text(&mut game, "a:b");
+        assert_eq!(game.save_name, "ab", "only what a file name can have");
+        assert!(game.is_paused(), "the battle waits");
+        click(&mut game, Action::Back);
+        assert_eq!(game.screen, Screen::EscapeMenu);
+    }
+
+    #[test]
+    fn a_long_list_of_saved_games_scrolls() {
+        let mut game = in_battle();
+        let folder = empty_saves_folder("scroll");
+        game.saves_folder = Some(folder.clone());
+        let file = game.saved_file();
+        for n in 0..14 {
+            save::write(&folder, &format!("Save {n:02}"), &file).unwrap();
+        }
+        click_widget_free_load(&mut game);
+        assert_eq!(game.saved_game_in_row(0).unwrap().1.name, "Save 00");
+        click(&mut game, Action::ScrollSaves(false));
+        assert_eq!(game.saved_game_in_row(0).unwrap().1.name, "Save 01");
+        game.handle(Event::Wheel(-10.0));
+        assert_eq!(
+            game.saves_scroll,
+            14 - SAVE_ROWS,
+            "no further than the last row"
+        );
+        click(&mut game, Action::SavedGame(SAVE_ROWS - 1));
+        assert_eq!(game.save_name, "Save 13");
+        game.handle(Event::Wheel(10.0));
+        assert_eq!(game.saves_scroll, 0);
+    }
+
+    /// Opens the load screen from the battlefield's menu.
+    fn click_widget_free_load(game: &mut Game) {
+        game.handle(Event::KeyDown(Key::Escape));
+        click(game, Action::LoadGame);
+        assert_eq!(game.screen, Screen::LoadGame);
     }
 }

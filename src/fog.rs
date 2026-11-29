@@ -195,6 +195,11 @@ fn spread_where(
     }
 }
 
+// What of this goes into a saved game: see `crate::save`.
+crate::save::saved! {
+    struct Fog { now, ever, opened }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

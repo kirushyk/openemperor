@@ -3916,6 +3916,45 @@ fn turn_towards(from: Point, to: Point, most: f32) -> Point {
     )
 }
 
+// What of this goes into a saved game: see `crate::save`.
+crate::save::saved! {
+    enum Superweapon { AtHawkWeapon, HkDeathHand, OrBeamWeapon }
+    enum WeaponKind { Bullet, Missile, Laser, Mortar, Rockets, HeavyRockets, Bombard, Siege, Sniper, Pistol, Cannon, AutoGun, AirMissile, Flame, Gas, TowerRockets, PostGun, TowerGun, Cistern, RapidLaser, Plasma, Bomb, Repair, Deviate, Leech, Sonic, Unarmed }
+    struct Shooter { id, owner, color, power, bullet, gun }
+    enum Warhead { Lmg, Hmg, Cal50, Gun80mm, Flame, Howitzer, Heat, AntiAir, HeatAir, HeatInf, Laser, PopUp, DevPlasma, DevRocket, Deviate, Sound, Stab, Death, DeathHandSplat, Whole }
+    struct Bullet { damage, warhead, reload, speed, turn, homing_delay, blast, falls_off, friendly, laser }
+    struct Missile { position, direction, weapon, target_id, place, shooter, fuel }
+    struct Shell { start, landing, elapsed, duration, arc, weapon, hurts_all, shooter }
+    struct Beam { from, to, life, repair }
+    struct Spray { from, heading, reach, half_angle, gas, life }
+    struct GunStreak { from, to, life }
+    struct Wreck { unit, velocity, spin, owed }
+    struct Flare { at, direction, size, life }
+    struct Gun { role, house, weapon }
+    struct Effect { at, direction, age, hit, gun }
+    struct Blast { at, radius, life }
+    struct Eruption { at, life, owed }
+    struct Particle { position, velocity, size, smoke, flame, life, fade }
+    struct Tornado { at, heading, life, fade, phase }
+    struct Flamelet { position, velocity, size, heat, life, fade }
+    struct WalkerRocket { walker_id, tube, wait, target_id, place }
+    struct GasCloud { center, life, hurts_all, shooter }
+    struct Wisp { position, velocity, size, color, life, fade, shift }
+    struct Shatter { unit, age }
+    struct DebrisPiece { debris, at, before, ways, ways_before, velocity, spin, left, since }
+    struct Ragdoll { unit, joints, velocities, rest, age }
+    struct Body { unit, wound, second, age }
+    struct Launch { weapon, shooter, from, to, age }
+    enum Show { DeathHandAway, DeathHandBlast, HawkBeam, HawkStrike, PalaceLightning, ChaosStrike }
+    struct Spectacle { show, at, palace, age }
+    struct Stain { at, age }
+    struct Ruin { unit, age }
+    struct Splat { at, age }
+    struct Noise { unit, made }
+    enum Made { Fired { second }, Died { wound, second }, Shield { up }, Projected }
+    struct Combat { missiles, shells, beams, flares, sprays, blasts, particles, wisps, flamelets, gas_clouds, walker_rockets, tornados, tornado_wait, tornado_random, eruptions, streaks, effects, wrecks, ragdolls, bodies, shatters, debris, random, launches, spectacles, stains, shows_heard, splats, ruins, noises }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

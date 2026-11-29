@@ -1809,6 +1809,12 @@ pub fn fog_at(fog: Option<&Fog>, x: f32, z: f32) -> [f32; 2] {
     fog.map_or(crate::platform::FOG_CLEAR, |fog| fog.edges_at(x, z))
 }
 
+// What of this goes into a saved game: see `crate::save`.
+crate::save::saved! {
+    struct Camera { x, z, zoom, zoom_target, yaw, yaw_target, opening, extent, glide, zooming, circling, kept }
+    struct Glide { from, to, seconds, gone, eased }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

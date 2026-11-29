@@ -123,7 +123,7 @@ only that subsystem uses, and *Code* where the code refers to it.
 | AI: base building | `AiConstructionManager.cpp` `0x1e5684` | `0x2e667` | Our own | TASK-158 |
 | AI: tactics and scripts | `0x1ea4a4`, `0x1ea420` | `0x4e292`, `0x4e19f` | Our own | TASK-159 |
 | AI: patterns, units | `0x1e7988`–`0x1e8024`, `0x1ed028`–`0x1ed690` | `0x3f3f1`, `0x405d4`, `0x40288` | Our own | TASK-160 |
-| Saving and loading | `%s.igs` `0x1f1efc`, `CWorld::Save` `0x2264c8` | `0x8f584`, `0x19700e` | Buttons that do nothing | TASK-161 |
+| Saving and loading | `%s.igs` `0x1f1efc`, `CWorld::Save` `0x2264c8` | `0x8f584`, `0x19700e` | The original's file and its autosaves' names, with our own tags in it; see below | TASK-161 |
 | Keys | `KEYS.MAP` `0x1f9f28` | `0xd9003` | Fixed keys | TASK-162 |
 | Options | `0x20cfa8` | `0x10f9d4` | Not kept | TASK-163 |
 | Score screen | `0x21f410`, results `0x1f05c8`–`0x1f072c` | `0x12cb7b`, `0x7f854` | None | TASK-164 |
@@ -182,3 +182,36 @@ The picture loader at `0x41c931` reads the marks in a picture's name: `!` sets f
 Atreides palace's beam and the hawk over what flees, painted with `eaglebeam.tga`, whose alpha
 is nothing anywhere, and its hawk's `eaglewing.tga`, show only added.
 
+## Saved games
+
+A saved game is a file `<name>.igs` in `SAVED_GAMES`, its name the game's. Written at
+`0x543c10` and read at `0x543ef0`, it is, all numbers little-endian:
+
+| What | Size |
+| --- | --- |
+| The header (`0x4ad010`): 1; `DUN3`; version 32.0 as two 16-bit numbers; the number at `0x7bcd68`, perhaps the build; the kind of game; 1 for a battle, 0 for the campaign's map, with three bytes of padding; the random seed; the sum of the co-op players' names' letters, else 0 | 32 |
+| How many tags | 4 |
+| Each tag, the last added first: its name's length and letters, no zero after them; its size; where it starts in the block | 12 + the name |
+| The block's size, then the block: its unpacked size, then itself packed by zlib 1.1.3's `compress2` (`0x59d640`) | 4 + 4 + packed |
+| The closing tag, `CSTeminateTag` (so spelt), as a name is written | 4 + 13 |
+
+A battle's tags (`0x4803e0`) are `Random`, `CBattleManager`, the world's (`CWorld::Save`,
+`0x596ff0`: `Model Block`, `WorldBulletCache`, `WorldIDCountChunk`), `MissionColours` and
+`Radar`, with those of the subsystems it calls in between; the AI's own save code names
+`AiCM%d`, `AiUC%d` and `AiPSave%02d%d`. The campaign's
+(`0x48f700`) are `Random`, `CampaignManager Territory`, `ReserveMoves` (0x528 bytes of the
+campaign as they lie), `CCampaignPlayer%2d` for three, `CMap%2d` for eight, `Phase Manager`,
+`Phase Manager Extra`, `MissionPicker`, `UIHelpers`, `CoopMovies`, `CampaignStorms` and
+`DifficultyLevel`. What is in them is the objects' memory as it lies, pointers to their
+classes' tables among it.
+
+The campaign saves itself as it enters a phase (`0x48f170`), as `<HOUSE> <chapter>.igs`:
+the house's name in capitals (`AtreidesCaps`) and, by the phase, `Chapter 1` to `Chapter 3`
+for 1 to 3, `Heighliner` for 10, `Defense` for 11, `Assault` for 12 and 20, `Endgame` for 13
+and `Civil War` for 14 and 15 (the table at `0x48f6e0`); no other phase is saved at. The
+load and save screen, `LoadSave` (`LOADSAVE.TXT` in `UI0001`), is opened from the main menu,
+the battlefield's menu, the campaign's map (`CampaignLoadSave`), the briefing
+(`BriefingloadSave`) and the score screen (`ScoreLoadSave`).
+
+Ours writes the same file, with tags of its own: `OpenEmperor`, its version, and `Battle` or
+`Campaign` (`src/save.rs`).

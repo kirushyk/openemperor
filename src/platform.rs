@@ -624,6 +624,39 @@ impl Platform {
     }
 }
 
+/// The folder this user's saved games are kept in, where each system keeps a program's data
+/// for its user: `~/Library/Application Support` on macOS, `%APPDATA%` on Windows, and the XDG
+/// data folder elsewhere, `~/.local/share` unless `XDG_DATA_HOME` says otherwise.
+pub fn saves_folder() -> Option<std::path::PathBuf> {
+    saves_folder_in(std::env::consts::OS, |name| std::env::var_os(name))
+}
+
+fn saves_folder_in(
+    os: &str,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let set = |name| {
+        var(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    match os {
+        "macos" => Some(
+            set("HOME")?
+                .join("Library/Application Support/OpenEmperor")
+                .join("Saved Games"),
+        ),
+        "windows" => Some(set("APPDATA")?.join("OpenEmperor").join("Saved Games")),
+        _ => Some(
+            set("XDG_DATA_HOME")
+                .or_else(|| Some(set("HOME")?.join(".local/share")))?
+                .join("openemperor")
+                .join("saves"),
+        ),
+    }
+}
+
 impl Drop for Platform {
     fn drop(&mut self) {
         // SAFETY: `Platform` only exists after a successful oe_init.
@@ -679,6 +712,48 @@ mod tests {
         assert_eq!([flat[0].r, flat[0].b], [0.5, 1.0]);
         assert_eq!(flat[2].b, 0.5);
         assert_eq!(flat[3], over);
+    }
+
+    #[test]
+    fn saved_games_are_kept_where_each_system_keeps_a_users_data() {
+        use std::path::PathBuf;
+        let vars = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.into())
+            }
+        };
+        assert_eq!(
+            saves_folder_in("macos", vars(&[("HOME", "/Users/paul")])),
+            Some(PathBuf::from(
+                "/Users/paul/Library/Application Support/OpenEmperor/Saved Games"
+            ))
+        );
+        assert_eq!(
+            saves_folder_in(
+                "windows",
+                vars(&[("APPDATA", r"C:\Users\paul\AppData\Roaming")])
+            ),
+            Some(
+                PathBuf::from(r"C:\Users\paul\AppData\Roaming")
+                    .join("OpenEmperor")
+                    .join("Saved Games")
+            )
+        );
+        assert_eq!(
+            saves_folder_in("linux", vars(&[("HOME", "/home/paul")])),
+            Some(PathBuf::from("/home/paul/.local/share/openemperor/saves"))
+        );
+        assert_eq!(
+            saves_folder_in(
+                "linux",
+                vars(&[("HOME", "/home/paul"), ("XDG_DATA_HOME", "/data")])
+            ),
+            Some(PathBuf::from("/data/openemperor/saves"))
+        );
+        assert_eq!(saves_folder_in("linux", vars(&[])), None);
     }
 
     #[test]

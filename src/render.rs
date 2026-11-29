@@ -1014,6 +1014,8 @@ fn canvas_of(game: &Game) -> Canvas {
         | Screen::CampaignMap
         | Screen::Briefing
         | Screen::NewUnits
+        | Screen::LoadGame
+        | Screen::SaveGame
         | Screen::InGame => {
             if game.in_battle {
                 draw_battle(&mut canvas, game);
@@ -1053,7 +1055,9 @@ fn canvas_of(game: &Game) -> Canvas {
                 | Screen::BattleStats
                 | Screen::CampaignMap
                 | Screen::Briefing
-                | Screen::NewUnits => None,
+                | Screen::NewUnits
+                | Screen::LoadGame
+                | Screen::SaveGame => None,
                 _ if scene => None,
                 _ => Some(TITLE),
             };
@@ -1097,13 +1101,23 @@ fn canvas_of(game: &Game) -> Canvas {
                 Screen::CampaignMap => draw_campaign_map(&mut canvas, game),
                 Screen::Briefing => draw_briefing(&mut canvas, game),
                 Screen::NewUnits => draw_new_units(&mut canvas, game),
+                Screen::LoadGame | Screen::SaveGame => draw_load_save(&mut canvas, game),
                 _ => {}
             }
             for b in buttons(game.screen, game.width, game.height) {
-                // The marks of the campaign map's territories are drawn with the map.
-                if !(matches!(b.action, Action::Territory(_)) && b.label.is_empty()) {
+                // The marks of the campaign map's territories are drawn with the map, and the
+                // load and save screen's list with it.
+                let drawn = match b.action {
+                    Action::Territory(_) => b.label.is_empty(),
+                    Action::SavedGame(_) | Action::ScrollSaves(_) => true,
+                    _ => false,
+                };
+                if !drawn {
                     draw_button(&mut canvas, game, b);
                 }
+            }
+            if game.save_question.is_some() || game.save_notice.is_some() {
+                draw_save_message(&mut canvas, game);
             }
             if game.question().is_some() {
                 draw_question(&mut canvas, game);
@@ -1342,6 +1356,108 @@ fn draw_message_box(canvas: &mut Canvas, game: &Game) {
     for b in game.buttons() {
         draw_button(canvas, game, b);
     }
+}
+
+/// What the load and save screen asks or says, in the message box with its answers.
+fn draw_save_message(canvas: &mut Canvas, game: &Game) {
+    let s = ui_scale(game.height);
+    let border = border_px(game.height);
+    let (x, y, w, h) = modal_rect(game.width, game.height);
+    canvas.rect(0.0, 0.0, game.width, game.height, DIM);
+    canvas.bordered_rect((x, y, w, h), border, GOLD, PANEL);
+    let text = game
+        .save_question
+        .map(game::SaveQuestion::text)
+        .or(game.save_notice)
+        .unwrap_or_default();
+    let px = small_text_px(game.height);
+    for (n, row) in font::wrapped(text, w - 60.0 * s, px).iter().enumerate() {
+        let row_y = y + (70.0 + n as f32 * 40.0) * s;
+        canvas.text_centered(row, x + w / 2.0, row_y, px, TEXT);
+    }
+    for b in game.buttons() {
+        draw_button(canvas, game, b);
+    }
+}
+
+/// The highlight over the saved game picked in the list, as the original's `highlight01`.
+const SAVE_PICKED: Color = [0.95, 0.55, 0.15, 0.45];
+const SAVE_HOVERED: Color = [0.95, 0.76, 0.32, 0.15];
+
+/// The load and save screen, laid out as the original's `loadsave.xbf`: its title, its panel,
+/// the box with the name of the game to load or save, and the list of saved games with its
+/// scroll bar. Its buttons are drawn with the rest.
+fn draw_load_save(canvas: &mut Canvas, game: &Game) {
+    let s = ui_scale(game.height);
+    let px = small_text_px(game.height);
+    let border = border_px(game.height);
+    let layout = game::load_save_layout(game.width, game.height);
+    let title_y = game::LOAD_SAVE_TITLE * game.height;
+    // The original's own words for it, `LoadSaveTitle`.
+    canvas.text_centered("LOAD / SAVE", game.width / 2.0, title_y, 8.0 * s, GOLD);
+    canvas.bordered_rect(layout.panel, border, GOLD, PANEL);
+
+    let (x, y, _, h) = layout.name;
+    canvas.bordered_rect(layout.name, border, BORDER, BUTTON);
+    let (text_x, cy) = (x + 12.0 * s, y + h / 2.0);
+    canvas.text_left(&game.save_name, text_x, cy, px, TEXT);
+    let blink_on = game.screen_elapsed().fract() < 0.5;
+    if game.screen == Screen::SaveGame && blink_on {
+        let caret_x = text_x + font::text_width(&game.save_name) * px;
+        canvas.rect(caret_x, cy - 4.0 * px, px, 8.0 * px, GOLD);
+    }
+
+    canvas.bordered_rect(layout.list, border, BORDER, BUTTON);
+    let all = buttons(game.screen, game.width, game.height);
+    if game.saves.is_empty() {
+        let (lx, ly, lw, _) = layout.list;
+        let row_y = ly + game::load_save_row_height(game.height) / 2.0;
+        canvas.text_centered("No saved games", lx + lw / 2.0, row_y, px, QUIET);
+    }
+    for b in &all {
+        match b.action {
+            Action::SavedGame(row) => {
+                let Some((at, listed)) = game.saved_game_in_row(row) else {
+                    continue;
+                };
+                if game.saves_picked == Some(at) {
+                    canvas.rect(b.x, b.y, b.w, b.h, SAVE_PICKED);
+                } else if game.hovered() == Some(b.action) {
+                    canvas.rect(b.x, b.y, b.w, b.h, SAVE_HOVERED);
+                }
+                let color = if listed.original { QUIET } else { TEXT };
+                let row_y = b.y + b.h / 2.0;
+                canvas.text_left(&listed.name, b.x + 12.0 * s, row_y, px, color);
+                if listed.original {
+                    let note = "original";
+                    let note_x = b.x + b.w - 12.0 * s - font::text_width(note) * px;
+                    canvas.text_left(note, note_x, row_y, px, QUIET);
+                }
+            }
+            Action::ScrollSaves(up) => {
+                let lit = game.hovered() == Some(b.action);
+                let edge = if lit { GOLD } else { BORDER };
+                canvas.bordered_rect((b.x, b.y, b.w, b.h), border, edge, BUTTON);
+                let (cx, cy, half) = (b.x + b.w / 2.0, b.y + b.h / 2.0, b.w * 0.3);
+                let (tip, base) = if up {
+                    (cy - half * 0.6, cy + half * 0.6)
+                } else {
+                    (cy + half * 0.6, cy - half * 0.6)
+                };
+                canvas.triangle([(cx - half, base), (cx + half, base), (cx, tip)], TEXT);
+            }
+            _ => {}
+        }
+    }
+
+    // The scroll bar's caret: as tall as the share of the list shown, where it is scrolled to.
+    let (bx, by, bw, bh) = layout.bar;
+    canvas.bordered_rect(layout.bar, border, BORDER, BUTTON);
+    let total = game.saves.len().max(game::SAVE_ROWS) as f32;
+    let caret_h = bh * game::SAVE_ROWS as f32 / total;
+    let caret_y =
+        by + (bh - caret_h) * game.saves_scroll as f32 / (total - game::SAVE_ROWS as f32).max(1.0);
+    canvas.rect(bx, caret_y, bw, caret_h, BORDER);
 }
 
 /// The colours the original's campaign map paints each house's territories in.

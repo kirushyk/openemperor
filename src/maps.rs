@@ -82,6 +82,16 @@ pub fn by_id(id: &str) -> Option<usize> {
     list().iter().position(|map| is_folder_of(&map.folder, id))
 }
 
+/// The folder of the map in the disc's archive, which names it whatever order the list is in.
+pub fn folder_of(map: usize) -> Option<&'static str> {
+    list().get(map).map(|map| map.folder.as_str())
+}
+
+/// The map in this folder of the disc's archive.
+pub fn by_folder(folder: &str) -> Option<usize> {
+    list().iter().position(|map| map.folder == folder)
+}
+
 /// One of a map's files, by its name in the map's folder.
 pub fn file(map: usize, name: &str) -> Option<Vec<u8>> {
     let maps = maps()?;

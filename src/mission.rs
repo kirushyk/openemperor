@@ -1178,6 +1178,15 @@ fn binding(keyword: u16) -> Option<u8> {
     }
 }
 
+// What of this goes into a saved game: see `crate::save`.
+crate::save::saved! {
+    enum Value { Number(a), Place(a, b), Thing(a) }
+    enum Piece { Function(a), Keyword(a), Variable(a), Kind(a), Speech(a), Number(a), Open, Close, Comma }
+    enum Expression { Number(a), Variable(a), Kind(a), Speech(a), Call(a, b), Both(a, b, c) }
+    enum Statement { Nothing, If(a), Else, End, Set(a, b), Do(a) }
+    struct Script { statements, variables, pip_following }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

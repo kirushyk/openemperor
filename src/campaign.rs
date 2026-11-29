@@ -1610,3 +1610,10 @@ pub(crate) mod tests {
         assert!(left < right && bottom < top);
     }
 }
+
+// What of this goes into a saved game: see `crate::save`.
+crate::save::saved! {
+    struct Campaign { house, owners, phase, tech, reached, battles, captured, barren, back_to, attacks, warned, over, random }
+    enum Mission { Start, Attack(a), Defend(a, b), Heighliner, HomeDefence, CivilWar(a), Homeworld(a), Final }
+    enum Side { Copec, Gunseng }
+}

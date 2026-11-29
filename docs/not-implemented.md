@@ -509,13 +509,35 @@ are. Not done yet:
   (`NavButtonClick`, `NavButtonRollOver`).
 - **Every other screen** has its own scene we do not show yet: `Options.xbf`,
   `HouseSelect.XBF`, `Wol_SetupSkirmish.XBF` (the skirmish setup), `campaign.xbf`,
-  `loadsave.xbf`, `Credits.xbf`, `ingameoptions.xbf`, `popup.xbf` and the score screens.
+  `Credits.xbf`, `ingameoptions.xbf`, `popup.xbf` and the score screens. The load and save
+  screen has its parts where `loadsave.xbf` puts them once open, drawn as flat boxes of
+  ours, not the scene itself.
 - **The stars** (`#star…`) and whatever else its marked objects stand for.
 - **How it moves between menus**: the original's buttons slide (their meshes are animated).
 - **Pictures** are cut to 128-pixel tiles, at most four a side: the 512-pixel title and
   rings are whole, anything larger would be shrunk.
 - **Wide screens**: the original's view is 4:3; ours fills the height and shows what the
   scene has beyond its sides.
+
+## Saved games
+
+A battle, a skirmish's or a campaign's, is saved from the battlefield's menu and the
+campaign from its map between battles, and loaded from the single player menu or the
+battlefield's. The campaign saves itself as a chapter opens, under the original's names for
+them (`ATREIDES Chapter 1`). Each save is an `.igs` file laid out as the original's: its
+header, its table of tags, its zlib block and its closing tag. Saves live in the folder each
+system keeps a user's data in, not in the game's own `SAVED_GAMES`. Not done yet:
+
+- **The original's saved games** are listed but cannot be loaded: their tags hold the
+  original's objects as they lay in its memory (`CWorld::Save` at 0x596ff0 writes them so),
+  which only the original's own classes could make sense of. Nor can the original read ours.
+- **What the original's header holds** that we do not know the meaning of, the number of its
+  build at +0x0c and the kind of game at +0x10, we write as 0.
+- **A saved game of an older version of ours**: what is in our tags changes as the game does,
+  and one saved before is not read.
+- **Dragging the list's scroll bar**: its arrows and the mouse wheel scroll it.
+- **"Game saved"** is written in the chat, not said (`GameSaved` in `UISPOKEN.TXT`).
+- **The co-op campaign's autosave** (`CoopCampaignAutoSave.igc`), as there is no co-op.
 
 ## Other platforms
 

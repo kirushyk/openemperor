@@ -459,6 +459,11 @@ fn nearest(units: &[Unit], (x, z): (f32, f32), fit: impl Fn(&Unit) -> bool) -> O
         })
 }
 
+// What of this goes into a saved game: see `crate::save`.
+crate::save::saved! {
+    struct Strategy { owner, wave_size, growth, attackers, think_in, first_attack_in, building, random, terms }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

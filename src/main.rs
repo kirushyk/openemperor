@@ -3,6 +3,7 @@
 mod archive;
 mod battlefield;
 mod campaign;
+mod deflate;
 #[cfg(target_os = "macos")]
 mod discs;
 mod fog;
@@ -17,6 +18,7 @@ mod music;
 mod planet;
 mod platform;
 mod render;
+mod save;
 #[cfg(target_os = "macos")]
 mod sounds;
 mod strategy;
@@ -197,6 +199,7 @@ fn main() {
         }
     };
     let mut game = game::Game::new(width as f32, height as f32).with_start_seed(seed);
+    game.saves_folder = platform::saves_folder();
     #[cfg(target_os = "macos")]
     let mounted = disc.is_dir();
     // The disc's own models, read while the menus show, take the place of ours once read.

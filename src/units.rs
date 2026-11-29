@@ -11043,6 +11043,48 @@ impl Worms {
     }
 }
 
+// What of this goes into a saved game: see `crate::save`.
+crate::save::saved! {
+    enum UnitKind { Infantry, Vehicle, Aircraft, Tower, Building }
+    enum Gender { Male, Female }
+    enum Prop { Barrel, Drum, FactoryFrigate, Spotlight, GreenSmoke, CrawlerWreck, HarvesterWreck, BuggyWreck, HungFigure, Scenery(a) }
+    struct Scenery(a)
+    struct Extra(a)
+    enum Role { AtInfantry, Scout, AtSniper, Engineer, AtKindjal, HkAssault, AtRepairUnit, Mcv, Harvester, HkInkVine, HkMissile, AtMongoose, AtMinotaurus, AdvCarryall, Carryall, HkAdp, AtAdp, AtOrni, HkGunship, OrAdp, OrEits, HkLightInf, HkTrooper, OrSaboteur, OrMortar, AtTrike, HkBuzzsaw, HkFlame, HkDevastator, OrDustScout, OrLaserTank, OrKobra, OrApc, AtApc, HkFlamer, OrChemical, AtRocketTurret, HkFlameTurret, HkGunTurret, AtPillbox, OrGasTurret, OrPopUpTurret, Outpost, Barracks, Factory, Hanger, Helipad, Refinery, Palace(a), Wall, Prop(a), Windtrap, Starport, TlFleshVat, IxResCentre, GuPalace, ImBarracks, FrCamp, FrFremen, FrAdvFremen, Civilian(a), HkGeneral, Extra(a), ImSardaukar, TlContaminator, IxInfiltrator, GuMaker, GuNiabTank, OrDeviator, IxProjector, OrAaTrooper, AtSonicTank, ImAdvSardaukar, TlLeech, WormRider, SurfaceWorm }
+    enum Facing { LeftBottom, LeftTop, RightTop, RightBottom }
+    enum Deployment { Idle, Turning, Drilling }
+    enum Teleport { Ready, Leaving { to, since }, Arriving(a), Asleep(a) }
+    struct Shield { spent, down, flipped }
+    struct Replica { projector, looks, phase, left, fresh }
+    enum WormRide { Off, Thumping { left, signed }, Riding(a) }
+    struct Leech { owner, color, life, drained }
+    enum Projection { Appearing(a), Steady, Fading(a) }
+    enum Target { Unit(a), Forced(a), Place(a, b), Rescue(a), RunOver(a) }
+    enum Wound { Shot, BlownUp, Burnt, Gassed, RunOver, Eaten }
+    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, second_tube, tube_pitch, making, queue, gathering, salvo_fired, recoil, stride, bank, lean, wound, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, revealed, seen_moving, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
+    struct Passenger { role, id, health, experience, house }
+    enum Lift { Fetch { harvester, to }, Deliver { then_leaves }, Leave }
+    enum Harvest { Idle, Seeking, Collecting, Returning, ToPad(a), Turning(a), Backing(a), Dumping(a) }
+    struct Dock { refinery, pad }
+    struct BuildTerms { time, cost }
+    struct Theft { carrier, struggle }
+    struct Stall { at, wait, looks, got_nearer, rethink }
+    struct Pad { id, x, z, deck }
+    struct Way { through, to, aside }
+    struct Carried { carrier, vehicle, height }
+    struct Crate { x, z, kind, gift, left }
+    enum Gift { Money(a), Unit(a) }
+    enum CrateKind { Money, Sardaukar, Contaminator, Infiltrator }
+    enum Flight { Coming, Slowing, Descending, Landing, Down, TakingOff, Climbing, Speeding, Leaving }
+    struct Frigate { at, heading, flight, stage, cargo, starport, owner, color, deck, deck_heading, away, slowing_from, release_in }
+    enum WormDoing { Surfacing, Roaming, Biting, Sinking }
+    struct SurfaceWorm { x, z, heading, health, doing, since, life, goal, reload, body }
+    struct RisingWorm { at, age, updates }
+    struct Wormsign { sign, at, age }
+    struct Worms { surface, rising, signs, heard, repelling, updates, owed, random }
+    enum Debris { Large, Medium, Small }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

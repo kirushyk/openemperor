@@ -6185,6 +6185,16 @@ impl Game {
         }
         units::project_replicas(&mut self.units, terrain, &mut self.next_unit_id);
         units::hatch_leeches(&mut self.units, terrain, &mut self.next_unit_id);
+        // A thumper's worm shows its sign before it comes.
+        for unit in &mut self.units {
+            if let units::WormRide::Thumping { left, signed } = &mut unit.worm_ride
+                && !*signed
+                && *left <= units::WORMSIGN_AHEAD
+            {
+                *signed = true;
+                self.worms.sign(0, (unit.x, unit.z));
+            }
+        }
         // Shields going down and coming up are heard, and replicas coming.
         for unit in &mut self.units {
             if unit.shield.flipped {
@@ -17473,5 +17483,26 @@ mod tests {
         assert!(!game.tab_has_ready(BuildTab::Vehicles));
         game.recharges[0] = Some(0.0);
         assert!(game.tab_has_ready(BuildTab::Vehicles));
+    }
+
+    #[test]
+    fn a_thumpers_worm_shows_its_sign_before_it_comes() {
+        let mut game = in_battle();
+        let mut fedaykin = game.units[0];
+        (fedaykin.role, fedaykin.kind, fedaykin.id) = (Role::FrAdvFremen, UnitKind::Infantry, 900);
+        fedaykin.worm_ride = units::WormRide::Thumping {
+            left: 10.0,
+            signed: false,
+        };
+        game.units.push(fedaykin);
+        let signs = game.worms.signs.len();
+        game.advance_world(0.04);
+        assert_eq!(game.worms.signs.len(), signs, "not yet");
+        game.units.last_mut().unwrap().worm_ride = units::WormRide::Thumping {
+            left: units::WORMSIGN_AHEAD,
+            signed: false,
+        };
+        game.advance_world(0.04);
+        assert_eq!(game.worms.signs.len(), signs + 1);
     }
 }

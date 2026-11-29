@@ -632,7 +632,7 @@ const SCORES: [(&str, u32); 32] = [
 ];
 
 /// Every role but the palaces, which are one a house.
-const ALL_ROLES: [Role; 70] = [
+const ALL_ROLES: [Role; 71] = [
     Role::AtInfantry,
     Role::Scout,
     Role::AtSniper,
@@ -703,6 +703,7 @@ const ALL_ROLES: [Role; 70] = [
     Role::AtSonicTank,
     Role::ImAdvSardaukar,
     Role::TlLeech,
+    Role::WormRider,
 ];
 
 /// Every kind there is: our roles, the props and scenery, and the extras.
@@ -1211,6 +1212,8 @@ pub enum Role {
     ImAdvSardaukar,
     /// The Tleilaxu's machine whose leeches feed on vehicles and breed in them.
     TlLeech,
+    /// A Fedaykin riding the worm his thumper called: through the sand only, biting.
+    WormRider,
 }
 
 /// What a unit is made of, as the original's `[ArmourTypes]`, in its order: each warhead
@@ -1346,6 +1349,26 @@ pub struct Replica {
     /// Whether it has just come and is still to be heard doing so.
     pub fresh: bool,
 }
+
+/// How far a Fedaykin is with riding a worm.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum WormRide {
+    #[default]
+    Off,
+    /// His thumper planted, a worm is this many seconds off; and whether its sign is up yet.
+    Thumping { left: f32, signed: bool },
+    /// Riding it, this many seconds now.
+    Riding(f32),
+}
+
+/// How long a Fedaykin's thumper calls before a worm comes for him: the rules'
+/// `MinWormRideWaitDelay` of 100 updates, and up to `MaxWormRideWaitDelay`, 2000, more by
+/// chance; how long before it comes its sign shows, 100 updates, as his `ObjectTypeWhenGone`
+/// `WormSign0` comes up (0x56636a); and how long he rides it, `WormRiderLifespan`, 1000.
+const THUMP_LEAST: f32 = 100.0 / UPDATES_PER_SECOND;
+const THUMP_MORE: f32 = 2000.0 / UPDATES_PER_SECOND;
+pub const WORMSIGN_AHEAD: f32 = 100.0 / UPDATES_PER_SECOND;
+const RIDE_SECONDS: f32 = 1000.0 / UPDATES_PER_SECOND;
 
 /// A Tleilaxu leech feeding on a vehicle: whose it is, in what colour, and how much more it
 /// takes from the vehicle's own side's fire before it dies. Once it has drained the vehicle, a
@@ -1565,7 +1588,8 @@ impl Role {
             | Role::OrDeviator
             | Role::IxProjector
             | Role::AtSonicTank
-            | Role::TlLeech => UnitKind::Vehicle,
+            | Role::TlLeech
+            | Role::WormRider => UnitKind::Vehicle,
             Role::AdvCarryall
             | Role::Carryall
             | Role::HkAdp
@@ -1629,6 +1653,7 @@ impl Role {
             Role::OrAaTrooper => "AA Trooper",
             Role::AtSonicTank => "Sonic Tank",
             Role::TlLeech => "Leech",
+            Role::WormRider => "Worm Rider",
             Role::OrSaboteur => "Saboteur",
             Role::OrMortar => "Mortar Infantry",
             Role::AtTrike => "Sand Bike",
@@ -1723,6 +1748,7 @@ impl Role {
             Role::ImSardaukar => WeaponKind::Bullet,
             Role::ImAdvSardaukar => WeaponKind::Laser,
             Role::TlLeech => WeaponKind::Leech,
+            Role::WormRider => WeaponKind::Bullet,
             Role::TlContaminator => WeaponKind::Pistol,
             Role::GuMaker => WeaponKind::Mortar,
             Role::GuNiabTank | Role::IxProjector => WeaponKind::Bullet,
@@ -1820,6 +1846,7 @@ impl Role {
             Role::OrDeviator => 1300.0,
             Role::AtSonicTank => 2000.0,
             Role::TlLeech => 1000.0,
+            Role::WormRider => 10000.0,
             Role::IxProjector => 1000.0,
             Role::Prop(prop) => prop.health(),
             Role::Windtrap => 1500.0,
@@ -1982,6 +2009,7 @@ impl Role {
         match self {
             Role::Extra(extra) => extra.kind().armour,
             Role::HkFlamer | Role::ImSardaukar | Role::ImAdvSardaukar => Armour::Bpv,
+            Role::WormRider => Armour::None,
             Role::FrFremen | Role::FrAdvFremen => Armour::Earplugs,
             _ if self.kind() == UnitKind::Infantry => Armour::None,
             Role::HkAssault
@@ -2036,6 +2064,7 @@ impl Role {
             Role::IxProjector => 14.0,
             Role::AtSonicTank => 4.0,
             Role::TlLeech => 14.0,
+            Role::WormRider => 6.0,
             Role::Engineer
             | Role::AtKindjal
             | Role::HkLightInf
@@ -2077,7 +2106,12 @@ impl Role {
             | Role::AdvCarryall
             | Role::IxProjector
             | Role::AtSonicTank => 0.1,
-            Role::OrApc | Role::AtOrni | Role::AtAdp | Role::HkGunship | Role::OrDeviator => 0.05,
+            Role::OrApc
+            | Role::AtOrni
+            | Role::AtAdp
+            | Role::HkGunship
+            | Role::OrDeviator
+            | Role::WormRider => 0.05,
             Role::Extra(extra) => extra.kind().turn,
             _ => 0.175,
         };
@@ -2088,7 +2122,7 @@ impl Role {
     pub fn build_seconds(self) -> f32 {
         match self {
             // Nobody makes one.
-            Role::Extra(_) => 0.0,
+            Role::Extra(_) | Role::WormRider => 0.0,
             Role::Scout => 3.0,
             Role::AtInfantry | Role::Engineer => 4.0,
             Role::HkFlamer | Role::OrChemical | Role::HkLightInf | Role::OrSaboteur => 5.0,
@@ -2204,6 +2238,7 @@ impl Role {
             Role::OrDeviator => 950,
             Role::AtSonicTank => 1400,
             Role::TlLeech => 800,
+            Role::WormRider => 150,
             Role::IxProjector => 1500,
         }
     }
@@ -2461,6 +2496,7 @@ impl Role {
                 | Role::IxInfiltrator
                 | Role::GuNiabTank
                 | Role::IxProjector
+                | Role::FrAdvFremen
         )
     }
 
@@ -2540,7 +2576,8 @@ impl Role {
             | Role::OrKobra
             | Role::Carryall
             | Role::AdvCarryall
-            | Role::IxProjector => CELL_SIDE * 1.5,
+            | Role::IxProjector
+            | Role::WormRider => CELL_SIDE * 1.5,
             Role::Refinery => 126.7,
             // Extras of the rules' `Size` 3, as big as a harvester.
             Role::Extra(extra)
@@ -2672,6 +2709,7 @@ impl Role {
             Role::GuNiabTank => return "GUNIABTank".to_string(),
             Role::OrAaTrooper => return "ORAATrooper".to_string(),
             Role::ImAdvSardaukar => return "IMADVSardaukar".to_string(),
+            Role::WormRider => return "WormRider".to_string(),
             _ => {}
         }
         let name = format!("{self:?}");
@@ -2769,7 +2807,8 @@ impl Role {
             | Role::OrDeviator
             | Role::IxProjector
             | Role::AtSonicTank
-            | Role::TlLeech => [1.0, 1.0, 1.0],
+            | Role::TlLeech
+            | Role::WormRider => [1.0, 1.0, 1.0],
             Role::Prop(prop) => {
                 let (cols, rows) = prop.plot_size(house);
                 [
@@ -2927,7 +2966,8 @@ impl Role {
             | Role::OrDeviator
             | Role::IxProjector
             | Role::AtSonicTank
-            | Role::TlLeech => [1.0, 1.0, 1.0],
+            | Role::TlLeech
+            | Role::WormRider => [1.0, 1.0, 1.0],
             Role::Windtrap => [1.0, 1.4, 1.0],
             // The plain block drawn for a building with no model of its own.
             Role::Starport => [2.2, 0.86, 1.824],
@@ -3605,6 +3645,8 @@ pub struct Unit {
     pub projecting: Option<u32>,
     /// The leech feeding on it, if one is.
     pub leech: Option<Leech>,
+    /// How far a Fedaykin is with calling a worm and riding it.
+    pub worm_ride: WormRide,
     /// Seconds since a worm coming up from below caught it: it stands still where it is,
     /// sinking, until the worm swallows it.
     pub caught: Option<f32>,
@@ -3834,8 +3876,19 @@ impl Unit {
     fn going_to_a_spot(&self) -> Going {
         if self.keeps_to_the_air() {
             Going::Flying
+        } else if self.role == Role::WormRider {
+            Going::Burrowing
         } else {
             self.kind.going_on_the_ground()
+        }
+    }
+
+    /// How it gets about: a worm rider only through the sand.
+    pub fn going(&self) -> Going {
+        if self.role == Role::WormRider {
+            Going::Burrowing
+        } else {
+            self.kind.going()
         }
     }
 
@@ -3919,6 +3972,8 @@ impl Unit {
             (Role::GuMaker, WeaponKind::Mortar) => Some(9.0),
             (Role::GuNiabTank, WeaponKind::Bullet) => Some(9.0),
             (Role::IxProjector, WeaponKind::Bullet) => Some(5.0),
+            // `Worm_b`'s `MaxRange` of 1 past its own half, three tiles across.
+            (Role::WormRider, WeaponKind::Bullet) => Some(2.5),
             (Role::Extra(extra), WeaponKind::Missile) if extra.rules_name() == "GUNIAP" => {
                 Some(7.0)
             }
@@ -3949,7 +4004,7 @@ impl Unit {
         self.kind == UnitKind::Vehicle
             && !self.is_replica()
             && self.role != Role::GuMaker
-            && self.role != Role::TlLeech
+            && !matches!(self.role, Role::TlLeech | Role::WormRider)
     }
 
     /// Turns it to fight for another side for the rules' `DeviateDuration`, as the deviator's
@@ -4022,7 +4077,7 @@ impl Unit {
             && self.altitude <= 0.0
             && self.leech.is_none()
             && !self.is_replica()
-            && !matches!(self.role, Role::TlLeech | Role::HkBuzzsaw)
+            && !matches!(self.role, Role::TlLeech | Role::HkBuzzsaw | Role::WormRider)
     }
 
     /// Whether it is a projector's replica of a unit.
@@ -4781,7 +4836,7 @@ impl Unit {
 
     /// Whether it could be at this spot. Aircraft only have to stay on the map.
     fn can_enter(&self, terrain: &Terrain, x: f32, z: f32) -> bool {
-        terrain.can_go(self.kind.going(), x, z)
+        terrain.can_go(self.going(), x, z)
     }
 
     /// Its collision sphere's center height.
@@ -5202,6 +5257,7 @@ impl Unit {
             replica: None,
             projecting: None,
             leech: None,
+            worm_ride: WormRide::Off,
             caught: None,
             reloading: 0.0,
             theft: None,
@@ -5380,6 +5436,7 @@ fn place_unit(
         replica: None,
         projecting: None,
         leech: None,
+        worm_ride: WormRide::Off,
         caught: None,
         reloading: 0.0,
         theft: None,
@@ -6183,9 +6240,13 @@ fn footprint_is_rock(terrain: &Terrain, house: Faction, at: (f32, f32)) -> bool 
 
 /// Whether it could deploy where it stands: an MCV only on rock, as a building.
 pub fn can_deploy_here(unit: &Unit, terrain: &Terrain) -> bool {
-    unit.deployed
-        || unit.role != Role::Mcv
-        || footprint_is_rock(terrain, unit.house, (unit.x, unit.z))
+    match unit.role {
+        _ if unit.deployed => true,
+        Role::Mcv => footprint_is_rock(terrain, unit.house, (unit.x, unit.z)),
+        // A Fedaykin's thumper only on sand, his rules' `SpecialGround`.
+        Role::FrAdvFremen => terrain.ground_at(unit.x, unit.z) == Ground::Sand,
+        _ => true,
+    }
 }
 
 /// The nearest place around a point where an MCV of this house could deploy, ring by ring,
@@ -6624,6 +6685,17 @@ pub fn start_deploying(unit: &mut Unit) {
 
 pub fn switch_deployed(unit: &mut Unit) {
     unit.deployed = !unit.deployed;
+    // A Fedaykin's thumper calls a worm while it is down.
+    if unit.role == Role::FrAdvFremen {
+        unit.worm_ride = if unit.deployed {
+            WormRide::Thumping {
+                left: thumping_seconds(unit),
+                signed: false,
+            }
+        } else {
+            WormRide::Off
+        };
+    }
     unit.destination = (unit.x, unit.z);
     if unit.role == Role::Mcv {
         // Deployed, it is a building in every way, until it packs up again.
@@ -6644,6 +6716,9 @@ pub fn switch_deployed(unit: &mut Unit) {
         (Role::OrSaboteur | Role::HkDevastator | Role::OrEits | Role::IxInfiltrator, _) => {
             WeaponKind::Unarmed
         }
+        // His thumper down, his gun is off, as `TurretDisableIfUnitDeployed` has it.
+        (Role::FrAdvFremen, true) => WeaponKind::Unarmed,
+        (Role::FrAdvFremen, false) => WeaponKind::Sonic,
         // Its gun is off while its portal is open, as `TurretDisableIfUnitDeployed` has it.
         (Role::GuNiabTank, true) => WeaponKind::Unarmed,
         (Role::GuNiabTank, false) => WeaponKind::Bullet,
@@ -6895,6 +6970,9 @@ fn order_layer(
         Going::Flying
     } else if chosen.iter().all(|&i| units[i].kind == UnitKind::Infantry) {
         Going::OnFoot
+    } else if chosen.iter().any(|&i| units[i].role == Role::WormRider) {
+        // A worm is kept to the sand, and those with it are sent there too.
+        Going::Burrowing
     } else {
         Going::Driving
     };
@@ -7807,7 +7885,7 @@ fn plan_way(
         }
         unit.way = None;
     }
-    let going = unit.kind.going();
+    let going = unit.going();
     // What stands still is in the way as much as the land: buildings' solid squares, each as
     // round about its middle as it reaches, and whoever is not going anywhere. Not what it
     // stands right by, or what stands at where it is going, as what it is going after; nor
@@ -7903,7 +7981,7 @@ fn find_new_way(units: &mut [Unit], i: usize, terrain: &Terrain) {
     let here = (unit.x, unit.z);
     // A route on from right where it stands would only bring it back to the same stall.
     let route = terrain
-        .next_on_route_around(unit.kind.going(), here, unit.destination, &obstacles)
+        .next_on_route_around(unit.going(), here, unit.destination, &obstacles)
         .filter(|&(x, z)| (x - here.0).hypot(z - here.1) >= THROUGH);
     let through = route.unwrap_or_else(|| {
         let (sin, cos) = (unit.heading + FRAC_PI_2 * f32::from(unit.stall.looks)).sin_cos();
@@ -9432,6 +9510,74 @@ pub fn open_crates(
     opened
 }
 
+/// Has each Fedaykin with his thumper down call his worm, and each worm rider ride on: once
+/// the thumper's wait is over he is the worm's rider, in his place, as GAME.EXE swaps him for
+/// his `Resource` (0x5662a9); once the ride is over he is a Fedaykin again where the worm sank
+/// (0x5720ba). A rider with nothing to do wanders off to sand somewhere, as the original's
+/// heads for a place on the map by chance.
+fn ride_worms(units: &mut [Unit], terrain: &Terrain, dt: f32) {
+    for unit in units.iter_mut().filter(|u| u.alive) {
+        unit.worm_ride = match unit.worm_ride {
+            WormRide::Off => WormRide::Off,
+            WormRide::Thumping { left, .. } if left <= dt => {
+                become_role(unit, Role::WormRider);
+                WormRide::Riding(0.0)
+            }
+            WormRide::Thumping { left, signed } => WormRide::Thumping {
+                left: left - dt,
+                signed,
+            },
+            WormRide::Riding(since) if since + dt >= RIDE_SECONDS => {
+                become_role(unit, Role::FrAdvFremen);
+                WormRide::Off
+            }
+            WormRide::Riding(since) => {
+                if unit.target.is_none() && !unit.is_moving() {
+                    wander(unit, terrain);
+                }
+                WormRide::Riding(since + dt)
+            }
+        };
+    }
+}
+
+/// Sends a worm rider off to sand by chance, a few tries at a place on the map.
+fn wander(unit: &mut Unit, terrain: &Terrain) {
+    let (width, height) = terrain.extent();
+    let mut random = unit.id.wrapping_mul(2_654_435_761) ^ unit.x.to_bits() ^ unit.z.to_bits();
+    for _ in 0..8 {
+        let at = (
+            next_random(&mut random) * width,
+            next_random(&mut random) * height,
+        );
+        if terrain.can_go(Going::Burrowing, at.0, at.1) {
+            unit.destination = at;
+            unit.reset_progress();
+            return;
+        }
+    }
+}
+
+/// Makes it a unit of another kind where it stands, whole, as GAME.EXE puts one in another's
+/// place: a Fedaykin and the worm he rides.
+fn become_role(unit: &mut Unit, role: Role) {
+    unit.role = role;
+    unit.kind = role.kind();
+    unit.heavy = unit.kind == UnitKind::Vehicle;
+    unit.deployed = false;
+    unit.weapon = role.weapon();
+    unit.health = unit.max_health();
+    unit.cooldown = 0.0;
+    unit.target = None;
+    unit.destination = (unit.x, unit.z);
+}
+
+/// How long a Fedaykin's thumper calls for, by chance, from his id and where he stands.
+fn thumping_seconds(unit: &Unit) -> f32 {
+    let mut random = unit.id.wrapping_mul(2_246_822_519) ^ unit.x.to_bits() ^ unit.z.to_bits();
+    THUMP_LEAST + next_random(&mut random) * THUMP_MORE
+}
+
 /// What a leech takes from the vehicle it feeds on each second, the `ShieldHealth` its
 /// `Leech_B` gives for it: 2 an update. And how much of its vehicle's own side's fire it takes
 /// before it dies, its `Health` of 200.
@@ -9604,6 +9750,7 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) 
     age_replicas(units, dt);
     draw_knives(units, teams);
     feed_leeches(units, dt);
+    ride_worms(units, terrain, dt);
     for unit in units.iter_mut() {
         // What a worm has caught goes nowhere and does nothing, whatever it is told.
         if unit.caught.is_some() {
@@ -10408,7 +10555,7 @@ impl Worms {
         crate::battlefield::xorshift(&mut self.random) % one_in.max(1)
     }
 
-    fn sign(&mut self, sign: usize, at: (f32, f32)) {
+    pub fn sign(&mut self, sign: usize, at: (f32, f32)) {
         self.signs.push(Wormsign { sign, at, age: 0.0 });
         self.heard.push(sign);
     }
@@ -16771,5 +16918,90 @@ mod tests {
         assert_eq!(units.len(), 2, "once");
         assert_eq!(Role::TlLeech.made_in(), Some(Role::TlFleshVat));
         assert!(Role::TlLeech.needs_upgraded_maker());
+    }
+
+    /// A Fedaykin of the player's, selected, on the open sand.
+    fn fedaykin_on_sand() -> Vec<Unit> {
+        let mut fedaykin = unit_at(MAP_MIDDLE_X, 2263.0, UnitKind::Infantry);
+        (
+            fedaykin.role,
+            fedaykin.weapon,
+            fedaykin.id,
+            fedaykin.selected,
+        ) = (Role::FrAdvFremen, WeaponKind::Sonic, 7, true);
+        vec![fedaykin]
+    }
+
+    #[test]
+    fn a_fedaykin_puts_his_thumper_down_only_on_sand_and_his_gun_away_with_it() {
+        let mut units = fedaykin_on_sand();
+        assert!(Role::FrAdvFremen.can_deploy());
+        assert!(
+            toggle_deploy(&mut units, &Terrain::open_rock()),
+            "not on rock"
+        );
+        assert!(!units[0].deployed);
+        assert!(!toggle_deploy(&mut units, open_ground()));
+        assert!(units[0].deployed);
+        assert_eq!(units[0].weapon, WeaponKind::Unarmed);
+        let WormRide::Thumping { left, signed } = units[0].worm_ride else {
+            panic!("thumping");
+        };
+        assert!(!signed);
+        assert!(
+            (THUMP_LEAST..=THUMP_LEAST + THUMP_MORE).contains(&left),
+            "{left}"
+        );
+        // Packed up, it calls no more.
+        toggle_deploy(&mut units, open_ground());
+        assert_eq!(
+            (units[0].worm_ride, units[0].weapon),
+            (WormRide::Off, WeaponKind::Sonic)
+        );
+    }
+
+    #[test]
+    fn a_thumpers_worm_comes_for_its_fedaykin_who_rides_it_through_the_sand_then_walks_again() {
+        let terrain = open_ground();
+        let mut units = fedaykin_on_sand();
+        toggle_deploy(&mut units, terrain);
+        units[0].worm_ride = WormRide::Thumping {
+            left: 0.5,
+            signed: true,
+        };
+        advance(&mut units, terrain, &[0], 0.6);
+        let rider = units[0];
+        assert_eq!(
+            (rider.role, rider.kind, rider.id),
+            (Role::WormRider, UnitKind::Vehicle, 7)
+        );
+        assert!(rider.selected, "still his");
+        assert_eq!(rider.health, 10000.0);
+        assert_eq!(rider.going(), Going::Burrowing);
+        assert!(
+            !Terrain::open_rock().can_go(rider.going(), rider.x, rider.z),
+            "sand only"
+        );
+        assert!(!rider.can_be_deviated() && !rider.can_be_leeched());
+        // Its ride over, he is a Fedaykin again where it sank.
+        advance(&mut units, terrain, &[0], RIDE_SECONDS);
+        assert_eq!(
+            (units[0].role, units[0].kind),
+            (Role::FrAdvFremen, UnitKind::Infantry)
+        );
+        assert_eq!(units[0].worm_ride, WormRide::Off);
+        assert_eq!(units[0].health, units[0].max_health());
+    }
+
+    #[test]
+    fn an_idle_worm_rider_wanders_off_over_the_sand() {
+        let terrain = open_ground();
+        let mut units = fedaykin_on_sand();
+        units[0].selected = false;
+        become_role(&mut units[0], Role::WormRider);
+        units[0].worm_ride = WormRide::Riding(0.0);
+        let start = (units[0].x, units[0].z);
+        advance(&mut units, terrain, &[0], 0.04);
+        assert_ne!(units[0].destination, start, "off somewhere");
     }
 }

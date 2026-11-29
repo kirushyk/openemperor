@@ -757,6 +757,8 @@ pub fn bullet_of(unit: &Unit) -> Bullet {
         // `IMADVSardaukarKnife` stabs with `Stab_B`.
         (Role::ImAdvSardaukar, WeaponKind::Laser) => Some(Bullet::new(300, Laser, 50).laser()),
         (Role::ImAdvSardaukar, WeaponKind::Pistol) => Some(Bullet::new(1000, Stab, 34)),
+        // A worm rider bites with its `WormRiderGun`'s `Worm_b`.
+        (Role::WormRider, WeaponKind::Bullet) => Some(Bullet::new(1000, Heat, 100)),
         // Its `IXProjectorTurretGun` fires `LMG_B`.
         (Role::IxProjector, WeaponKind::Bullet) => Some(Bullet::new(219, Lmg, 30)),
         (Role::OrKobra, WeaponKind::Cannon) => {

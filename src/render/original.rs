@@ -278,6 +278,7 @@ const MODELS: &[(Role, Option<Faction>, &str)] = {
         (Role::ImSardaukar, None, "Units\\IM_Sardaukar_H0.xbf"),
         (Role::ImAdvSardaukar, None, "Units\\im_advsardaukar_h0.xbf"),
         (Role::TlLeech, None, "Units\\tl_leech_h0.xbf"),
+        (Role::WormRider, None, "Units\\worm_h0.xbf"),
         (Role::TlContaminator, None, "Units\\TL_Contaminator_H0.xbf"),
         (Role::IxInfiltrator, None, "Units\\IX_Infiltrator_H0.xbf"),
         (Role::GuMaker, None, "Units\\GU_Maker_H0.xbf"),

@@ -148,7 +148,7 @@ we have no upgrades yet (TASK-16). The drop ship is called in, not built.
 | Sardaukar | IMDropShip | — | | | |
 | Fremen | FRFremen | Fremen Warrior: unseen until it fires, with a sniper's rifle | FRCamp | Fremen Camp | Barracks |
 | Fremen | FRADVFremen | Fremen Fedaykin: unseen until it fires, with the weaker, shorter sonic wave (`SoundInf_B`, 5 tiles) | FRCamp (upgraded) | Fremen Camp | Barracks |
-| Fremen | WormRider | — | | | |
+| Fremen | WormRider | Worm Rider: deployed on sand, a Fedaykin's thumper calls a worm after 100 and up to 2100 updates, its sign showing 100 before; he rides it through the sand only, biting (`Worm_b`), for `WormRiderLifespan` (40 s), then walks again where it sank | — | | |
 | Guild | GUMaker | Guild Maker: lobs a heavy shell far off | GUPalace | Guild Palace | Factory |
 | Guild | GUNIABTank | NIAB Tank: an electrical bolt; deployed, a portal to anywhere | GUPalace (upgraded) | Guild Palace | Factory |
 

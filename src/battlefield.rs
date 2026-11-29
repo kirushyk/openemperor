@@ -114,6 +114,9 @@ impl Ground {
     /// Whether it can be gone over this way: cliffs only in the air, the rock with its stairs
     /// on foot too.
     fn lets(self, going: Going) -> bool {
+        if going == Going::Burrowing {
+            return self == Ground::Sand;
+        }
         match self {
             Ground::Cliff | Ground::MapEdge => going == Going::Flying,
             Ground::InfRock => going != Going::Driving,
@@ -128,6 +131,8 @@ pub enum Going {
     OnFoot,
     Driving,
     Flying,
+    /// Through the sand, and only there, as a worm with its rider goes.
+    Burrowing,
 }
 
 /// The parts of a map's file the original keeps its map in, ahead of the map's shape: each a
@@ -173,7 +178,7 @@ pub struct Terrain {
     light: Light,
     /// Which grid points a route may go through, each way of going, worked out the first time
     /// it is needed.
-    walkable: [OnceLock<Vec<bool>>; 3],
+    walkable: [OnceLock<Vec<bool>>; 4],
     /// How high its highest and lowest grid points are, worked out the first time asked.
     span: OnceLock<(f32, f32)>,
 }

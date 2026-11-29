@@ -194,7 +194,10 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
   at its `Speed` to its `MaxRange` and hurts each unit it goes through once, by its shot's
   `Damage`, friends by `FriendlyDamageAmount`. Its width, half a tile beyond touching, is ours:
   the rules give none, and how GAME.EXE spreads a continuous shot's damage over time was not
-  traced. The Fedaykin's thumper and worm riding are not done (TASK-230).
+  traced.
+- **The worm rider** comes and goes in place of its Fedaykin, the same unit. Not done: the
+  worm's rising and sinking runs (GAME.EXE waits for them), the thumper's own look and sound,
+  and GAME.EXE's retry when the worm has no room to come up; ours always has.
 - **The leech** feeds and breeds as GAME.EXE's (0x488b6e, 0x55ec80). Not done: the leech's
   mark on its vehicle (`?~~2{LEECH}`), the warnings the player hears of a unit taken, and a
   leech dying once its side is beaten.

@@ -434,9 +434,12 @@ briefing and the new units screen of `NEWUNITS.INI`. Not like the original yet:
 Surface worms, worms from below and their wormsigns follow the original's worm manager
 (`units::Worms`). Not done yet:
 
-- **Fremen worm riders** and Fremen calling a worm (task 182).
-- **Shooting a worm**: units neither fire on a surface worm by themselves nor can be told to,
-  so its health only goes down by the rules if something else hurts it.
+- **Shooting a worm**: a surface worm has a body among the units (`Role::SurfaceWorm`), as
+  the original's worm is a unit, nobody's: everyone fires on it by themselves and can be sent
+  at it, and what hurts the body hurts the worm, which goes below once under the rules'
+  `SurfaceWormDisappearHealth` (25%). Its armour is our guess, `None`, the rules giving it
+  none; whether the original's units fire on it unprompted, as ours do, was not traced
+  (GAME.EXE's side relations, 0x53b480). Worms from below, `CanDie = FALSE`, cannot be hurt.
 - **What a worm eats leaves no wreck or body** in the original; ours die as if shot.
 - **The surface worm's wormsign trail**: its timings beyond the one-in-30 chance each update
   are a guess.

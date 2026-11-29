@@ -3022,6 +3022,10 @@ fn seen_by(game: &Game, view: &battlefield::View, unit: &Unit) -> Seen {
 }
 
 fn draw_unit(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
+    // A sandworm's body is drawn as the worm.
+    if unit.role == Role::SurfaceWorm {
+        return;
+    }
     let seen = seen_by(game, view, unit);
     if let Some(theft) = unit.theft {
         // A vehicle's model stands on its y, however high it has been lifted.
@@ -5169,7 +5173,9 @@ fn draw_battle_minimap(canvas: &mut Canvas, game: &Game) {
     // A carryall bringing a harvester shows once it is over the map.
     let terrain = battlefield::terrain(game.battle_map);
     for unit in game.units.iter().filter(|u| {
-        game.shows(u)
+        // A worm's body is no unit of anyone's to mark.
+        u.role != Role::SurfaceWorm
+            && game.shows(u)
             && terrain.on_map(u.x, u.z)
             && (enemies_on_radar || !game.is_enemy_of_player(u))
     }) {

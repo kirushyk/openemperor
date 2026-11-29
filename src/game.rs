@@ -5175,8 +5175,10 @@ impl Game {
     /// Counts the dead, clears them away, and decides the battle if that ends it: it is won
     /// when no enemy of the player is left, and lost when the player has nothing left.
     fn settle_casualties(&mut self) {
-        // A replica that has faded away is simply gone.
-        self.units.retain(|u| u.alive || !u.is_replica());
+        // A replica that has faded away is simply gone, as is a worm's body: the worm goes
+        // below by itself.
+        self.units
+            .retain(|u| u.alive || !(u.is_replica() || u.role == Role::SurfaceWorm));
         let mut lost_names = Vec::new();
         let mut lost_speeches = Vec::new();
         // What leaves a crate behind leaves it where it stood, to lie there until found.
@@ -6229,7 +6231,10 @@ impl Game {
             }
         }
         self.combat.stir_tornados(terrain, dt);
+        self.worms.feel_bodies(&self.units);
         let news = self.worms.advance(&mut self.units, terrain, dt);
+        self.worms
+            .embody(&mut self.units, terrain, &mut self.next_unit_id);
         self.hear_worms(news);
         units::carry(&mut self.units, &mut self.carried, terrain, &self.teams, dt);
         if self.screen == Screen::InGame {
@@ -17525,5 +17530,47 @@ mod tests {
         };
         game.advance_world(0.04);
         assert_eq!(game.worms.signs.len(), signs + 1);
+    }
+
+    #[test]
+    fn a_tank_firing_on_a_surface_worm_wears_it_down_through_the_battle() {
+        let mut game = in_battle();
+        let tank = game
+            .units
+            .iter()
+            .position(|u| u.owner == 0 && u.kind == UnitKind::Vehicle);
+        let tank = game.units[tank.unwrap()];
+        // A worm by the tank, with nothing else around.
+        game.units.retain(|u| u.id == tank.id);
+        let terrain = battlefield::terrain(game.battle_map);
+        let mut worms = units::Worms::new(3);
+        worms
+            .surface
+            .push(units::SurfaceWorm::at(tank.x + 120.0, tank.z));
+        game.worms = worms;
+        game.worms
+            .embody(&mut game.units, terrain, &mut game.next_unit_id);
+        let body = game
+            .units
+            .iter()
+            .position(|u| u.role == Role::SurfaceWorm)
+            .unwrap();
+        let tank_at = game.units.iter().position(|u| u.id == tank.id).unwrap();
+        game.units[tank_at].selected = true;
+        units::order_attack(&mut game.units, body, &game.teams);
+        assert!(
+            game.units[tank_at].target.is_some(),
+            "it can be sent at a worm"
+        );
+        for _ in 0..50 {
+            game.advance_world(0.04);
+        }
+        assert!(
+            game.worms
+                .surface
+                .first()
+                .is_none_or(|w| w.health < units::SURFACE_WORM_HEALTH),
+            "hurt, or gone below"
+        );
     }
 }

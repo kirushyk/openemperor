@@ -632,7 +632,7 @@ const SCORES: [(&str, u32); 32] = [
 ];
 
 /// Every role but the palaces, which are one a house.
-const ALL_ROLES: [Role; 71] = [
+const ALL_ROLES: [Role; 72] = [
     Role::AtInfantry,
     Role::Scout,
     Role::AtSniper,
@@ -704,6 +704,7 @@ const ALL_ROLES: [Role; 71] = [
     Role::ImAdvSardaukar,
     Role::TlLeech,
     Role::WormRider,
+    Role::SurfaceWorm,
 ];
 
 /// Every kind there is: our roles, the props and scenery, and the extras.
@@ -1214,6 +1215,9 @@ pub enum Role {
     TlLeech,
     /// A Fedaykin riding the worm his thumper called: through the sand only, biting.
     WormRider,
+    /// The body of a sandworm going about on the surface, nobody's: what is fired at and
+    /// hurts it, as the original's `SurfaceWorm` is a unit. The worm itself goes its own way.
+    SurfaceWorm,
 }
 
 /// What a unit is made of, as the original's `[ArmourTypes]`, in its order: each warhead
@@ -1589,7 +1593,8 @@ impl Role {
             | Role::IxProjector
             | Role::AtSonicTank
             | Role::TlLeech
-            | Role::WormRider => UnitKind::Vehicle,
+            | Role::WormRider
+            | Role::SurfaceWorm => UnitKind::Vehicle,
             Role::AdvCarryall
             | Role::Carryall
             | Role::HkAdp
@@ -1654,6 +1659,7 @@ impl Role {
             Role::AtSonicTank => "Sonic Tank",
             Role::TlLeech => "Leech",
             Role::WormRider => "Worm Rider",
+            Role::SurfaceWorm => "Sandworm",
             Role::OrSaboteur => "Saboteur",
             Role::OrMortar => "Mortar Infantry",
             Role::AtTrike => "Sand Bike",
@@ -1749,6 +1755,7 @@ impl Role {
             Role::ImAdvSardaukar => WeaponKind::Laser,
             Role::TlLeech => WeaponKind::Leech,
             Role::WormRider => WeaponKind::Bullet,
+            Role::SurfaceWorm => WeaponKind::Unarmed,
             Role::TlContaminator => WeaponKind::Pistol,
             Role::GuMaker => WeaponKind::Mortar,
             Role::GuNiabTank | Role::IxProjector => WeaponKind::Bullet,
@@ -1847,6 +1854,7 @@ impl Role {
             Role::AtSonicTank => 2000.0,
             Role::TlLeech => 1000.0,
             Role::WormRider => 10000.0,
+            Role::SurfaceWorm => SURFACE_WORM_HEALTH,
             Role::IxProjector => 1000.0,
             Role::Prop(prop) => prop.health(),
             Role::Windtrap => 1500.0,
@@ -2009,7 +2017,7 @@ impl Role {
         match self {
             Role::Extra(extra) => extra.kind().armour,
             Role::HkFlamer | Role::ImSardaukar | Role::ImAdvSardaukar => Armour::Bpv,
-            Role::WormRider => Armour::None,
+            Role::WormRider | Role::SurfaceWorm => Armour::None,
             Role::FrFremen | Role::FrAdvFremen => Armour::Earplugs,
             _ if self.kind() == UnitKind::Infantry => Armour::None,
             Role::HkAssault
@@ -2122,7 +2130,7 @@ impl Role {
     pub fn build_seconds(self) -> f32 {
         match self {
             // Nobody makes one.
-            Role::Extra(_) | Role::WormRider => 0.0,
+            Role::Extra(_) | Role::WormRider | Role::SurfaceWorm => 0.0,
             Role::Scout => 3.0,
             Role::AtInfantry | Role::Engineer => 4.0,
             Role::HkFlamer | Role::OrChemical | Role::HkLightInf | Role::OrSaboteur => 5.0,
@@ -2181,7 +2189,7 @@ impl Role {
     /// What it costs to make, in credits, paid bit by bit while it is being made.
     pub fn cost(self) -> i32 {
         match self {
-            Role::Extra(_) => 0,
+            Role::Extra(_) | Role::SurfaceWorm => 0,
             Role::Scout => 40,
             Role::AtInfantry | Role::HkLightInf => 50,
             Role::HkFlamer | Role::OrChemical => 80,
@@ -2331,6 +2339,7 @@ impl Role {
         match self {
             Role::Prop(prop) => prop.is_incidental(),
             Role::Extra(extra) => extra.is_incidental(),
+            Role::SurfaceWorm => true,
             _ => false,
         }
     }
@@ -2577,7 +2586,8 @@ impl Role {
             | Role::Carryall
             | Role::AdvCarryall
             | Role::IxProjector
-            | Role::WormRider => CELL_SIDE * 1.5,
+            | Role::WormRider
+            | Role::SurfaceWorm => CELL_SIDE * SURFACE_WORM_SIZE / 2.0,
             Role::Refinery => 126.7,
             // Extras of the rules' `Size` 3, as big as a harvester.
             Role::Extra(extra)
@@ -2710,6 +2720,7 @@ impl Role {
             Role::OrAaTrooper => return "ORAATrooper".to_string(),
             Role::ImAdvSardaukar => return "IMADVSardaukar".to_string(),
             Role::WormRider => return "WormRider".to_string(),
+            Role::SurfaceWorm => return "SurfaceWorm".to_string(),
             _ => {}
         }
         let name = format!("{self:?}");
@@ -2808,7 +2819,8 @@ impl Role {
             | Role::IxProjector
             | Role::AtSonicTank
             | Role::TlLeech
-            | Role::WormRider => [1.0, 1.0, 1.0],
+            | Role::WormRider
+            | Role::SurfaceWorm => [1.0, 1.0, 1.0],
             Role::Prop(prop) => {
                 let (cols, rows) = prop.plot_size(house);
                 [
@@ -2967,7 +2979,8 @@ impl Role {
             | Role::IxProjector
             | Role::AtSonicTank
             | Role::TlLeech
-            | Role::WormRider => [1.0, 1.0, 1.0],
+            | Role::WormRider
+            | Role::SurfaceWorm => [1.0, 1.0, 1.0],
             Role::Windtrap => [1.0, 1.4, 1.0],
             // The plain block drawn for a building with no model of its own.
             Role::Starport => [2.2, 0.86, 1.824],
@@ -4004,7 +4017,10 @@ impl Unit {
         self.kind == UnitKind::Vehicle
             && !self.is_replica()
             && self.role != Role::GuMaker
-            && !matches!(self.role, Role::TlLeech | Role::WormRider)
+            && !matches!(
+                self.role,
+                Role::TlLeech | Role::WormRider | Role::SurfaceWorm
+            )
     }
 
     /// Turns it to fight for another side for the rules' `DeviateDuration`, as the deviator's
@@ -4077,7 +4093,10 @@ impl Unit {
             && self.altitude <= 0.0
             && self.leech.is_none()
             && !self.is_replica()
-            && !matches!(self.role, Role::TlLeech | Role::HkBuzzsaw | Role::WormRider)
+            && !matches!(
+                self.role,
+                Role::TlLeech | Role::HkBuzzsaw | Role::WormRider | Role::SurfaceWorm
+            )
     }
 
     /// Whether it is a projector's replica of a unit.
@@ -4134,6 +4153,7 @@ impl Unit {
             && other.id != self.id
             && matches!(other.kind, UnitKind::Vehicle | UnitKind::Infantry)
             && !other.is_replica()
+            && other.role != Role::SurfaceWorm
     }
 
     /// Whether a palace's superweapon has it in its power: its owner cannot tell it anything.
@@ -4808,7 +4828,10 @@ impl Unit {
     /// Whether its weapon can be turned on another unit of its own accord: an enemy's.
     /// What a palace's superweapon has in its power goes after nobody of its own accord.
     pub fn can_attack(&self, other: &Unit, teams: &[usize]) -> bool {
-        other.owner != NEUTRAL && !self.is_stricken() && self.can_attack_when_told(other, teams)
+        // A sandworm on the surface eats anyone's, and anyone's fire on it.
+        (other.owner != NEUTRAL || other.role == Role::SurfaceWorm)
+            && !self.is_stricken()
+            && self.can_attack_when_told(other, teams)
     }
 
     /// Whether it can be told to attack another unit: an enemy's, or one that is nobody's,
@@ -10471,6 +10494,8 @@ pub enum WormDoing {
 /// A sandworm going about on the surface, nobody's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SurfaceWorm {
+    /// The id of its body among the units, which is what is fired at, once it has one.
+    pub body: Option<u32>,
     pub x: f32,
     pub z: f32,
     pub heading: f32,
@@ -10484,6 +10509,25 @@ pub struct SurfaceWorm {
     goal: Option<(f32, f32)>,
     /// Updates until it can bite again.
     reload: u32,
+}
+
+impl SurfaceWorm {
+    /// A worm roaming here, whole, for its longest life.
+    #[cfg(test)]
+    pub fn at(x: f32, z: f32) -> Self {
+        SurfaceWorm {
+            body: None,
+            x,
+            z,
+            heading: 0.0,
+            health: SURFACE_WORM_HEALTH,
+            doing: WormDoing::Roaming,
+            since: 0.0,
+            life: SURFACE_WORM_LIFE.1,
+            goal: None,
+            reload: 0,
+        }
+    }
 }
 
 /// The worm come up from below, as its model plays out where it struck.
@@ -10602,6 +10646,56 @@ impl Worms {
         }
     }
 
+    /// Has each surface worm take what its body was hurt by since it was last given one: what
+    /// is fired at a worm hits its body.
+    pub fn feel_bodies(&mut self, units: &[Unit]) {
+        for worm in &mut self.surface {
+            let body = units.iter().find(|u| Some(u.id) == worm.body);
+            if let Some(body) = body {
+                worm.health = body.health.max(0.0).min(worm.health);
+            }
+        }
+    }
+
+    /// Gives each surface worm a body among the units where it is now, as hurt as it is, and
+    /// takes away those of worms gone below. A body is nobody's, and nothing else of it is drawn
+    /// but its health.
+    pub fn embody(&mut self, units: &mut Vec<Unit>, terrain: &Terrain, next_id: &mut u32) {
+        let bodies: Vec<u32> = self.surface.iter().filter_map(|w| w.body).collect();
+        units.retain(|u| u.role != Role::SurfaceWorm || bodies.contains(&u.id));
+        for worm in &mut self.surface {
+            let at = units.iter().position(|u| Some(u.id) == worm.body);
+            let index = match at {
+                Some(index) => index,
+                // Beaten, it is going below and has no more body to fire at.
+                None if worm.health <= 0.0 => continue,
+                None => {
+                    let role = Role::SurfaceWorm;
+                    let side = (NEUTRAL, TeamColor::Blue);
+                    place_unit(
+                        units,
+                        terrain,
+                        (worm.x, worm.z),
+                        role,
+                        role.weapon(),
+                        side,
+                        *next_id,
+                    );
+                    worm.body = Some(*next_id);
+                    *next_id += 1;
+                    units.len() - 1
+                }
+            };
+            let body = &mut units[index];
+            (body.x, body.z, body.heading) = (worm.x, worm.z, worm.heading);
+            body.y = terrain.height_at(worm.x, worm.z);
+            body.destination = (worm.x, worm.z);
+            body.health = worm.health;
+            body.heavy = false;
+            body.alive = worm.health > 0.0;
+        }
+    }
+
     /// The signs that came up since the last call, by number, for their sounds.
     pub fn take_heard(&mut self) -> Vec<usize> {
         std::mem::take(&mut self.heard)
@@ -10714,6 +10808,7 @@ impl Worms {
         let life = self.roll(most - least) + least;
         let heading = self.roll(360) as f32 * TAU / 360.0;
         self.surface.push(SurfaceWorm {
+            body: None,
             x: at.0,
             z: at.1,
             heading,
@@ -16485,6 +16580,7 @@ mod tests {
     fn worm_at(u: f32, v: f32, life: u32) -> Worms {
         let mut worms = Worms::new(7);
         worms.surface.push(SurfaceWorm {
+            body: None,
             x: (u + 0.5) * CELL_SIDE,
             z: (v + 0.5) * CELL_SIDE,
             heading: 0.0,
@@ -17090,5 +17186,48 @@ mod tests {
             assert_eq!(left, 0.0);
             assert_eq!(100_000 - money, terms.cost_of(role), "{difficulty:?}");
         }
+    }
+
+    #[test]
+    fn a_surface_worm_has_a_body_that_takes_what_hits_it_and_it_goes_below_beaten() {
+        let terrain = open_ground();
+        let mut worms = worm_at(100.0, 100.0, 5000);
+        let mut units = Vec::new();
+        let mut next_id = 1;
+        worms.embody(&mut units, terrain, &mut next_id);
+        let body = units[0];
+        assert_eq!(
+            (body.role, body.owner, body.health),
+            (Role::SurfaceWorm, NEUTRAL, 5000.0)
+        );
+        assert_eq!((body.x, body.z), (worms.surface[0].x, worms.surface[0].z));
+        assert_eq!(
+            body.radius() * 2.0 / CELL_SIDE,
+            SURFACE_WORM_SIZE,
+            "its Size"
+        );
+        assert!(body.role.is_incidental() && !body.role.counts_for_losing());
+        // Fired at, the worm is hurt; once its health is below the rules' 25%, it goes below.
+        units[0].health = 1000.0;
+        worms.feel_bodies(&units);
+        assert_eq!(worms.surface[0].health, 1000.0);
+        let mut tank = tank_on(0.0, 0.0, 0, 9);
+        tank.x += 3000.0;
+        let mut all = vec![tank];
+        worms.advance(&mut all, terrain, 0.04);
+        assert_eq!(worms.surface[0].doing, WormDoing::Sinking);
+    }
+
+    #[test]
+    fn everyone_fires_on_a_surface_worm_by_themselves_and_when_told() {
+        let terrain = open_ground();
+        let mut worms = worm_at(100.0, 100.0, 5000);
+        let mut units = Vec::new();
+        worms.embody(&mut units, terrain, &mut 1);
+        let mut tank = unit_at(units[0].x + 150.0, units[0].z, UnitKind::Vehicle);
+        (tank.role, tank.weapon, tank.owner) = (Role::HkAssault, WeaponKind::Cannon, 1);
+        assert!(tank.can_attack(&units[0], &[0, 1]), "by itself");
+        assert!(tank.can_attack_when_told(&units[0], &[0, 1]));
+        assert!(!units[0].can_be_deviated() && !units[0].can_be_leeched());
     }
 }

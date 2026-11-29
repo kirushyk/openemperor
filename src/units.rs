@@ -3302,8 +3302,12 @@ pub struct Unit {
     pub cooldown: f32,
     /// Seconds until a Devastator's rocket launcher, its second weapon, can fire again.
     pub rocket_reload: f32,
-    /// Seconds since a building last let out something it made, its door opening for it.
+    /// Seconds since a building last let out something it made, its door opening for it, or
+    /// since a palace last fired its superweapon.
     pub let_out: f32,
+    /// Seconds until a palace's superweapon is ready: infinite for anything else, and for a
+    /// palace with none to fire.
+    pub charge_left: f32,
     /// Height above the ground: 0 for all but aircraft.
     pub altitude: f32,
     pub x: f32,
@@ -4804,6 +4808,7 @@ impl Unit {
             cooldown: 0.0,
             rocket_reload: 0.0,
             let_out: f32::INFINITY,
+            charge_left: f32::INFINITY,
             altitude: kind.altitude(),
             x,
             y: 0.0,
@@ -4976,6 +4981,7 @@ fn place_unit(
         cooldown: 0.0,
         rocket_reload: 0.0,
         let_out: f32::INFINITY,
+        charge_left: f32::INFINITY,
         altitude: role.starting_altitude(),
         x,
         y: terrain.height_at(x, z),

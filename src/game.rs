@@ -3621,12 +3621,14 @@ impl Game {
             .height_at(x, z)
             .max(0.0);
         self.units[palace].let_out = 0.0;
+        let palace_index = palace;
         let palace = self.units[palace];
         self.combat
             .launch_superweapon(weapon, &palace, (x, ground, z));
         if let Some(charge) = self.recharges.get_mut(owner) {
             *charge = Some(weapon.charge_seconds());
         }
+        self.units[palace_index].charge_left = weapon.charge_seconds();
         if owner == 0 {
             self.announce(Speech::SuperweaponLaunched(weapon));
         } else if units::are_enemies(&self.teams, 0, owner) {
@@ -3652,6 +3654,7 @@ impl Game {
             let left = self.recharges[owner].unwrap_or(weapon.charge_seconds());
             let now = (left - dt).max(0.0);
             self.recharges[owner] = Some(now);
+            self.units[palace].charge_left = now;
             if owner == 0 {
                 if left > 0.0 && now <= 0.0 {
                     self.post_chat(format!("{} ready", weapon.name()));

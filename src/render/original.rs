@@ -319,6 +319,10 @@ const STAIN: &str = "deathhandhit2.tga";
 const WARHEAD: &str = "HK_warhead";
 /// The run of a palace's model that opens it to let its superweapon out.
 const MOVE_START: &str = "Move Start";
+/// The run of a model standing still.
+const STATIONARY: &str = "Stationary";
+/// The run of a palace's model that closes it again once its superweapon has gone.
+const MOVE_STOP: &str = "Move Stop";
 
 /// The original's models of the sandworms: the rules' `[SurfaceWorm]`, and `[BigWorm]`, which
 /// comes up from below.
@@ -2866,6 +2870,42 @@ pub(super) fn has_model(unit: &Unit) -> bool {
     shape_of(unit).is_some()
 }
 
+/// Which frame of its model a palace with a superweapon to fire is at: opening over its
+/// `Move Start` so as to be open just as its superweapon is ready, open, as its `Move` has it,
+/// until it fires, then closing over its `Move Stop`. A palace whose `Move Stop` is only its
+/// open frame, as the Harkonnen one, whose warhead has gone, stands again at once. None for
+/// anything else.
+fn palace_frame(shape: &Shape, unit: &Unit, played: usize) -> Option<usize> {
+    if !matches!(unit.role, Role::Palace(_)) || unit.is_under_construction() {
+        return None;
+    }
+    let find = |name: &str| {
+        shape
+            .sequences
+            .iter()
+            .find(|sequence| sequence.name == name)
+            .map(|sequence| sequence.ranges.as_slice())
+    };
+    let (start, hold, stop) = (find(MOVE_START)?, find(MOVE)?, find(MOVE_STOP)?);
+    let frames = |ranges: &[(usize, usize)]| ranges.iter().copied().map(length).sum::<usize>();
+    let since = unit.let_out * FRAMES_PER_SECOND;
+    if stop != hold && since < frames(stop) as f32 {
+        return once(stop, since as usize);
+    }
+    let left = unit.charge_left * FRAMES_PER_SECOND;
+    let opens = frames(start) as f32;
+    if left <= 0.0 {
+        Some(looped(hold, played))
+    } else if left < opens {
+        once(start, (opens - left) as usize)
+    } else {
+        Some(looped(
+            find(STATIONARY)?,
+            played + unit.id as usize * FRAMES_APART,
+        ))
+    }
+}
+
 /// Which frame of its model's animation a unit is at, by what it is doing and the time of the
 /// battle: its gun going up, a shot it has just fired, or one of its loops. A building goes
 /// round its loop standing; a tower stays at the first.
@@ -2892,6 +2932,9 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
             .unwrap_or(0);
     }
     let played = (time * FRAMES_PER_SECOND) as usize;
+    if let Some(frame) = palace_frame(shape, unit, played) {
+        return frame;
+    }
     if unit.kind == UnitKind::Building {
         // Letting out what it has made, it opens, holds open and shuts, as its model's runs
         // of moving have it: a barracks' or a factory's door, a flesh vat's birth.
@@ -4142,11 +4185,23 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
     let mut veils = Vec::new();
     let mut screens = Vec::new();
     let mut model = Model::new(canvas, body);
-    // A part shows if what it is in does, a set-up gun only once set up.
+    // A part shows if what it is in does, a set-up gun only once set up; a palace's warhead
+    // only once it is brought up for the next launch, not while the palace stands.
+    let standing = shape
+        .sequences
+        .iter()
+        .find(|sequence| sequence.name == STATIONARY)
+        .is_some_and(|sequence| {
+            sequence
+                .ranges
+                .iter()
+                .any(|&(first, last)| (first..=last).contains(&frame))
+        });
     let mut shown: Vec<bool> = Vec::with_capacity(shape.parts.len());
-    for part in &shape.parts {
+    for (at, part) in shape.parts.iter().enumerate() {
         let within = part.parent.is_none_or(|parent| shown[parent]);
-        shown.push(within && (set_up || !part.set_up));
+        let away = standing && shape.warhead == Some(at);
+        shown.push(within && (set_up || !part.set_up) && !away);
     }
     for ((part, world), _) in shape
         .parts
@@ -5211,6 +5266,65 @@ mod tests {
             within(frame(shape, &barracks, 1.0), run("Stationary")),
             "and shut"
         );
+    }
+
+    #[test]
+    fn a_palace_opens_just_before_its_superweapon_is_ready_and_closes_once_it_fires() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        for house in [Faction::Atreides, Faction::Harkonnen, Faction::Ordos] {
+            let mut palace = Unit::for_test(1000.0, 1000.0, UnitKind::Building);
+            palace.role = Role::Palace(house);
+            palace.constructing = 0.0;
+            let shape = shape_of(&palace).unwrap();
+            let run = |name: &str| {
+                shape
+                    .sequences
+                    .iter()
+                    .find(|s| s.name == name)
+                    .unwrap()
+                    .ranges[0]
+            };
+            let within =
+                |frame: usize, (first, last): (usize, usize)| (first..=last).contains(&frame);
+            let (first, last) = run(MOVE_START);
+            let opens = (last - first + 1) as f32 / FRAMES_PER_SECOND;
+            palace.charge_left = opens + 10.0;
+            assert!(
+                within(frame(shape, &palace, 1.0), run(STATIONARY)),
+                "{house:?}"
+            );
+            palace.charge_left = opens / 2.0;
+            assert!(
+                within(frame(shape, &palace, 1.0), run(MOVE_START)),
+                "{house:?}"
+            );
+            palace.charge_left = 0.0;
+            assert!(
+                within(frame(shape, &palace, 7.0), run(MOVE)),
+                "{house:?}: open, ready"
+            );
+            // Fired: it charges from empty again and closes, or stands at once.
+            palace.charge_left = 200.0;
+            palace.let_out = 0.1;
+            let closing = if house == Faction::Harkonnen {
+                STATIONARY
+            } else {
+                MOVE_STOP
+            };
+            assert!(
+                within(frame(shape, &palace, 1.0), run(closing)),
+                "{house:?}"
+            );
+            palace.let_out = 30.0;
+            assert!(
+                within(frame(shape, &palace, 1.0), run(STATIONARY)),
+                "{house:?}"
+            );
+        }
     }
 
     #[test]

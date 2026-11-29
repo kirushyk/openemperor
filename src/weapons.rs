@@ -165,15 +165,14 @@ impl Superweapon {
         updates / UPDATES_PER_SECOND
     }
 
-    /// How fast it goes from its palace to where it was sent, in world units a second: the
-    /// Death Hand's own `Speed` of 40 an update, `Hawk_B`'s of 16 and `Beserk_B`'s of 32.
-    pub fn speed(self) -> f32 {
-        let per_update = match self {
-            Superweapon::AtHawkWeapon => 16.0,
-            Superweapon::HkDeathHand => 40.0,
-            Superweapon::OrBeamWeapon => 32.0,
-        };
-        per_update * UPDATES_PER_SECOND
+    /// How long it takes from its palace to a place this far off: the Death Hand flies at its
+    /// own `Speed` of 40 an update; `Hawk_B` and `Beserk_B` are `Continuous`, as a sonic
+    /// tank's and a flame thrower's are, and reach where they were sent at once.
+    pub fn flight_seconds(self, away: f32) -> f32 {
+        match self {
+            Superweapon::HkDeathHand => away / (DEATH_HAND_SPEED * UPDATES_PER_SECOND),
+            Superweapon::AtHawkWeapon | Superweapon::OrBeamWeapon => 0.0,
+        }
     }
 
     /// How far round where it lands it does what it does: the radiation it leaves, for the
@@ -235,6 +234,8 @@ const DEATH_HAND_BLAST_RADIUS: f32 = 96.0;
 /// What the Death Hand leaves where it lands, its `DeathHandSplat`: its `Size` in squares, and
 /// its `Lifespan` and the `HomingDelay` it fades out over at the end of it, in updates.
 pub const DEATH_HAND_SPLAT_SIZE: f32 = 10.0;
+/// The Death Hand's `Speed` in the rules, in the original's coordinates an update.
+const DEATH_HAND_SPEED: f32 = 40.0;
 const DEATH_HAND_SPLAT_SECONDS: f32 = 1000.0 / UPDATES_PER_SECOND;
 const DEATH_HAND_SPLAT_FADE_SECONDS: f32 = 100.0 / UPDATES_PER_SECOND;
 /// The radiation the splat gives off each update while it lasts, its `DeathHandSplat_B`:
@@ -1272,32 +1273,38 @@ impl Launch {
     /// How long it takes from its palace to where it was sent, once out.
     fn flight_seconds(&self) -> f32 {
         let (dx, dz) = (self.to.0 - self.from.0, self.to.2 - self.from.2);
-        dx.hypot(dz) / self.weapon.speed()
+        self.weapon.flight_seconds(dx.hypot(dz))
     }
 
     /// Where the Death Hand's missile is now and which way it goes, as a unit vector, while
-    /// it is on its way: up out of its palace and over in an arc, as high in the middle as
-    /// half the way is long, down onto where it was sent.
+    /// it is on its way: straight up out of its palace's tube, over in an arc as high in the
+    /// middle as half the way is long, and straight down onto where it was sent.
     pub fn missile(&self) -> Option<(Point, Point)> {
         if self.weapon != Superweapon::HkDeathHand {
             return None;
         }
-        let flown = self.age;
         let seconds = self.flight_seconds();
-        if flown >= seconds {
+        if self.age >= seconds {
             return None;
         }
-        let share = flown / seconds.max(f32::EPSILON);
+        let t = self.age / seconds.max(f32::EPSILON);
         let (from, to) = (self.from, self.to);
-        let along = (to.0 - from.0).hypot(to.2 - from.2);
-        let rise = along / 2.0;
+        let (dx, dy, dz) = (to.0 - from.0, to.1 - from.1, to.2 - from.2);
+        // Each end's handle stands this high over it, which takes the middle half the way up.
+        let lift = dx.hypot(dz) * 2.0 / 3.0;
+        let along = t * t * (3.0 - 2.0 * t);
         let at = (
-            from.0 + (to.0 - from.0) * share,
-            from.1 + (to.1 - from.1) * share + 4.0 * rise * share * (1.0 - share),
-            from.2 + (to.2 - from.2) * share,
+            from.0 + dx * along,
+            from.1 + dy * along + 3.0 * t * (1.0 - t) * lift,
+            from.2 + dz * along,
         );
-        let climb = to.1 - from.1 + 4.0 * rise * (1.0 - 2.0 * share);
-        let way = (to.0 - from.0, climb, to.2 - from.2);
+        // Straight up or down at its ends, still facing the way it goes over the ground.
+        let over = (6.0 * t * (1.0 - t)).max(1e-4);
+        let way = (
+            dx * over,
+            dy * over + 3.0 * (1.0 - 2.0 * t) * lift,
+            dz * over,
+        );
         Some((at, direction_to((0.0, 0.0, 0.0), way)))
     }
 }
@@ -5469,11 +5476,15 @@ mod tests {
         // Out at once at its Speed of 40 an update: 2000 away is two seconds.
         run(&mut combat, &mut units, 0.1);
         let (at, way) = combat.launches[0].missile().expect("on its way");
-        assert!(way.1 > 0.0 && way.0 > 0.0, "climbing away over: {way:?}");
+        assert!(
+            way.1 > 0.95 && way.0 > 0.0,
+            "straight up out of its tube: {way:?}"
+        );
+        assert!(at.0 < 20.0 && at.1 > palace.y, "{at:?}");
         assert!(at.0 > 0.0 && at.0 < 200.0);
         run(&mut combat, &mut units, 1.0);
         let (at, _) = combat.launches[0].missile().expect("still on its way");
-        assert!((at.0 - 1100.0).abs() < 60.0, "over half the way: {at:?}");
+        assert!((at.0 - 1150.0).abs() < 60.0, "over half the way: {at:?}");
         assert!(at.1 > 400.0, "high over the middle: {at:?}");
         run(&mut combat, &mut units, 1.0);
         assert!(combat.launches.is_empty(), "down");
@@ -5565,14 +5576,8 @@ mod tests {
             let mut units = [palace, tank, tower, refinery, own, away];
             let mut combat = Combat::default();
             combat.launch_superweapon(weapon, &palace, (1000.0, 0.0, 2715.0));
-            let lands = 1000.0 / weapon.speed();
-            run(&mut combat, &mut units, lands - 0.1);
-            assert_eq!(
-                units[1].health,
-                units[1].max_health(),
-                "{weapon:?} on its way"
-            );
-            run(&mut combat, &mut units, 0.2);
+            // Continuous, it is there at once.
+            run(&mut combat, &mut units, 0.05);
             // 1000 by HEAT_W, less out to its BlastRadius of 128.
             assert!(units[1].health < units[1].max_health(), "{weapon:?}");
             assert_eq!(

@@ -1,9 +1,10 @@
 ---
 id: TASK-154
 title: Difficulty changes build time and cost as the rules say
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
+updated_date: '2026-11-29T23:01:00Z'
 labels: []
 dependencies: []
 ordinal: 154000
@@ -17,6 +18,12 @@ The rules give each kind EasyBuildTime/NormalBuildTime/HardBuildTime (file 0x21b
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The computer's sides build at the time and cost the chosen difficulty's rules give
-- [ ] #2 A test checks a kind's time and cost at each difficulty
+- [x] #1 The computer's sides build at the time and cost the chosen difficulty's rules give
+- [x] #2 A test checks a kind's time and cost at each difficulty
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+units::BuildTerms (time and cost shares) from the rules' Easy/Normal/HardBuildTime and BuildCost, which GAME.EXE reads as a pair, human then computer (0x529a90), and takes by a side's difficulty at side+0x898 (0x53c8b0, 0x53c930). BuildTerms::for_computer gives a computer side the other end from the player's pick, as the rules' comments have it. Strategy::terms, Game::build_terms; work_and_pay, paid_for, still_owed, work_on_making and the opponents' spending take them. The player keeps normal.
+<!-- SECTION:FINAL_SUMMARY:END -->

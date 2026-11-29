@@ -3739,10 +3739,12 @@ impl Game {
                 .get(owner - 1)
                 .map_or(0, |plan| plan.saving_for(&self.units));
             let money = self.money.get(owner).copied().unwrap_or(0);
-            let mut spare = money - saving - units::still_owed(&self.units, owner);
+            let terms = self.build_terms(owner);
+            let mut spare = money - saving - units::still_owed(&self.units, owner, terms);
             while standing < OPPONENT_UNITS_AT_MOST {
                 let affordable = |role: Role| {
-                    role.cost() <= spare && units::has_free_maker(&self.units, role, owner, None)
+                    terms.cost_of(role) <= spare
+                        && units::has_free_maker(&self.units, role, owner, None)
                 };
                 let refineries = has(&self.units, Role::Refinery);
                 let short = OPPONENT_ECONOMY.into_iter().find(|&(role, each)| {
@@ -3763,16 +3765,27 @@ impl Game {
                     }
                 };
                 units::start_making(&mut self.units, role, owner, None);
-                spare -= role.cost();
+                spare -= terms.cost_of(role);
                 standing += 1;
             }
         }
     }
 
+    /// How long a side takes to make things and what it pays: the player at the rules' own
+    /// figures, a computer's side by its plan's terms.
+    pub fn build_terms(&self, owner: usize) -> units::BuildTerms {
+        owner
+            .checked_sub(1)
+            .and_then(|i| self.strategies.get(i))
+            .map_or(units::BuildTerms::NORMAL, |plan| plan.terms)
+    }
+
     /// Moves along what every building is making, and lets out what is done.
     fn work_on_making(&mut self, dt: f32) {
         let terrain = battlefield::terrain(self.battle_map);
-        for maker in units::work_on_making(&mut self.units, &mut self.money, dt) {
+        let terms: Vec<units::BuildTerms> =
+            (0..self.money.len()).map(|o| self.build_terms(o)).collect();
+        for maker in units::work_on_making(&mut self.units, &mut self.money, dt, &terms) {
             let id = self.next_unit_id;
             let Some(new) = units::finish_making(&mut self.units, terrain, maker, id) else {
                 continue;
@@ -4144,7 +4157,8 @@ impl Game {
             && self.can_produce(role)
         {
             let dt = dt * units::work_pace(&self.units, 0);
-            let left = units::work_and_pay(role, left, dt, &mut self.money[0]);
+            let terms = self.build_terms(0);
+            let left = units::work_and_pay(role, left, dt, &mut self.money[0], terms);
             self.site = if left > 0.0 {
                 Site::Building(role, left)
             } else if role == Role::Wall {
@@ -5797,7 +5811,12 @@ impl Game {
                     BattleKind::Tutorial => OpponentKind::Defensive,
                     BattleKind::Campaign => OpponentKind::Competent,
                 };
-                Strategy::new(owner, kind)
+                let mut strategy = Strategy::new(owner, kind);
+                // The computer builds by the difficulty the player picked for a skirmish.
+                if self.battle_kind == BattleKind::Skirmish {
+                    strategy.terms = units::BuildTerms::for_computer(self.skirmish.difficulty);
+                }
+                strategy
             })
             .collect();
         self.combat = Combat::default();
@@ -6533,7 +6552,9 @@ impl Game {
                             self.call_off_wall();
                         } else if self.site_of(role) && self.site_house == house {
                             self.money[0] += match self.site {
-                                Site::Building(_, left) => units::paid_for(role, left),
+                                Site::Building(_, left) => {
+                                    units::paid_for(role, left, self.build_terms(0))
+                                }
                                 _ => role.cost(),
                             };
                             self.site = Site::Idle;

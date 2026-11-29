@@ -7,7 +7,7 @@
 
 use crate::battlefield::{Terrain, next_random};
 use crate::game::{Faction, OpponentKind};
-use crate::units::{self, Role, Unit};
+use crate::units::{self, BuildTerms, Role, Unit};
 use crate::weapons::WeaponKind;
 
 /// Seconds between one look at the battle and the next.
@@ -79,6 +79,8 @@ pub struct Strategy {
     pub building: Option<(Role, f32)>,
     /// What its chances are drawn from.
     random: u32,
+    /// How long it takes to make things and what it pays, for the battle's difficulty.
+    pub terms: BuildTerms,
 }
 
 impl Strategy {
@@ -98,6 +100,7 @@ impl Strategy {
             first_attack_in,
             building: None,
             random: owner as u32 * 2 + 1,
+            terms: BuildTerms::NORMAL,
         }
     }
 
@@ -142,7 +145,7 @@ impl Strategy {
             }
         };
         let dt = dt * units::work_pace(units, owner);
-        let left = units::work_and_pay(role, left, dt, money);
+        let left = units::work_and_pay(role, left, dt, money, self.terms);
         self.building = Some((role, left));
         if left > 0.0 {
             return None;
@@ -189,8 +192,12 @@ impl Strategy {
     /// next one it will build. It keeps that much back from its army.
     pub fn saving_for(&self, units: &[Unit]) -> i32 {
         match self.building {
-            Some((role, left)) => role.cost() - units::paid_for(role, left),
-            None => self.next_building(units).map_or(0, Role::cost),
+            Some((role, left)) => {
+                self.terms.cost_of(role) - units::paid_for(role, left, self.terms)
+            }
+            None => self
+                .next_building(units)
+                .map_or(0, |role| self.terms.cost_of(role)),
         }
     }
 

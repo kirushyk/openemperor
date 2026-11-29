@@ -5588,7 +5588,7 @@ pub fn cancel_making(
         }
         None => {
             if let Some((making, left)) = building.making {
-                *money += paid_for(making, left);
+                *money += paid_for(making, left, BuildTerms::NORMAL);
             }
             building.start_next();
         }
@@ -5596,17 +5596,62 @@ pub fn cancel_making(
     true
 }
 
+/// How long a side takes to make things and what it pays for them, as shares of their own
+/// build time and cost: the rules' `EasyBuildTime` to `HardBuildTime` and `EasyBuildCost` to
+/// `HardBuildCost` for its difficulty, as GAME.EXE takes a side's (0x53c8b0, 0x53c930).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BuildTerms {
+    pub time: f32,
+    pub cost: f32,
+}
+
+impl BuildTerms {
+    pub const NORMAL: BuildTerms = BuildTerms {
+        time: 1.0,
+        cost: 1.0,
+    };
+
+    /// A computer's side's terms when the player picks this difficulty: those of the other
+    /// end of the rules' figures, as their comments have it, "for the AI when the player
+    /// selects HARD" the easy ones, so that it gives a better fight.
+    pub fn for_computer(difficulty: crate::game::Difficulty) -> Self {
+        use crate::game::Difficulty;
+        let (time, cost) = match difficulty {
+            Difficulty::Easy => (125.0, 125.0),
+            Difficulty::Normal => (100.0, 100.0),
+            Difficulty::Hard => (75.0, 50.0),
+        };
+        BuildTerms {
+            time: time / 100.0,
+            cost: cost / 100.0,
+        }
+    }
+
+    /// What making this costs on these terms, and its own build time.
+    fn price(self, role: Role) -> (i32, f32) {
+        (
+            (role.cost() as f32 * self.cost).round() as i32,
+            role.build_seconds(),
+        )
+    }
+
+    /// What making this costs on these terms.
+    pub fn cost_of(self, role: Role) -> i32 {
+        self.price(role).0
+    }
+}
+
 /// How much of what it costs to make this has been paid with these seconds of it left: the
 /// share of the work done.
-pub fn paid_for(role: Role, left: f32) -> i32 {
-    paid_of((role.cost(), role.build_seconds()), left)
+pub fn paid_for(role: Role, left: f32, terms: BuildTerms) -> i32 {
+    paid_of(terms.price(role), left)
 }
 
 /// Works `dt` seconds more on making this, which needed `left` seconds more, paying for each
 /// bit of it out of `money` as it goes: the work stops where the money runs out. Returns the
-/// seconds still left.
-pub fn work_and_pay(role: Role, left: f32, dt: f32, money: &mut i32) -> f32 {
-    pay_as_it_goes((role.cost(), role.build_seconds()), left, dt, money)
+/// seconds still left. The work goes at the pace its side's terms give.
+pub fn work_and_pay(role: Role, left: f32, dt: f32, money: &mut i32, terms: BuildTerms) -> f32 {
+    pay_as_it_goes(terms.price(role), left, dt / terms.time, money)
 }
 
 /// What has been paid so far of something costing this much over this many seconds, with
@@ -5804,7 +5849,12 @@ pub fn work_on_upgrades(units: &mut [Unit], money: &mut [i32], dt: f32) -> Vec<u
 
 /// Counts down what every building is making, paid for from each owner's `money`. Returns the
 /// buildings done with theirs.
-pub fn work_on_making(units: &mut [Unit], money: &mut [i32], dt: f32) -> Vec<usize> {
+pub fn work_on_making(
+    units: &mut [Unit],
+    money: &mut [i32],
+    dt: f32,
+    terms: &[BuildTerms],
+) -> Vec<usize> {
     let paces: Vec<f32> = (0..money.len()).map(|o| work_pace(units, o)).collect();
     let mut done = Vec::new();
     for (i, unit) in units.iter_mut().enumerate().filter(|(_, u)| u.alive) {
@@ -5813,7 +5863,8 @@ pub fn work_on_making(units: &mut [Unit], money: &mut [i32], dt: f32) -> Vec<usi
         };
         let dt = dt * paces[unit.owner];
         if let Some((role, left)) = &mut unit.making {
-            *left = work_and_pay(*role, *left, dt, money);
+            let terms = terms.get(unit.owner).copied().unwrap_or(BuildTerms::NORMAL);
+            *left = work_and_pay(*role, *left, dt, money, terms);
             if *left <= 0.0 {
                 done.push(i);
             }
@@ -5823,15 +5874,20 @@ pub fn work_on_making(units: &mut [Unit], money: &mut [i32], dt: f32) -> Vec<usi
 }
 
 /// What an owner has still to pay for what their buildings are making and have waiting.
-pub fn still_owed(units: &[Unit], owner: usize) -> i32 {
+pub fn still_owed(units: &[Unit], owner: usize, terms: BuildTerms) -> i32 {
     units
         .iter()
         .filter(|u| u.alive && u.owner == owner)
         .map(|u| {
-            let making = u
-                .making
-                .map_or(0, |(role, left)| role.cost() - paid_for(role, left));
-            let waiting: i32 = u.queue.iter().flatten().map(|role| role.cost()).sum();
+            let making = u.making.map_or(0, |(role, left)| {
+                terms.cost_of(role) - paid_for(role, left, terms)
+            });
+            let waiting: i32 = u
+                .queue
+                .iter()
+                .flatten()
+                .map(|&role| terms.cost_of(role))
+                .sum();
             making + waiting
         })
         .sum()
@@ -13069,9 +13125,9 @@ mod tests {
         assert_eq!(units[barracks].making.unwrap().0, Role::Scout);
 
         let seconds = Role::Scout.build_seconds();
-        assert!(work_on_making(&mut units, &mut [100_000; 8], seconds / 2.0).is_empty());
+        assert!(work_on_making(&mut units, &mut [100_000; 8], seconds / 2.0, &[]).is_empty());
         assert_eq!(
-            work_on_making(&mut units, &mut [100_000; 8], seconds / 2.0),
+            work_on_making(&mut units, &mut [100_000; 8], seconds / 2.0, &[]),
             [barracks]
         );
         let new = finish_making(&mut units, open_ground(), barracks, 50).unwrap();
@@ -13088,6 +13144,7 @@ mod tests {
             &mut units,
             &mut [100_000; 8],
             Role::AtSniper.build_seconds(),
+            &[],
         );
         finish_making(&mut units, open_ground(), barracks, 51).unwrap();
         assert_eq!(units[barracks].making, None, "nothing left");
@@ -13111,7 +13168,7 @@ mod tests {
         let mut made = Vec::new();
         for id in 0..order.len() as u32 {
             let role = units[barracks].making.unwrap().0;
-            work_on_making(&mut units, &mut [100_000; 8], role.build_seconds());
+            work_on_making(&mut units, &mut [100_000; 8], role.build_seconds(), &[]);
             let new = finish_making(&mut units, open_ground(), barracks, 50 + id).unwrap();
             made.push(units[new].role);
         }
@@ -13141,7 +13198,7 @@ mod tests {
         for role in order {
             start_making(&mut units, role, 0, None);
         }
-        work_on_making(&mut units, &mut [100_000; 8], 1.0);
+        work_on_making(&mut units, &mut [100_000; 8], 1.0, &[]);
         let left = units[barracks].making.unwrap().1;
 
         // From the middle of the queue, with what is being made carrying on.
@@ -15481,23 +15538,26 @@ mod tests {
         let (cost, seconds) = (Role::Engineer.cost(), Role::Engineer.build_seconds());
         start_making(&mut units, Role::Engineer, 0, None);
         let mut money = [cost / 4];
-        work_on_making(&mut units, &mut money, seconds / 2.0);
+        work_on_making(&mut units, &mut money, seconds / 2.0, &[]);
         assert_eq!(money[0], 0, "it spends what there is");
         let left = units[barracks].making.unwrap().1;
         assert!(
             (left - seconds * 0.75).abs() < 0.01,
             "and gets that far: {left}"
         );
-        assert!(work_on_making(&mut units, &mut money, seconds).is_empty());
+        assert!(work_on_making(&mut units, &mut money, seconds, &[]).is_empty());
         assert_eq!(units[barracks].making.unwrap().1, left, "then it waits");
         money[0] = 10_000;
-        assert_eq!(work_on_making(&mut units, &mut money, seconds), [barracks]);
+        assert_eq!(
+            work_on_making(&mut units, &mut money, seconds, &[]),
+            [barracks]
+        );
         assert_eq!(
             money[0],
             10_000 - cost * 3 / 4,
             "the rest is paid as it goes on"
         );
-        assert_eq!(still_owed(&units, 0), 0);
+        assert_eq!(still_owed(&units, 0, BuildTerms::NORMAL), 0);
     }
 
     #[test]
@@ -15506,11 +15566,16 @@ mod tests {
         start_making(&mut units, Role::Engineer, 0, None);
         start_making(&mut units, Role::Scout, 0, None);
         let mut money = [10_000];
-        work_on_making(&mut units, &mut money, Role::Engineer.build_seconds() / 2.0);
+        work_on_making(
+            &mut units,
+            &mut money,
+            Role::Engineer.build_seconds() / 2.0,
+            &[],
+        );
         let paid = 10_000 - money[0];
         assert_eq!(paid, Role::Engineer.cost() / 2);
         let owed = Role::Engineer.cost() - paid + Role::Scout.cost();
-        assert_eq!(still_owed(&units, 0), owed);
+        assert_eq!(still_owed(&units, 0, BuildTerms::NORMAL), owed);
         assert!(cancel_making(
             &mut units,
             Role::Scout,
@@ -17003,5 +17068,27 @@ mod tests {
         let start = (units[0].x, units[0].z);
         advance(&mut units, terrain, &[0], 0.04);
         assert_ne!(units[0].destination, start, "off somewhere");
+    }
+
+    #[test]
+    fn a_computer_side_builds_by_the_rules_figures_for_the_difficulty_the_player_picked() {
+        use crate::game::Difficulty;
+        let role = Role::AtTrike;
+        let (cost, seconds) = (role.cost(), role.build_seconds());
+        for (difficulty, time, price) in [
+            (Difficulty::Easy, 1.25, 1.25),
+            (Difficulty::Normal, 1.0, 1.0),
+            (Difficulty::Hard, 0.75, 0.5),
+        ] {
+            let terms = BuildTerms::for_computer(difficulty);
+            assert_eq!(terms.cost_of(role), (cost as f32 * price).round() as i32);
+            let mut money = 100_000;
+            // Done just as its share of the build time goes by, and paid its share of the cost.
+            let left = work_and_pay(role, seconds, seconds * time * 0.999, &mut money, terms);
+            assert!(left > 0.0 && left < 0.01 * seconds, "{difficulty:?} {left}");
+            let left = work_and_pay(role, left, seconds * time * 0.002, &mut money, terms);
+            assert_eq!(left, 0.0);
+            assert_eq!(100_000 - money, terms.cost_of(role), "{difficulty:?}");
+        }
     }
 }

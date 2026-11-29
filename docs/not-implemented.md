@@ -203,6 +203,12 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
   leech dying once its side is beaten.
 - **The deviator** is built and fights as GAME.EXE's, but opponents never build one, nor
   use one as its own `AiUnitDeviator.cpp` would.
+- **Difficulty**: in a skirmish the computer's sides build at the rules' `EasyBuildTime` to
+  `HardBuildTime` and pay `EasyBuildCost` to `HardBuildCost` shares, the other end of them from
+  the player's pick, as the rules' comments say (Hard: 75% of the time, half the cost). GAME.EXE
+  takes the figures by each side's own difficulty (0x53c8b0); how it gives a computer's side
+  its difficulty was not traced. The player builds at the rules' own figures, and campaign
+  battles at normal. The AI's own `ai_difficulty.ini` is not read (TASK-158.3).
 - **The repair vehicle** heals by our own rate; the original's `RepairRate` is 12.
 - **By house**: the original gives the Harkonnen engineer 600 health (ours 400 for every
   house) and the Atreides outpost 100 (ours 2500). A deployed MCV keeps the MCV's 4500 rather

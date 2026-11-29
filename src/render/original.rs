@@ -13,9 +13,9 @@ use crate::fog::Fog;
 use crate::game::{CursorLook, Faction};
 use crate::platform::{NO_PICTURE, Vertex, WorldVertex};
 use crate::units::{
-    CrateKind, DUMP_SECONDS, EAT_SECONDS, Flight, Frigate, Gender, HARVESTER_LOAD, Harvest, Mark,
-    PORTAL_IN_SECONDS, PORTAL_OUT_SECONDS, Point, Prop, RisingWorm, Role, SurfaceWorm, Teleport,
-    Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
+    CrateKind, DUMP_SECONDS, Debris, EAT_SECONDS, Flight, Frigate, Gender, HARVESTER_LOAD, Harvest,
+    Mark, PORTAL_IN_SECONDS, PORTAL_OUT_SECONDS, Point, Prop, RisingWorm, Role, SurfaceWorm,
+    Teleport, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
 };
 use crate::weapons::{
     BODY_SECONDS, BODY_SINK_SECONDS, Body, DEATH_HAND_SPLAT_SIZE, Effect, Gun, Made, Noise,
@@ -910,6 +910,14 @@ const CRATES: [(CrateKind, &str); 4] = [
     (CrateKind::Infiltrator, "crates\\Crate_IX_Pod_H0.xbf"),
 ];
 
+/// The original's model of each of the rules' `[DebrisTypes]`: its art list's `Xaf`, read
+/// as the `.xbf` of that name in its debris folder, as the original reads it.
+const DEBRIS: [(Debris, &str); 3] = [
+    (Debris::Large, "debris\\debris.xbf"),
+    (Debris::Medium, "debris\\debris1.xbf"),
+    (Debris::Small, "debris\\debris2.xbf"),
+];
+
 /// The construction yard each house's MCV deploys into.
 const CONSTRUCTION_YARDS: [(Faction, &str); 3] = [
     (Faction::Atreides, "Buildings\\AT_conyard_H0.XbF"),
@@ -1675,6 +1683,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
     let names = names.chain(SCENERY.iter().map(|&(_, name)| name));
     let names = names.chain(EXTRAS.iter().map(|&(_, name)| name));
     let names = names.chain(CRATES.iter().map(|&(_, name)| name));
+    let names = names.chain(DEBRIS.iter().map(|&(_, name)| name));
     let names = names.chain(
         GUN_LOOKS
             .iter()
@@ -4013,6 +4022,34 @@ pub(super) fn draw_crate(canvas: &mut Canvas, kind: CrateKind, at: [f32; 3], tim
     true
 }
 
+/// Draws the original's model of a piece of debris of this kind, if it has been read, at a
+/// point with its ways [along, up, across].
+pub(super) fn draw_debris(
+    canvas: &mut Canvas,
+    debris: Debris,
+    at: [f32; 3],
+    ways: [[f32; 3]; 3],
+) -> bool {
+    let Some(shape) = DEBRIS
+        .iter()
+        .find(|&&(of, _)| of == debris)
+        .and_then(|&(_, name)| ORIGINAL.get()?.shapes.get(name))
+    else {
+        return false;
+    };
+    let body = Place::oriented(at, ways);
+    let posed = Posed {
+        body,
+        head: body,
+        frame: 0,
+        slid: 0.0,
+        worlds: pose(shape, 0.0, 0.0, 0),
+        set_up: true,
+    };
+    draw_posed(canvas, shape, &posed, [0.0; 3]);
+    true
+}
+
 /// Which frame of its model a tornado is at, this many seconds since it rose and before it is
 /// gone: rising for as long as its "Surface" plays, then sinking for as long as its "Sink"
 /// does, and in between going round its "Move" at this time of the battle.
@@ -4852,6 +4889,21 @@ mod tests {
         for (kind, _) in CRATES {
             let mut canvas = Canvas::default();
             assert!(draw_crate(&mut canvas, kind, [0.0; 3], 0.0), "{kind:?}");
+            assert!(!canvas.objects.is_empty(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn each_kind_of_debris_has_its_model_on_the_disc() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        let ways = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        for (kind, _) in DEBRIS {
+            let mut canvas = Canvas::default();
+            assert!(draw_debris(&mut canvas, kind, [0.0; 3], ways), "{kind:?}");
             assert!(!canvas.objects.is_empty(), "{kind:?}");
         }
     }

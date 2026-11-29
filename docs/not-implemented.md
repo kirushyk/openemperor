@@ -74,6 +74,13 @@ these is in the original's executable is in [game-exe.md](game-exe.md).
   (30 updates). After firing, units stay seen for 4 seconds, not the rules'
   `StealthDelayAfterFiring` of 10 updates. The rules make the Atreides sniper
   `StealthedWhenStill` too; ours goes invisible only with all three medals.
+- **Debris**: what is destroyed throws 10 pieces of its rules' `Debris` (its art list's
+  `Xaf`, `debris.xaf`, `debris1.xaf` or `debris2.xaf`, read as the `.xbf` of that name in
+  `debris\`), thrown and moved as the original's `debris.cpp` does (`0x4a15a0`, `0x4a1060`).
+  Not done yet: the smoke trail each kind's `MissileTrail` keys give it; a model's parts
+  whose names have `%` and no `#`, which the original throws off as pieces of their own
+  (`0x4fcab0`, through `0x4a1840`); and a bullet's `Debris`. Our own vehicles' triangles
+  still fly apart (`Shatter`) besides.
 
 ## Lights
 

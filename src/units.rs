@@ -2521,6 +2521,22 @@ impl Role {
         }
     }
 
+    /// The rules' `Debris` it throws when it is destroyed, its house's own if the houses' differ.
+    pub fn debris(self, house: Faction) -> Option<Debris> {
+        let ours = DEBRIS
+            .iter()
+            .filter_map(|&(name, debris)| Some((Role::named(name)?, debris)))
+            .filter(|&((role, _), _)| role == self);
+        let (mut first, mut own) = (None, None);
+        for ((_, of), debris) in ours {
+            first = first.or(Some(debris));
+            if of == house {
+                own = own.or(Some(debris));
+            }
+        }
+        own.or(first)
+    }
+
     /// What of ours the original's rules mean by this name, and whose: a construction yard is
     /// an MCV dug in, and the small windtrap our windtrap. A name with no house's letters in
     /// front is the Atreides'.
@@ -3084,6 +3100,179 @@ pub enum Target {
     /// By id: infantry attacking a vehicle with no other answer to it, to drive over.
     RunOver(u32),
 }
+
+/// Which of the rules' `[DebrisTypes]` a kind throws when it is destroyed, by its `Debris`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Debris {
+    Large,
+    Medium,
+    Small,
+}
+
+/// The rules' `Debris` of every kind of ours that has one, by the rules' name for it.
+const DEBRIS: [(&str, Debris); 161] = [
+    ("AKINDrKynes", Debris::Small),
+    ("AKINNoddingDonkey", Debris::Small),
+    ("AKINhungfigure", Debris::Small),
+    ("AKINhungfigure2", Debris::Small),
+    ("AKINhungfigure3", Debris::Small),
+    ("AKINhungfigure4", Debris::Small),
+    ("ATADP", Debris::Large),
+    ("ATADVCarryall", Debris::Large),
+    ("ATAPC", Debris::Medium),
+    ("ATBarracks", Debris::Medium),
+    ("ATConYard", Debris::Large),
+    ("ATFactory", Debris::Large),
+    ("ATFactoryFrigate", Debris::Large),
+    ("ATHanger", Debris::Medium),
+    ("ATHelipad", Debris::Medium),
+    ("ATINBrancastle", Debris::Small),
+    ("ATINHouse2", Debris::Small),
+    ("ATINHouse3", Debris::Small),
+    ("ATINHouse4", Debris::Small),
+    ("ATINStPauls", Debris::Small),
+    ("ATINSultan", Debris::Small),
+    ("ATMinotaurus", Debris::Large),
+    ("ATOrni", Debris::Medium),
+    ("ATOutpost", Debris::Medium),
+    ("ATPalace", Debris::Medium),
+    ("ATPillBox", Debris::Small),
+    ("ATRefinery", Debris::Large),
+    ("ATRepairUnit", Debris::Medium),
+    ("ATRocketTurret", Debris::Small),
+    ("ATSmWindtrap", Debris::Small),
+    ("ATStarport", Debris::Large),
+    ("ATTrike", Debris::Small),
+    ("BirdBuilding", Debris::Small),
+    ("CNINATTree", Debris::Small),
+    ("CNINATTree2", Debris::Small),
+    ("CNINATTree3", Debris::Small),
+    ("CNINATTree4", Debris::Small),
+    ("Carryall", Debris::Medium),
+    ("FRCamp", Debris::Small),
+    ("FakeHarvester", Debris::Large),
+    ("GPINSpotlight", Debris::Small),
+    ("GPSFXGreensmoke", Debris::Small),
+    ("GPSFXGreensmokeNL", Debris::Small),
+    ("GPSFXLavasmoke", Debris::Small),
+    ("GPSFXLavasmokeNL", Debris::Small),
+    ("GUMaker", Debris::Medium),
+    ("GUMegaCannon", Debris::Small),
+    ("GUNIABTank", Debris::Medium),
+    ("GUNIAP", Debris::Medium),
+    ("GUPalace", Debris::Large),
+    ("GURefinery", Debris::Large),
+    ("GUWormhead", Debris::Small),
+    ("GUbubble", Debris::Small),
+    ("GUpyramid", Debris::Small),
+    ("HKADP", Debris::Medium),
+    ("HKADVCarryall", Debris::Large),
+    ("HKAssault", Debris::Large),
+    ("HKBuzzsaw", Debris::Medium),
+    ("HKConYard", Debris::Large),
+    ("HKDevastator", Debris::Medium),
+    ("HKFactory", Debris::Medium),
+    ("HKFactoryFrigate", Debris::Large),
+    ("HKFlameTurret", Debris::Small),
+    ("HKGunTurret", Debris::Small),
+    ("HKGunship", Debris::Medium),
+    ("HKHelipad", Debris::Small),
+    ("HKINApartments", Debris::Small),
+    ("HKINGiediRef", Debris::Small),
+    ("HKINHouse", Debris::Small),
+    ("HKINHouse2", Debris::Small),
+    ("HKINHouse3", Debris::Small),
+    ("HKINHouse5", Debris::Small),
+    ("HKINHut", Debris::Small),
+    ("HKINMossPalace", Debris::Small),
+    ("HKINSultan", Debris::Small),
+    ("HKINTYower", Debris::Small),
+    ("HKINTennament", Debris::Small),
+    ("HKINTennament2", Debris::Small),
+    ("HKINTownhall", Debris::Small),
+    ("HKINTrafford", Debris::Small),
+    ("HKINTwafford", Debris::Small),
+    ("HKMissile", Debris::Medium),
+    ("HKOutpost", Debris::Medium),
+    ("HKPalace", Debris::Large),
+    ("HKRefinery", Debris::Large),
+    ("HKSmWindtrap", Debris::Medium),
+    ("HKStarport", Debris::Large),
+    ("HLINElectricVent", Debris::Small),
+    ("HLINLighGate", Debris::Small),
+    ("HLINMHut2", Debris::Small),
+    ("HLINOxygen", Debris::Small),
+    ("Harvester", Debris::Large),
+    ("IMBarracks", Debris::Small),
+    ("IMMonument", Debris::Small),
+    ("INBarrel1", Debris::Small),
+    ("INBarrel2", Debris::Small),
+    ("INBuggy", Debris::Medium),
+    ("INBuggyWreck", Debris::Small),
+    ("INCrash", Debris::Small),
+    ("INFRBiker", Debris::Medium),
+    ("INFRTent", Debris::Small),
+    ("INFRTent2", Debris::Small),
+    ("INGUJackelHouse", Debris::Small),
+    ("INHarvesterWreck", Debris::Small),
+    ("INHouse", Debris::Small),
+    ("INIMShed", Debris::Small),
+    ("INIMShed2", Debris::Small),
+    ("INIXDome", Debris::Small),
+    ("INIXTower", Debris::Small),
+    ("INIXTower2", Debris::Small),
+    ("INIXTransport", Debris::Medium),
+    ("INMartHouse", Debris::Small),
+    ("INMartHouse2", Debris::Small),
+    ("INMedicalVehicle", Debris::Medium),
+    ("INMedicalWreck", Debris::Small),
+    ("INPalace", Debris::Small),
+    ("INSandCrawler", Debris::Medium),
+    ("INSandCrawlerWreck", Debris::Small),
+    ("INStore", Debris::Small),
+    ("INStore2", Debris::Small),
+    ("INTLTransport", Debris::Medium),
+    ("INTLWalker", Debris::Medium),
+    ("INTLWindtrap", Debris::Small),
+    ("INWorkshop", Debris::Small),
+    ("IXInfiltrator", Debris::Small),
+    ("IXMegaCannon", Debris::Small),
+    ("IXProjector", Debris::Small),
+    ("IXRefinery", Debris::Large),
+    ("IXResCentre", Debris::Small),
+    ("IXTransport", Debris::Small),
+    ("IXWindtrap", Debris::Small),
+    ("MCV", Debris::Large),
+    ("ORADP", Debris::Medium),
+    ("ORADVCarryall", Debris::Large),
+    ("ORAPC", Debris::Medium),
+    ("ORConYard", Debris::Large),
+    ("ORDustScout", Debris::Small),
+    ("ORFactory", Debris::Large),
+    ("ORFactoryFrigate", Debris::Large),
+    ("ORGasTurret", Debris::Small),
+    ("ORHanger", Debris::Medium),
+    ("ORINBubbleHouse", Debris::Small),
+    ("ORINIndi", Debris::Small),
+    ("ORINTower", Debris::Small),
+    ("ORINTower2", Debris::Small),
+    ("ORLaserTank", Debris::Medium),
+    ("OROutpost", Debris::Medium),
+    ("ORPalace", Debris::Medium),
+    ("ORPopUpTurret", Debris::Small),
+    ("ORRefinery", Debris::Large),
+    ("ORSmWindtrap", Debris::Medium),
+    ("ORStarport", Debris::Large),
+    ("SMQuad", Debris::Medium),
+    ("SMStarport", Debris::Small),
+    ("Seaguls", Debris::Small),
+    ("StuntATADVCarryall", Debris::Large),
+    ("TLFleshVat", Debris::Small),
+    ("TLINGreenhouse", Debris::Small),
+    ("TLTransport", Debris::Small),
+    ("TLTurret", Debris::Small),
+    ("Whale", Debris::Small),
+];
 
 /// How a unit was last hurt, which is how a soldier dies if that kills it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -15268,6 +15457,25 @@ mod tests {
             Role::named("INMaleCiv").unwrap().0,
             Role::Civilian(Gender::Male)
         );
+    }
+
+    #[test]
+    fn each_kind_throws_the_debris_its_houses_rules_give() {
+        use Faction::*;
+        assert_eq!(Role::AtTrike.debris(Atreides), Some(Debris::Small));
+        assert_eq!(Role::Windtrap.debris(Atreides), Some(Debris::Small));
+        assert_eq!(Role::Windtrap.debris(Harkonnen), Some(Debris::Medium));
+        assert_eq!(
+            Role::Harvester.debris(Ordos),
+            Some(Debris::Large),
+            "one for all"
+        );
+        assert_eq!(Role::Mcv.debris(Harkonnen), Some(Debris::Large));
+        assert_eq!(Role::HkFlame.debris(Harkonnen), None);
+        assert_eq!(Role::AtInfantry.debris(Atreides), None);
+        for (name, _) in DEBRIS {
+            assert!(Role::named(name).is_some(), "{name}");
+        }
     }
 
     #[test]

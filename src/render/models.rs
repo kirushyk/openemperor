@@ -199,6 +199,16 @@ impl Place {
         }
     }
 
+    /// At a point, its own ways [along, up, across] these in the world.
+    pub(super) fn oriented(origin: [f32; 3], [along, up, across]: [[f32; 3]; 3]) -> Self {
+        Place {
+            origin,
+            along,
+            up,
+            across,
+        }
+    }
+
     /// Where the unit is up in the air, leaning with it into its turns, its model stretched to
     /// the original's size.
     pub fn in_air(unit: &Unit) -> Self {

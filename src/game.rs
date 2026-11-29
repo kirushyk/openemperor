@@ -5156,6 +5156,9 @@ impl Game {
             // Up in the air and not hit hard, it comes down in one piece. Otherwise it goes up
             // here, the harder it was hit past dead the more so.
             let overkill = unit.overkill();
+            if unit.wound != units::Wound::Eaten {
+                self.combat.throw_debris(unit);
+            }
             if unit.wound == units::Wound::Eaten {
                 // What a worm swallowed is gone whole, as the original takes it off the map.
             } else if unit.kind == UnitKind::Infantry {

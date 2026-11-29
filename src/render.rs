@@ -1781,6 +1781,12 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game) {
             models::draw_crate(canvas, (x, y, z));
         }
     }
+    for piece in &game.combat.debris {
+        let ((x, y, z), ways) = piece.place();
+        if game.sight_at(x, z) == Sight::Visible {
+            original::draw_debris(canvas, piece.debris, [x, y, z], ways);
+        }
+    }
     // A body reaches no farther than this from its first joint.
     const RAGDOLL_REACH: f32 = 67.88;
     let ragdolls: Vec<_> = game

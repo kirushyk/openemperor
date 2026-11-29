@@ -136,7 +136,7 @@ only that subsystem uses, and *Code* where the code refers to it.
 | Campaign reserves, AI turns | `Difficulty.txt` `0x1f1b18`, `MoveReserves` `0x1f1a14` | `0x8d95b`, `0x92f9c` | By chance | TASK-172 |
 | Reinforcements, retreat | `CReinforcements` `0x20e264`, `CRetreat` `0x20e6ac` | `0x123374`, `0x124973` | In part | TASK-173 |
 | Model effects | `FXDataHeader` `0x1c75c3`, `0x1f603c` | `0xb3bdf`, `0xb4376` | In part | TASK-174, TASK-129 |
-| Spice mounds, debris, scrap, splats | `SpiceMound.CPP` `0x22112c`, `debris.cpp` `0x1f4bf8`, `Splat.CPP` `0x22117c` | `0x141db6`, `0xa103c`, `0x143417` | None | TASK-175 |
+| Spice mounds, debris, scrap, splats | `SpiceMound.CPP` `0x22112c`, `debris.cpp` `0x1f4bf8`, `Splat.CPP` `0x22117c` | `0x141db6`, `0xa103c`, `0x143417` | Debris in part | TASK-175 |
 | Movies, splash, credits | `0x2214e8`, `0x1f90c8`, `0x2223c8` | `0xd6c3b`, `0x15ade5` | Movies play | TASK-176 |
 | Upgraded mini-house units | `UnitProjector.CPP` `0x222b2c`, `unitNiabTank.cpp` `0x222ad8` | `0x17024f`, `0x16e007` | None | TASK-16 |
 | The Emperor Worm | `unitBigWorm.cpp` `0x222760` | `0x166ee8` | None | TASK-34 |

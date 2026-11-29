@@ -9,9 +9,9 @@ use crate::game::{Faction, TeamColor};
 use std::f32::consts::{PI, TAU};
 
 use crate::units::{
-    Armour, BURNS_PAST, CANNON_HEIGHT, CANNON_SIDES, CONSTRUCTION_DOWN, CONSTRUCTION_UP, Point,
-    ROCKET_SIDES, Role, SMOKES_PAST, TUBE_HEIGHT, Target, UPDATES_PER_SECOND, Unit, UnitKind,
-    Wound, are_enemies, are_friends, distance, substeps, turn_between,
+    Armour, BURNS_PAST, CANNON_HEIGHT, CANNON_SIDES, CONSTRUCTION_DOWN, CONSTRUCTION_UP, Debris,
+    Point, ROCKET_SIDES, Role, SMOKES_PAST, TUBE_HEIGHT, Target, UPDATES_PER_SECOND, Unit,
+    UnitKind, Wound, are_enemies, are_friends, distance, substeps, turn_between,
 };
 
 /// A unit with nothing in range looks again this often, in seconds.
@@ -1087,6 +1087,112 @@ pub struct Shatter {
     pub age: f32,
 }
 
+/// How many pieces of its rules' `Debris` the original throws from a unit or a building
+/// whose health runs out.
+const DEBRIS_THROWN: usize = 10;
+/// The original's debris, in world units and degrees an update: how fast a piece is thrown,
+/// how far from straight up and how fast it spins at most, how much it is pulled down and
+/// slowed each update, how much of its speed down it keeps bouncing off the ground and how
+/// slow a bounce lets it lie, and how much of its spin it keeps each update.
+const DEBRIS_SPEED: (f32, f32) = (12.0, 50.0);
+const DEBRIS_TILT: u32 = 50;
+const DEBRIS_SPIN: (u32, u32) = (2, 8);
+const DEBRIS_GRAVITY: f32 = 2.0;
+const DEBRIS_DRAG: f32 = 0.07;
+const DEBRIS_BOUNCE: f32 = 0.1;
+const DEBRIS_RESTS_BELOW: f32 = 0.5;
+const DEBRIS_SPIN_KEPT: [f32; 2] = [0.9996, 0.9997];
+/// How long a piece flies at most, in updates: from the first for as many more.
+const DEBRIS_UPDATES: (u32, u32) = (10, 20);
+/// How near the ground a piece has come down on it, and how far above it it is put then.
+const DEBRIS_GROUNDED: f32 = 0.1;
+const DEBRIS_LIFTED: f32 = 0.2;
+
+/// A piece of debris thrown from something destroyed, tumbling as it flies, an update at a
+/// time as the original moves it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DebrisPiece {
+    pub debris: Debris,
+    /// Where it is, and where it was an update before.
+    at: Point,
+    before: Point,
+    /// Its own ways [along, up, across] in the world, and as they were an update before.
+    ways: [[f32; 3]; 3],
+    ways_before: [[f32; 3]; 3],
+    /// World units an update.
+    velocity: Point,
+    /// Degrees an update it turns about the world's x and about the world's up.
+    spin: [f32; 2],
+    /// Updates it has yet to fly.
+    left: u32,
+    /// Seconds since its last update.
+    since: f32,
+}
+
+impl DebrisPiece {
+    /// Where it is now and its ways [along, up, across], on its way from its last update to
+    /// the next.
+    pub fn place(&self) -> (Point, [[f32; 3]; 3]) {
+        let t = (self.since * UPDATES_PER_SECOND).min(1.0);
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let (a, b) = (self.before, self.at);
+        let ways =
+            [0, 1, 2].map(|w| [0, 1, 2].map(|i| mix(self.ways_before[w][i], self.ways[w][i])));
+        ((mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2)), ways)
+    }
+
+    /// One update of its flight. It is gone once its time is up, it is off the map, or it
+    /// has come down to bounce too slowly.
+    fn update(&mut self, terrain: &Terrain) -> bool {
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        let v = &mut self.velocity;
+        v.1 -= DEBRIS_GRAVITY;
+        *v = (
+            v.0 * (1.0 - DEBRIS_DRAG),
+            v.1 * (1.0 - DEBRIS_DRAG),
+            v.2 * (1.0 - DEBRIS_DRAG),
+        );
+        let (x, mut y, z) = (self.at.0 + v.0, self.at.1 + v.1, self.at.2 + v.2);
+        if !terrain.on_map(x, z) {
+            return false;
+        }
+        let ground = terrain.height_at(x, z);
+        if y < ground + DEBRIS_GROUNDED {
+            y = ground + DEBRIS_LIFTED;
+            if v.1 <= 0.0 {
+                v.1 *= -DEBRIS_BOUNCE;
+                if v.1 < DEBRIS_RESTS_BELOW {
+                    return false;
+                }
+            }
+        }
+        self.before = self.at;
+        self.ways_before = self.ways;
+        self.at = (x, y, z);
+        let [about_x, about_up] = self.spin.map(f32::to_radians);
+        self.ways = self
+            .ways
+            .map(|way| turn_about_up(turn_about_x(way, about_x), about_up));
+        self.spin = [0, 1].map(|i| self.spin[i] * DEBRIS_SPIN_KEPT[i]);
+        true
+    }
+}
+
+/// A way turned by an angle about the world's x.
+fn turn_about_x([x, y, z]: [f32; 3], angle: f32) -> [f32; 3] {
+    let (sin, cos) = angle.sin_cos();
+    [x, y * cos - z * sin, y * sin + z * cos]
+}
+
+/// A way turned by an angle about the world's up.
+fn turn_about_up([x, y, z]: [f32; 3], angle: f32) -> [f32; 3] {
+    let (sin, cos) = angle.sin_cos();
+    [x * cos + z * sin, y, z * cos - x * sin]
+}
+
 /// The joints of a fallen soldier, as `Ragdoll::joints` holds them.
 pub const RAGDOLL_HEAD: usize = 0;
 pub const RAGDOLL_CHEST: usize = 1;
@@ -1341,6 +1447,7 @@ pub struct Combat {
     pub ragdolls: Vec<Ragdoll>,
     pub bodies: Vec<Body>,
     pub shatters: Vec<Shatter>,
+    pub debris: Vec<DebrisPiece>,
     /// Where the next explosion's scatter comes from.
     random: u32,
     /// The palaces' superweapons on their way, the sights they show, and the radiation the
@@ -1693,6 +1800,48 @@ impl Combat {
         });
     }
 
+    /// Something whose health has run out throws the pieces of its rules' `Debris`, each up
+    /// and out its own way, as the original throws them.
+    pub fn throw_debris(&mut self, unit: &Unit) {
+        let Some(debris) = unit.role.debris(unit.house) else {
+            return;
+        };
+        let mut random = self.random | 1;
+        let mut whole = |below: u32| (next_random(&mut random) * below as f32) as u32;
+        for _ in 0..DEBRIS_THROWN {
+            let (slowest, fastest) = DEBRIS_SPEED;
+            let speed = slowest + whole(1 << 16) as f32 / 65536.0 * (fastest - slowest);
+            let left = DEBRIS_UPDATES.0 + whole(DEBRIS_UPDATES.1);
+            let tilt = (whole(2 * DEBRIS_TILT + 1) as f32 - DEBRIS_TILT as f32).to_radians();
+            let heading = (whole(359) as f32).to_radians();
+            let up = turn_about_up(turn_about_x([0.0, 1.0, 0.0], tilt), heading);
+            let along = turn_about_up([1.0, 0.0, 0.0], heading);
+            let across = [
+                along[1] * up[2] - along[2] * up[1],
+                along[2] * up[0] - along[0] * up[2],
+                along[0] * up[1] - along[1] * up[0],
+            ];
+            let spin = [(); 2].map(|_| {
+                let degrees = (DEBRIS_SPIN.0 + whole(DEBRIS_SPIN.1)) as f32;
+                if whole(2) == 1 { -degrees } else { degrees }
+            });
+            let at = (unit.x, unit.y + unit.altitude, unit.z);
+            let ways = [along, up, across];
+            self.debris.push(DebrisPiece {
+                debris,
+                at,
+                before: at,
+                ways,
+                ways_before: ways,
+                velocity: (up[0] * speed, up[1] * speed, up[2] * speed),
+                spin,
+                left,
+                since: 0.0,
+            });
+        }
+        self.random = random;
+    }
+
     /// Leaves a dead soldier's body, to die as it was wounded: burnt or gassed if that is what
     /// last hurt it, else blown up by an explosion that has only just gone off around it, and
     /// otherwise as it was last hurt. It lies where it
@@ -2002,6 +2151,16 @@ impl Combat {
         self.shatters.retain_mut(|shatter| {
             shatter.age += dt;
             shatter.age < SHATTER_SECONDS
+        });
+        self.debris.retain_mut(|piece| {
+            piece.since += dt;
+            while piece.since >= 1.0 / UPDATES_PER_SECOND {
+                piece.since -= 1.0 / UPDATES_PER_SECOND;
+                if !piece.update(terrain) {
+                    return false;
+                }
+            }
+            true
         });
         self.effects.retain_mut(|effect| {
             effect.age += dt;
@@ -4874,6 +5033,104 @@ mod tests {
         let mut combat = Combat::default();
         combat.advance(&mut units, &TEAMS, flat(), 0.1);
         assert!(!combat.particles.is_empty() && !combat.wisps.is_empty());
+    }
+
+    #[test]
+    fn what_is_destroyed_throws_ten_pieces_of_its_rules_debris_up_and_out() {
+        let mut combat = Combat::default();
+        let mut trike = Unit::for_test(640.0, 640.0, UnitKind::Vehicle);
+        trike.role = Role::AtTrike;
+        combat.throw_debris(&trike);
+        assert_eq!(combat.debris.len(), 10);
+        for piece in &combat.debris {
+            assert_eq!(piece.debris, Debris::Small);
+            assert_eq!(piece.at, (640.0, trike.y, 640.0));
+            let (x, y, z) = piece.velocity;
+            let speed = (x * x + y * y + z * z).sqrt();
+            assert!((11.99..=50.01).contains(&speed), "{speed}");
+            assert!(
+                y >= speed * 50f32.to_radians().cos() - 0.01,
+                "at most 50° from up"
+            );
+            assert!((10..30).contains(&piece.left));
+            for spin in piece.spin {
+                assert!((2.0..=9.0).contains(&spin.abs()), "{spin}");
+            }
+        }
+        let headings: Vec<_> = combat.debris.iter().map(|p| p.velocity.0).collect();
+        assert!(
+            headings.windows(2).any(|w| w[0] != w[1]),
+            "each its own way"
+        );
+
+        combat.debris.clear();
+        let mut flame = trike;
+        flame.role = Role::HkFlame;
+        combat.throw_debris(&flame);
+        assert!(combat.debris.is_empty(), "none in its rules");
+    }
+
+    #[test]
+    fn a_piece_of_debris_falls_and_slows_bounces_and_is_gone_once_it_lies_or_its_time_is_up() {
+        let terrain = Terrain::blank(40, 40);
+        let ways = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut piece = DebrisPiece {
+            debris: Debris::Large,
+            at: (640.0, 100.0, 640.0),
+            before: (640.0, 100.0, 640.0),
+            ways,
+            ways_before: ways,
+            velocity: (10.0, 0.0, 0.0),
+            spin: [2.0, 3.0],
+            left: 20,
+            since: 0.0,
+        };
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        assert!(piece.update(&terrain));
+        let (x, y, _) = piece.velocity;
+        assert!(near(x, 9.3) && near(y, -1.86), "{x} {y}");
+        assert!(near(piece.at.0, 649.3) && near(piece.at.1, 98.14));
+        assert_eq!(piece.left, 19);
+        assert!(near(piece.spin[0], 1.9992) && near(piece.spin[1], 2.9991));
+        let [along, up, _] = piece.ways;
+        assert!(
+            near(along[1], 0.0) && !near(along[0], 1.0),
+            "turned about up"
+        );
+        assert!(near(up[2].abs(), 2f32.to_radians().sin()), "and about x");
+
+        // Coming down hard it bounces up with a tenth of its speed.
+        piece.at.1 = 1.0;
+        piece.velocity = (0.0, -60.0, 0.0);
+        assert!(piece.update(&terrain));
+        assert!(near(piece.velocity.1, 5.766), "{}", piece.velocity.1);
+        assert!(near(piece.at.1, DEBRIS_LIFTED));
+        // Coming down slowly it lies there, and is gone.
+        piece.at.1 = 0.5;
+        piece.velocity = (0.0, -1.0, 0.0);
+        assert!(!piece.update(&terrain));
+        // As it is once its time is up, or it is off the map.
+        piece.at = (640.0, 100.0, 640.0);
+        piece.left = 0;
+        assert!(!piece.update(&terrain));
+        piece.left = 5;
+        piece.at.0 = -20.0;
+        assert!(!piece.update(&terrain));
+    }
+
+    #[test]
+    fn thrown_debris_is_gone_within_its_longest_flight() {
+        let mut combat = Combat::default();
+        let mut harvester = Unit::for_test(640.0, 640.0, UnitKind::Vehicle);
+        harvester.role = Role::Harvester;
+        combat.throw_debris(&harvester);
+        let mut units = Vec::new();
+        combat.advance(&mut units, &TEAMS, flat(), 0.5);
+        let (x, y, z) = combat.debris[0].place().0;
+        assert!(y > harvester.y && (x, z) != (640.0, 640.0), "on its way");
+        let longest = (DEBRIS_UPDATES.0 + DEBRIS_UPDATES.1) as f32 / UPDATES_PER_SECOND;
+        combat.advance(&mut units, &TEAMS, flat(), longest);
+        assert!(combat.debris.is_empty());
     }
 
     #[test]

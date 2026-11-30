@@ -4,7 +4,7 @@ title: General rules we don't use
 status: In Progress
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
-updated_date: '2026-11-30T13:00:00Z'
+updated_date: '2026-11-30T13:03:00Z'
 labels: []
 dependencies: []
 ordinal: 150000
@@ -29,4 +29,6 @@ GAME.EXE reads Rules.txt with a keyword table at file 0x20e79c-0x21ebc4 (333 rec
 Done (2026-11-30): building repair at RepairRate 12 per 10 updates for RepairCostPercent 50 (GAME.EXE default; 0x485880 pays RepairRate*Cost/MaxHealth*50%); selling was already SellCostPercent's default 50 (0x486f46). Cash with no spice as 0x53e3c0 (skirmish, per side, CashDeliveryWhenNoSpice*). GAME.EXE defaults from its rules constructor (0x525f0e..): SpiceValue 100 (rules 200), RepairRate 10 (rules 12), Repair/SellCostPercent 50. Left: SpiceValue's use (0x56b5e0, 0x4c66d7 unclear), FogRegrowRate, RearmRate, AdvCarryallPickupEnemyDelay, RepairTileRange, MaxBuildingPlacementTileDist, MinCarryTileDist, suppression, InfDamageRangeBonus, height bonus, BulletGravity, HarvReplacementDelay.
 
 HarvReplacementDelay (2026-11-30): a side's replacement harvester waits 1000 updates, run down each update by how many harvesters it lacks for its refineries and only while short, reset after each delivery, as 0x53b406/0x53ed9f; it was 60 s of being short.
+
+MaxBuildingPlacementTileDist (2026-11-30): a building may go up with one of its squares within 6 squares, either way across, of one of its owner's buildings' (0x595c90, called per square from 0x59613e); BUILD_REACH 5 empty squares between, it was 2.
 <!-- SECTION:NOTES:END -->

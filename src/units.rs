@@ -3263,8 +3263,10 @@ pub const MCV_DRILL_PIVOT: [f32; 2] = [1.0, 0.6];
 /// how far when work is over and they start to come down.
 pub const CONSTRUCTION_UP: f32 = 0.25;
 pub const CONSTRUCTION_DOWN: f32 = 0.75;
-/// How many empty squares may lie between a new building and the nearest of its owner's.
-pub const BUILD_REACH: i32 = 2;
+/// How many empty squares may lie between a new building and the nearest of its owner's: the
+/// rules' `MaxBuildingPlacementTileDist` of 6 squares from one of its squares to one of theirs,
+/// either way across (0x595c90).
+pub const BUILD_REACH: i32 = 5;
 /// How many places on a building going up are being welded at once.
 pub const WELD_POINTS: usize = 4;
 
@@ -13446,7 +13448,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_building_can_be_at_most_two_empty_squares_from_the_nearest_building() {
+    fn a_new_building_can_be_at_most_six_squares_from_the_nearest_building() {
         let mut tower = Unit::for_test(MAP_MIDDLE_X, 2715.0, UnitKind::Tower);
         tower.role = Role::AtRocketTurret;
         let mine = tower.plot().unwrap();
@@ -13459,16 +13461,17 @@ mod tests {
         };
         let near = |plot: Plot| is_near_building_of(&units, plot, 0);
         assert!(near(at(2, 0)), "right beside it");
-        assert!(near(at(4, 0)), "two empty squares between");
-        assert!(!near(at(5, 0)), "three is too far");
-        assert!(near(at(-4, 0)), "the other way too");
-        assert!(!near(at(-5, 0)));
+        // MaxBuildingPlacementTileDist: 6 squares from one of its squares to one of theirs.
+        assert!(near(at(7, 0)), "five empty squares between");
+        assert!(!near(at(8, 0)), "six is too far");
+        assert!(near(at(-7, 0)), "the other way too");
+        assert!(!near(at(-8, 0)));
         assert!(
-            near(at(0, 4)) && !near(at(0, 5)),
+            near(at(0, 7)) && !near(at(0, 8)),
             "and along the other axis"
         );
-        assert!(near(at(4, 4)), "any dimension counts, diagonally as well");
-        assert!(!near(at(5, 4)));
+        assert!(near(at(7, 7)), "any dimension counts, diagonally as well");
+        assert!(!near(at(8, 7)));
         assert!(
             !is_near_building_of(&units, at(2, 0), 1),
             "only its owner's"

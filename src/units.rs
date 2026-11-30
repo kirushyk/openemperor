@@ -352,8 +352,9 @@ const WINCH_SPEED: f32 = 135.8;
 /// stands far taller than other vehicles.
 const HANGS_BELOW: f32 = 27.15;
 const HARVESTER_HANGS_BELOW: f32 = 65.62;
-/// How long an enemy vehicle fights a carryall that has hold of it before it can be lifted.
-pub const STRUGGLE_SECONDS: f32 = 4.0;
+/// How long an enemy vehicle fights a carryall that has hold of it before it can be lifted: the
+/// rules' `AdvCarryallPickupEnemyDelay` of 60 updates, which GAME.EXE counts over it.
+pub const STRUGGLE_SECONDS: f32 = 60.0 / UPDATES_PER_SECOND;
 /// Radians it leans into the sharpest turn, and how quickly it gets there, per second.
 const MOST_BANK: f32 = 0.6;
 const BANK_RATE: f32 = 4.0;

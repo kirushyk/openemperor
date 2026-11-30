@@ -4,6 +4,7 @@ title: Script function F88 NewCrateStealth
 status: To Do
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
+updated_date: '2026-11-30T21:45:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-144
@@ -21,3 +22,9 @@ What the original does (case code at GAME.EXE file offset 0xf3387, 0x6e bytes; +
 - [ ] #1 The game does what the original's NewCrateStealth does, as described here, in whatever form fits our code (it need not be one function)
 - [ ] #2 A test runs a script that calls NewCrateStealth and checks the effect
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Crate pickup is 0x49f110 (crate.cpp): type at +0x80 switches via 0x49f47c: 0 cash (1000 or -[type+0x358]), 1 stealth (0x49f21e, 'StealthCrate' effect), 2 unit, 3 bomb (fires the type's +0x1a8 bullet, the rules' removed 'Resource'), 4 shroud (0x49f38c, 'UnShroudCrate', 0x4e6f60 on the finder's side), 5 (0x49f3e6). No mission script uses this one.
+<!-- SECTION:NOTES:END -->

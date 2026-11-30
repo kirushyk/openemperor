@@ -89,6 +89,9 @@ const EVENT_SIDE_ATTACKS_SIDE: u16 = 42;
 const EVENT_OBJECT_DESTROYED: u16 = 44;
 /// Plays a line of speech.
 const MESSAGE: u16 = 45;
+/// Puts down a crate at a place holding a unit of a kind, or money.
+const NEW_CRATE_UNIT: u16 = 86;
+const NEW_CRATE_CASH: u16 = 89;
 /// Shows the hint that units can be given to the other player among the battle's messages.
 const GIFTING_MESSAGE: u16 = 46;
 /// Shows the time a script counts down, in seconds, among the battle's messages, until it is
@@ -361,6 +364,8 @@ pub trait Battle {
     }
     /// Shows the hint that units can be given to the other player.
     fn gifting_message(&mut self) {}
+    /// Puts down a crate holding a unit of this kind, or with none, money.
+    fn new_crate(&mut self, _at: (f32, f32), _unit: Option<u16>) {}
     /// Whether a thing has hurt anything of a side's since the script last ran.
     fn attacked(&self, _thing: Option<u32>, _side: i32) -> bool {
         false
@@ -970,6 +975,16 @@ impl Script {
                     Piece::Function(EVENT_OBJECT_ATTACKS_SIDE) => {
                         Value::Number(i32::from(battle.attacked(at(0).thing(), number(1))))
                     }
+                    Piece::Function(NEW_CRATE_UNIT) => {
+                        if let Some(kind) = kind(1) {
+                            battle.new_crate(at(0).place(), Some(kind));
+                        }
+                        Value::Number(0)
+                    }
+                    Piece::Function(NEW_CRATE_CASH) => {
+                        battle.new_crate(at(0).place(), None);
+                        Value::Number(0)
+                    }
                     Piece::Function(GIFTING_MESSAGE) => {
                         battle.gifting_message();
                         Value::Number(0)
@@ -1383,6 +1398,29 @@ mod tests {
     }
 
     #[test]
+    fn a_script_puts_down_crates_of_money_or_of_a_unit() {
+        use Token::{Function as F, Kind};
+        let point = |n: &str| vec![F(GET_SCRIPT_POINT), text(&format!("({n})"))];
+        let lines = vec![
+            [
+                vec![F(NEW_CRATE_CASH), text("(")],
+                point("4"),
+                vec![text(")")],
+            ]
+            .concat(),
+            [
+                vec![F(NEW_CRATE_UNIT), text("(")],
+                point("6"),
+                vec![text(","), Kind(12), text(")")],
+            ]
+            .concat(),
+        ];
+        let mut battle = Written::default();
+        Script::new(&lines).run(&mut battle);
+        assert_eq!(battle.crates, [((4.0, 0.0), None), ((6.0, 0.0), Some(12))]);
+    }
+
+    #[test]
     fn a_side_can_shun_worms_and_draw_them_again() {
         use Token::Function as F;
         let lines = vec![
@@ -1511,6 +1549,7 @@ mod tests {
         gifting_hints: u32,
         /// Who hurt something of which side's.
         attacks: Vec<(u32, i32)>,
+        crates: Vec<((f32, f32), Option<u16>)>,
     }
 
     impl Battle for Written {
@@ -1526,6 +1565,9 @@ mod tests {
         }
         fn attacked(&self, thing: Option<u32>, side: i32) -> bool {
             thing.is_some_and(|thing| self.attacks.contains(&(thing, side)))
+        }
+        fn new_crate(&mut self, at: (f32, f32), unit: Option<u16>) {
+            self.crates.push((at, unit));
         }
         fn constructed(&self, side: i32, kind: Option<u16>) -> Option<u32> {
             let found = self

@@ -1,9 +1,10 @@
 ---
 id: TASK-144.8
 title: Script function F86 NewCrateUnit
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
+updated_date: '2026-11-30T21:45:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-144
@@ -18,6 +19,12 @@ What the original does (case code at GAME.EXE file offset 0xf332f, 0x58 bytes; +
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The game does what the original's NewCrateUnit does, as described here, in whatever form fits our code (it need not be one function)
-- [ ] #2 A test runs a script that calls NewCrateUnit and checks the effect
+- [x] #1 The game does what the original's NewCrateUnit does, as described here, in whatever form fits our code (it need not be one function)
+- [x] #2 A test runs a script that calls NewCrateUnit and checks the effect
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+NewCrateUnit(pos, kind) puts down a crate holding a unit of that kind (Gift::Unit) for 400 s, the rules' [Crate] Lifespan of 10000 updates; it looks like a money crate. Test a_script_puts_down_crates_of_money_or_of_a_unit.
+<!-- SECTION:FINAL_SUMMARY:END -->

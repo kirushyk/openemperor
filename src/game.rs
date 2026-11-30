@@ -363,6 +363,11 @@ const HARVESTER_REPLACEMENT_SECONDS: f32 = 1000.0 / units::UPDATES_PER_SECOND;
 /// one, in steps of the least.
 const CRATE_SECONDS: f32 = 40.0;
 const CRATE_LASTS: f32 = 60.0;
+/// How long a crate a script puts down lies before it is gone, the rules' `[Crate]` `Lifespan`
+/// of 10000 updates, and what one of money holds: GAME.EXE's 1000 for a crate whose kind
+/// gives no `CrateGiftObject`, as the script's plain `Crate` does not (0x49f445).
+const SCRIPT_CRATE_LASTS: f32 = 10_000.0 / units::UPDATES_PER_SECOND;
+const SCRIPT_CRATE_MONEY: i32 = 1000;
 const CRATES_AT_MOST: usize = 6;
 const CRATE_MONEY: (i32, i32) = (250, 1500);
 
@@ -2375,6 +2380,25 @@ impl mission::Battle for Game {
 
     fn attacked(&self, thing: Option<u32>, side: i32) -> bool {
         thing.is_some_and(|thing| self.script_attacks.contains(&(thing, side)))
+    }
+
+    fn new_crate(&mut self, (x, z): (f32, f32), unit: Option<u16>) {
+        let gift = match unit {
+            Some(kind) => {
+                let Some((role, _)) = campaign::kind_name(kind).and_then(Role::named) else {
+                    return;
+                };
+                units::Gift::Unit(role)
+            }
+            None => units::Gift::Money(SCRIPT_CRATE_MONEY),
+        };
+        self.crates.push(units::Crate {
+            x,
+            z,
+            kind: units::CrateKind::Money,
+            gift,
+            left: SCRIPT_CRATE_LASTS,
+        });
     }
 
     fn gifting_message(&mut self) {
@@ -10574,6 +10598,28 @@ mod tests {
         game.script = Some(Script::new(&[]));
         game.run_script(1.0);
         assert_eq!(game.delivered(0), None, "gone once the script has run");
+    }
+
+    #[test]
+    fn a_scripts_cash_crate_pays_a_thousand_to_whoever_reaches_it() {
+        use mission::Battle;
+        let mut game = in_battle();
+        game.skirmish.crates = false;
+        let finder = game
+            .units
+            .iter()
+            .find(|u| u.owner == 0 && matches!(u.kind, UnitKind::Infantry | UnitKind::Vehicle))
+            .unwrap();
+        let at = (finder.x, finder.z);
+        let before = game.player_money();
+        game.new_crate(at, None);
+        assert_eq!(
+            game.crates.last().unwrap().left,
+            400.0,
+            "the rules' Lifespan"
+        );
+        game.drop_crates(0.05);
+        assert_eq!(game.player_money(), before + 1000);
     }
 
     #[test]

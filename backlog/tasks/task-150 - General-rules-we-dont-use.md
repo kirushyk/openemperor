@@ -4,7 +4,7 @@ title: General rules we don't use
 status: In Progress
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
-updated_date: '2026-11-30T21:27:00Z'
+updated_date: '2026-11-30T21:28:00Z'
 labels: []
 dependencies: []
 ordinal: 150000
@@ -43,4 +43,6 @@ HeightRangeBonus/HeightBonusLevel1/2 (2026-11-30): 0x4c3920 counts levels from t
 RearmRate: 0x442f7b, on a pad, every RearmRate ticks of the game's clock each weapon gets a shot back (0x551020). Ours: a shot every 50 updates from landing.
 
 AdvCarryallPickupEnemyDelay: 0x442ddb counts [unit+0x274] up to it while the advanced carryall holds an enemy (0x597750) before lifting; ours STRUGGLE_SECONDS = 60 updates.
+
+FogRegrowRate: 0x4e61c0, when [[0x7c86dc]+0x4a] is set, every FogRegrowRate ticks one of 16 sides in turn (counter [this+0x54]) runs 0x4e6f90 over its 2-bit-a-cell grid: a cell at 0 becomes 1 if any of its four neighbours has bit 1 set (off the map counts as set). Which state the bits are and what sets 0x4a not made out; not done.
 <!-- SECTION:NOTES:END -->

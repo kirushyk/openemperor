@@ -7569,8 +7569,9 @@ fn run_down_the_near(units: &mut [Unit], teams: &[usize]) {
 
 /// Sends repair vehicles with nothing to do to the nearest hurt friend close by.
 fn rush_to_the_hurt(units: &mut [Unit], teams: &[usize]) {
-    /// How far off a repair vehicle notices a friend that is hurt.
-    const NOTICES: f32 = 543.1;
+    /// How far off a repair vehicle notices a friend that is hurt: the rules'
+    /// `RepairTileRange` of 10 tiles, as GAME.EXE's looks for the nearest within it (0x5706f0).
+    const NOTICES: f32 = 10.0 * CELL_SIDE;
     for i in 0..units.len() {
         let unit = units[i];
         if unit.weapon != WeaponKind::Repair
@@ -14426,7 +14427,8 @@ mod tests {
         fixer.role = Role::AtRepairUnit;
         fixer.weapon = WeaponKind::Repair;
         fixer.id = 1;
-        let mut hurt = unit_at(MAP_MIDDLE_X + 362.0, 2263.0, UnitKind::Vehicle);
+        // Within the rules' RepairTileRange of 10 tiles.
+        let mut hurt = unit_at(MAP_MIDDLE_X + 288.0, 2263.0, UnitKind::Vehicle);
         hurt.id = 2;
         hurt.health = hurt.max_health() - 30.0;
         hurt.weapon = WeaponKind::Unarmed;

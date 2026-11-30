@@ -74,6 +74,10 @@ const SIDE_OBJECT_COUNT: u16 = 37;
 /// Whether a side's units have got where they were sent, or all left the map they were told
 /// to leave.
 const SIDE_AI_DONE: u16 = 38;
+/// Whether something of a side's was finished since the script last ran, of any kind or of
+/// one, putting it into the variable given first.
+const EVENT_OBJECT_CONSTRUCTED: u16 = 40;
+const EVENT_OBJECT_TYPE_CONSTRUCTED: u16 = 41;
 /// Whether a side attacked another this update: taken as whether it has lost any of what the
 /// script gave it; the tutorial asks it of the player and its enemy's wave, to tell a wave
 /// fought from one only the worm met.
@@ -346,6 +350,11 @@ pub trait Battle {
     fn count(&self, _side: i32, _kind: u16) -> i32 {
         0
     }
+    /// The first thing of a side's, and of a kind if one is given, finished since the script
+    /// last ran: a unit made, or a building put down.
+    fn constructed(&self, _side: i32, _kind: Option<u16>) -> Option<u32> {
+        None
+    }
     /// Where a thing is, if it is still there.
     fn place_of(&self, _thing: Option<u32>) -> Option<(f32, f32)> {
         None
@@ -555,12 +564,9 @@ impl Script {
                 }
                 _ if skipping.is_some() => {}
                 Statement::Set(variable, expression) => {
-                    let (variable, expression) = (*variable as usize, expression.clone());
+                    let (variable, expression) = (*variable, expression.clone());
                     let value = self.value(&expression, battle);
-                    if self.variables.len() <= variable {
-                        self.variables.resize(variable + 1, Value::Number(0));
-                    }
-                    self.variables[variable] = value;
+                    self.set(variable, value);
                 }
                 Statement::Do(expression) => {
                     self.value(&expression.clone(), battle);
@@ -568,6 +574,15 @@ impl Script {
                 Statement::Nothing => {}
             }
         }
+    }
+
+    /// Gives a variable a value.
+    fn set(&mut self, variable: u16, value: Value) {
+        let variable = usize::from(variable);
+        if self.variables.len() <= variable {
+            self.variables.resize(variable + 1, Value::Number(0));
+        }
+        self.variables[variable] = value;
     }
 
     fn value(&mut self, expression: &Expression, battle: &mut impl Battle) -> Value {
@@ -903,6 +918,23 @@ impl Script {
                     Piece::Function(SIDE_AI_DONE) => {
                         Value::Number(i32::from(battle.arrived(number(0))))
                     }
+                    Piece::Function(EVENT_OBJECT_CONSTRUCTED | EVENT_OBJECT_TYPE_CONSTRUCTED) => {
+                        let of_kind = if *callee == Piece::Function(EVENT_OBJECT_TYPE_CONSTRUCTED) {
+                            match kind(2) {
+                                Some(kind) => Some(kind),
+                                None => return Value::Number(0),
+                            }
+                        } else {
+                            None
+                        };
+                        let Some(thing) = battle.constructed(number(1), of_kind) else {
+                            return Value::Number(0);
+                        };
+                        if let Some(Expression::Variable(v)) = arguments.first() {
+                            self.set(*v, Value::Thing(Some(thing)));
+                        }
+                        Value::Number(1)
+                    }
                     Piece::Function(EVENT_SIDE_ATTACKS_SIDE) => {
                         Value::Number(i32::from(battle.has_lost(number(1))))
                     }
@@ -1203,6 +1235,49 @@ mod tests {
     }
 
     #[test]
+    fn a_thing_finished_is_handed_to_the_script_that_waits_for_its_side_or_kind() {
+        use Token::{Function as F, Keyword as K, Kind, Variable as V};
+        // if (F41(v1, 0, <kind 7>)) F54(v1, 250) endif; if (F40(v2, 3)) F54(v2, 100) endif
+        let lines = vec![
+            vec![
+                K(IF),
+                text("("),
+                F(EVENT_OBJECT_TYPE_CONSTRUCTED),
+                text("("),
+                V(1),
+                text(",0,"),
+                Kind(7),
+                text("))"),
+            ],
+            vec![F(OBJECT_SET_HEALTH), text("("), V(1), text(",250)")],
+            vec![K(ENDIF)],
+            vec![
+                K(IF),
+                text("("),
+                F(EVENT_OBJECT_CONSTRUCTED),
+                text("("),
+                V(2),
+                text(",3))"),
+            ],
+            vec![F(OBJECT_SET_HEALTH), text("("), V(2), text(",100)")],
+            vec![K(ENDIF)],
+        ];
+        let mut battle = Written {
+            constructed: vec![(0, 5, 40), (0, 7, 41), (2, 7, 42)],
+            ..Written::default()
+        };
+        Script::new(&lines).run(&mut battle);
+        assert_eq!(
+            battle.health,
+            [(Some(41), 250)],
+            "the player's of that kind, no other"
+        );
+        battle.constructed.push((3, 9, 43));
+        Script::new(&lines).run(&mut battle);
+        assert_eq!(battle.health[1..], [(Some(41), 250), (Some(43), 100)]);
+    }
+
+    #[test]
     fn a_side_can_shun_worms_and_draw_them_again() {
         use Token::Function as F;
         let lines = vec![
@@ -1323,9 +1398,18 @@ mod tests {
         alerts: Vec<(f32, f32)>,
         deployed: Vec<Option<u32>>,
         colors: Vec<(i32, i32)>,
+        /// What was finished: whose, of what kind, and which thing.
+        constructed: Vec<(i32, u16, u32)>,
     }
 
     impl Battle for Written {
+        fn constructed(&self, side: i32, kind: Option<u16>) -> Option<u32> {
+            let found = self
+                .constructed
+                .iter()
+                .find(|&&(of, is, _)| of == side && kind.is_none_or(|kind| kind == is));
+            found.map(|&(_, _, thing)| thing)
+        }
         fn now(&self) -> i32 {
             self.now
         }

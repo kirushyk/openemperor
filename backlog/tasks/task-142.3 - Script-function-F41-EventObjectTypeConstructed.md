@@ -1,9 +1,10 @@
 ---
 id: TASK-142.3
 title: Script function F41 EventObjectTypeConstructed
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
+updated_date: '2026-11-30T21:32:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-142
@@ -18,6 +19,12 @@ What the original does (case code at GAME.EXE file offset 0xf3021, 0xbe bytes; +
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The game does what the original's EventObjectTypeConstructed does, as described here, in whatever form fits our code (it need not be one function)
-- [ ] #2 A test runs a script that calls EventObjectTypeConstructed and checks the effect
+- [x] #1 The game does what the original's EventObjectTypeConstructed does, as described here, in whatever form fits our code (it need not be one function)
+- [x] #2 A test runs a script that calls EventObjectTypeConstructed and checks the effect
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Game keeps script_constructed, the ids of units off the line and buildings the player or a computer side puts down since the script last ran (saved; cleared after each run). Battle::constructed(side, kind) gives the first of a side's (counted as SideObjectCount counts) and kind; the interpreter stores it in the call's first variable and answers TRUE. Tests a_thing_finished_is_handed_to_the_script_that_waits_for_its_side_or_kind (mission) and what_comes_off_the_line_is_told_to_the_script_until_it_has_run (game). Walls are not recorded.
+<!-- SECTION:FINAL_SUMMARY:END -->

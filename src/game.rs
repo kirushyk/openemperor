@@ -765,6 +765,19 @@ impl Ally {
     }
 }
 
+/// Whether a thing is of a kind as the rules number their kinds: a construction yard is an
+/// MCV dug in.
+fn is_of_kind(unit: &Unit, kind: u16) -> bool {
+    let Some(name) = campaign::kind_name(kind) else {
+        return false;
+    };
+    let Some((role, _)) = Role::named(name) else {
+        return false;
+    };
+    let yard = name.ends_with(CONSTRUCTION_YARD);
+    unit.role == role && (role != Role::Mcv || unit.deployed == yard)
+}
+
 /// Moves one ally slot to its next choice, skipping the mini faction the other slot holds.
 fn cycle_ally(allies: &mut [Ally; 2], slot: usize) {
     let other = allies[1 - slot];
@@ -2353,26 +2366,22 @@ impl mission::Battle for Game {
     /// of nobody the script made and not nobody's; a construction yard is an MCV dug in, and an
     /// MCV one that is not.
     fn count(&self, side: i32, kind: u16) -> i32 {
-        let Some(name) = campaign::kind_name(kind) else {
-            return 0;
-        };
-        let Some((role, _)) = Role::named(name) else {
-            return 0;
-        };
-        let yard = name.ends_with(CONSTRUCTION_YARD);
-        let of_side = |unit: &Unit| match side {
-            0 => unit.owner == 0,
-            _ => {
-                self.script_side_of.contains(&(unit.id, side))
-                    || side == mission::SOMEONE_SIDE
-                        && self.script_side(unit).is_none()
-                        && unit.owner != units::NEUTRAL
-            }
-        };
-        let counted = self.units.iter().filter(|u| {
-            u.alive && u.role == role && (role != Role::Mcv || u.deployed == yard) && of_side(u)
-        });
+        let counted = self
+            .units
+            .iter()
+            .filter(|u| u.alive && is_of_kind(u, kind) && self.is_counted_for(u, side));
         counted.count() as i32
+    }
+
+    fn constructed(&self, side: i32, kind: Option<u16>) -> Option<u32> {
+        self.script_constructed.iter().copied().find(|&id| {
+            self.units.iter().any(|u| {
+                u.id == id
+                    && u.alive
+                    && kind.is_none_or(|kind| is_of_kind(u, kind))
+                    && self.is_counted_for(u, side)
+            })
+        })
     }
 
     fn scene(&mut self, playing: bool) {
@@ -2717,6 +2726,20 @@ impl Game {
         self.script_side_of.retain(|(id, _)| !gone.contains(id));
     }
 
+    /// Whether a thing counts as a script's side's when it asks after its things: the
+    /// player's own for the player's, and for anyone's what is no script side's nor nobody's.
+    fn is_counted_for(&self, unit: &Unit, side: i32) -> bool {
+        match side {
+            0 => unit.owner == 0,
+            _ => {
+                self.script_side_of.contains(&(unit.id, side))
+                    || side == mission::SOMEONE_SIDE
+                        && self.script_side(unit).is_none()
+                        && unit.owner != units::NEUTRAL
+            }
+        }
+    }
+
     /// Whether a thing is on a script's side: the player's own for the player's.
     fn is_of_side(&self, unit: &Unit, side: i32) -> bool {
         if side == 0 {
@@ -2887,6 +2910,9 @@ pub struct Game {
     /// The script's sides told to go after another side's units, and which, for as long as
     /// they have any.
     script_hunting: Vec<(i32, i32)>,
+    /// What was finished since the script last ran, units made and buildings put down, for
+    /// its `EventObjectConstructed`.
+    script_constructed: Vec<u32>,
     /// The script's sides told to leave the map.
     script_leaving: Vec<i32>,
     /// The script's sides handed to the computer to run, by `SideAIControl` or any `SideAI`
@@ -3078,6 +3104,7 @@ impl Game {
             script_side_of: Vec::new(),
             script_enemies: Vec::new(),
             script_hunting: Vec::new(),
+            script_constructed: Vec::new(),
             script_leaving: Vec::new(),
             script_ai: Vec::new(),
             script_ordered: Vec::new(),
@@ -3863,6 +3890,7 @@ impl Game {
                 continue;
             };
             self.next_unit_id += 1;
+            self.script_constructed.push(id);
             if self.units[new].owner == 0 {
                 self.post_chat(format!("{} ready", self.units[new].name()));
                 self.announce(Speech::UnitReady);
@@ -4953,6 +4981,7 @@ impl Game {
         }
         if let Some((mut building, true)) = self.placing_preview() {
             building.constructing = units::CONSTRUCTION_SECONDS;
+            self.script_constructed.push(building.id);
             self.units.push(building);
             self.next_unit_id += 1;
             self.site = Site::Idle;
@@ -5570,6 +5599,7 @@ impl Game {
         self.script_side_of.clear();
         self.script_enemies.clear();
         self.script_hunting.clear();
+        self.script_constructed.clear();
         self.script_leaving.clear();
         self.script_ai.clear();
         self.script_ordered.clear();
@@ -5654,6 +5684,7 @@ impl Game {
             self.script_clock -= 1.0;
             self.script_updates += 1;
             script.run(self);
+            self.script_constructed.clear();
             for (side, quarry) in self.script_hunting.clone() {
                 self.go_hunting(side, quarry);
             }
@@ -6339,6 +6370,7 @@ impl Game {
                         if let Some(building) =
                             plan.grow(&mut self.units, terrain, money, dt, self.next_unit_id)
                         {
+                            self.script_constructed.push(building.id);
                             self.units.push(building);
                             self.next_unit_id += 1;
                         }
@@ -7282,7 +7314,7 @@ battle_state! {
         faction, skirmish, battle_map, camera, in_battle, pausable, battle_kind, teams, outcome,
         outcome_elapsed, killed, lost, campaign, mission, briefing, picked, units_shown, script,
         script_updates, scene_playing, script_frozen, script_clock, script_sides, script_random,
-        script_side_of, script_enemies, script_hunting, script_leaving, script_ai,
+        script_side_of, script_enemies, script_hunting, script_constructed, script_leaving, script_ai,
         script_ordered, script_teams, script_tips, script_colors, radar_given, radar_alert,
         frigate, worms, mission_lines, units, carried, following, site, site_house,
         opponent_random, placing_facing, wall_plan, start_random, home, strategies, combat,
@@ -10436,6 +10468,20 @@ mod tests {
         if matches!(action, Action::BuildCell(_)) {
             game.finish_all_making();
         }
+    }
+
+    #[test]
+    fn what_comes_off_the_line_is_told_to_the_script_until_it_has_run() {
+        use mission::Battle;
+        let mut game = in_battle();
+        let before = game.next_unit_id;
+        click_hud(&mut game, Action::BuildCell(0));
+        assert!(game.next_unit_id > before, "a soldier was made");
+        assert_eq!(game.constructed(0, None), Some(before));
+        assert_eq!(game.constructed(2, None), None, "not another side's");
+        game.script = Some(Script::new(&[]));
+        game.run_script(1.0);
+        assert_eq!(game.constructed(0, None), None, "seen once, then gone");
     }
 
     #[test]

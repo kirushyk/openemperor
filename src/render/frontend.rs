@@ -355,9 +355,15 @@ impl Scene {
 impl Scene {
     /// Its faces where they stand this many seconds on.
     fn posed(&self, time: f32) -> Vec<Face> {
+        self.posed_staying(time, false)
+    }
+
+    /// As `posed`, but if it `stays`, each part only turns where it ends its animation: the
+    /// sidebar's tab symbols' runs also carry them from their tabs to its middle and back.
+    fn posed_staying(&self, time: f32, stays: bool) -> Vec<Face> {
         let frames = time * FRAMES_PER_SECOND;
         let frame = frames as usize;
-        let mut faces = self.posed_at(|count| frame % count.max(1));
+        let mut faces = self.posed_at_staying(|count| frame % count.max(1), stays);
         // Only how far into its picture it has slid: a whole picture on looks the same.
         for face in &mut faces {
             let by = face.slide.map(|step| (step * frames).fract());
@@ -368,9 +374,18 @@ impl Scene {
 
     /// Its faces where they stand at the frame `frame` picks of each part's frames.
     fn posed_at(&self, frame: impl Fn(usize) -> usize) -> Vec<Face> {
+        self.posed_at_staying(frame, false)
+    }
+
+    fn posed_at_staying(&self, frame: impl Fn(usize) -> usize, stays: bool) -> Vec<Face> {
         let moved = self.moving.iter().flat_map(|part| {
-            let cycle = frame(part.animation.frames.len());
-            let pose = part.animation.at(cycle).map_or(IDENTITY, affine);
+            let frames = part.animation.frames.len();
+            let cycle = frame(frames);
+            let mut pose = part.animation.at(cycle).map_or(IDENTITY, affine);
+            if stays {
+                let end = part.animation.at(frames.saturating_sub(1));
+                pose[3] = end.map_or(IDENTITY, affine)[3];
+            }
             let world = times(&pose, &part.above);
             part.faces.iter().map(move |face| Face {
                 corners: face.corners.map(|corner| point(&world, corner)),
@@ -427,8 +442,8 @@ impl Scene {
     }
 
     /// As `draw_icon`, but posed this many seconds into its animation, if it is given one: as
-    /// the sidebar's tab symbols turn. It is fitted as it stands at the end, so that it keeps
-    /// its size as it turns.
+    /// the sidebar's tab symbols turn, each where it stands at the end. It is fitted as it
+    /// stands then, so that it keeps its place and size as it turns.
     pub(super) fn draw_icon_at(
         &self,
         vertices: &mut Vec<Vertex>,
@@ -441,7 +456,7 @@ impl Scene {
         let Front {
             faces, low, high, ..
         } = self.front();
-        let faces = time.map_or(faces, |time| self.posed(time));
+        let faces = time.map_or(faces, |time| self.posed_staying(time, true));
         let (right, up) = (0, 1);
         let (wide, tall) = (
             (high[right] - low[right]).max(SLIVER),

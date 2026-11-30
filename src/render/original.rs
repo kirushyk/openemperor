@@ -5929,6 +5929,37 @@ mod tests {
     }
 
     #[test]
+    fn the_tabs_symbols_turn_in_their_tabs_without_wandering_off() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        for symbol in [Symbol::Infantry, Symbol::Vehicles, Symbol::Buildings] {
+            for time in [0.0, 0.5, 1.0, 1.9, 2.5, 3.9] {
+                let mut vertices = Vec::new();
+                let at = (500.0, 400.0);
+                assert!(draw_turning_symbol(
+                    &mut vertices,
+                    symbol,
+                    at,
+                    60.0,
+                    1.0,
+                    Some(time)
+                ));
+                let mean = |of: fn(&Vertex) -> f32| {
+                    vertices.iter().map(of).sum::<f32>() / vertices.len() as f32
+                };
+                let (x, y) = (mean(|v| v.x), mean(|v| v.y));
+                assert!(
+                    (x - at.0).abs() < 20.0 && (y - at.1).abs() < 20.0,
+                    "{symbol:?} at {time}: ({x}, {y})"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_discs_hourglass_turns_over_where_the_pointer_is() {
         let disc = Path::new("/Volumes/EMPEROR1");
         let Some(original) = read_shapes(disc) else {

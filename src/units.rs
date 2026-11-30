@@ -3648,6 +3648,8 @@ pub struct Unit {
     pad: Option<Pad>,
     /// Seconds an invisible unit stays seen after it last fired.
     pub revealed: f32,
+    /// What last hurt it, until the battle has noted it for its script.
+    pub attacked_by: Option<u32>,
     /// Seconds one that goes invisible only standing still stays seen after it last moved.
     seen_moving: f32,
     /// Seconds a harvester has been eating the spot it stands on.
@@ -5307,6 +5309,7 @@ impl Unit {
             on_mission: false,
             pace: None,
             revealed: 0.0,
+            attacked_by: None,
             seen_moving: 0.0,
             eating: 0.0,
             on_inf_rock: false,
@@ -5486,6 +5489,7 @@ fn place_unit(
         on_mission: false,
         pace: None,
         revealed: 0.0,
+        attacked_by: None,
         seen_moving: 0.0,
         eating: 0.0,
         on_inf_rock: false,
@@ -11117,7 +11121,7 @@ crate::save::saved! {
     enum Projection { Appearing(a), Steady, Fading(a) }
     enum Target { Unit(a), Forced(a), Place(a, b), Rescue(a), RunOver(a) }
     enum Wound { Shot, BlownUp, Burnt, Gassed, RunOver, Eaten }
-    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, second_tube, tube_pitch, making, queue, gathering, salvo_fired, recoil, stride, bank, lean, wound, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, revealed, seen_moving, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
+    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, second_tube, tube_pitch, making, queue, gathering, salvo_fired, recoil, stride, bank, lean, wound, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, revealed, attacked_by, seen_moving, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
     struct Passenger { role, id, health, experience, house }
     enum Lift { Fetch { harvester, to }, Deliver { then_leaves }, Leave }
     enum Harvest { Idle, Seeking, Collecting, Returning, ToPad(a), Turning(a), Backing(a), Dumping(a) }

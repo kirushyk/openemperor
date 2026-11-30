@@ -2373,6 +2373,10 @@ impl mission::Battle for Game {
         counted.count() as i32
     }
 
+    fn attacked(&self, thing: Option<u32>, side: i32) -> bool {
+        thing.is_some_and(|thing| self.script_attacks.contains(&(thing, side)))
+    }
+
     fn gifting_message(&mut self) {
         if let Some(hint) = campaign::gift_hint() {
             self.post_chat(hint.to_string());
@@ -2736,6 +2740,22 @@ impl Game {
         self.script_side_of.retain(|(id, _)| !gone.contains(id));
     }
 
+    /// Notes for the script who has hurt something of which of its sides': the player's, and
+    /// each it has given the thing to.
+    fn note_attacks(&mut self) {
+        for unit in &mut self.units {
+            let Some(attacker) = unit.attacked_by.take() else {
+                continue;
+            };
+            if unit.owner == 0 {
+                self.script_attacks.push((attacker, 0));
+            }
+            let sides = self.script_side_of.iter().filter(|&&(id, _)| id == unit.id);
+            self.script_attacks
+                .extend(sides.map(|&(_, side)| (attacker, side)));
+        }
+    }
+
     /// Whether a thing counts as a script's side's when it asks after its things: the
     /// player's own for the player's, and for anyone's what is no script side's nor nobody's.
     fn is_counted_for(&self, unit: &Unit, side: i32) -> bool {
@@ -2925,6 +2945,9 @@ pub struct Game {
     script_constructed: Vec<u32>,
     /// The seconds a script's timer shows, while it shows one.
     script_timer: Option<i32>,
+    /// What hurt something of which script side's since the script last ran, for its
+    /// `EventObjectAttacksSide`.
+    script_attacks: Vec<(u32, i32)>,
     /// The script's sides told to leave the map.
     script_leaving: Vec<i32>,
     /// The script's sides handed to the computer to run, by `SideAIControl` or any `SideAI`
@@ -3118,6 +3141,7 @@ impl Game {
             script_hunting: Vec::new(),
             script_constructed: Vec::new(),
             script_timer: None,
+            script_attacks: Vec::new(),
             script_leaving: Vec::new(),
             script_ai: Vec::new(),
             script_ordered: Vec::new(),
@@ -5614,6 +5638,7 @@ impl Game {
         self.script_hunting.clear();
         self.script_constructed.clear();
         self.script_timer = None;
+        self.script_attacks.clear();
         self.script_leaving.clear();
         self.script_ai.clear();
         self.script_ordered.clear();
@@ -5699,6 +5724,7 @@ impl Game {
             self.script_updates += 1;
             script.run(self);
             self.script_constructed.clear();
+            self.script_attacks.clear();
             for (side, quarry) in self.script_hunting.clone() {
                 self.go_hunting(side, quarry);
             }
@@ -6339,6 +6365,7 @@ impl Game {
         units::board_apcs(&mut self.units);
         self.combat
             .advance(&mut self.units, &self.teams, terrain, dt);
+        self.note_attacks();
         for eye in units::release_eyes(&mut self.units, terrain, &mut self.next_unit_id) {
             self.combat.drop_bombs(&eye, terrain);
         }
@@ -7340,7 +7367,7 @@ battle_state! {
         faction, skirmish, battle_map, camera, in_battle, pausable, battle_kind, teams, outcome,
         outcome_elapsed, killed, lost, campaign, mission, briefing, picked, units_shown, script,
         script_updates, scene_playing, script_frozen, script_clock, script_sides, script_random,
-        script_side_of, script_enemies, script_hunting, script_constructed, script_timer, script_leaving, script_ai,
+        script_side_of, script_enemies, script_hunting, script_constructed, script_timer, script_attacks, script_leaving, script_ai,
         script_ordered, script_teams, script_tips, script_colors, radar_given, radar_alert,
         frigate, worms, mission_lines, units, carried, following, site, site_house,
         opponent_random, placing_facing, wall_plan, start_random, home, strategies, combat,
@@ -10508,6 +10535,24 @@ mod tests {
         game.script = Some(Script::new(&[]));
         game.run_script(1.0);
         assert_eq!(game.constructed(0, None), None, "seen once, then gone");
+    }
+
+    #[test]
+    fn what_hurt_the_players_things_is_told_to_the_script_until_it_has_run() {
+        use mission::Battle;
+        let mut game = in_battle();
+        let mine = game.units.iter().position(|u| u.owner == 0).unwrap();
+        game.units[mine].attacked_by = Some(4242);
+        game.note_attacks();
+        assert!(game.attacked(Some(4242), 0));
+        assert!(!game.attacked(Some(4242), 2), "not another side");
+        assert_eq!(game.units[mine].attacked_by, None, "noted once");
+        game.script = Some(Script::new(&[]));
+        game.run_script(1.0);
+        assert!(
+            !game.attacked(Some(4242), 0),
+            "gone once the script has run"
+        );
     }
 
     #[test]

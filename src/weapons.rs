@@ -3619,6 +3619,7 @@ fn harm(units: &mut [Unit], victim: usize, damage: f32, shooter: Shooter, teams:
     }
     let was_alive = units[victim].alive;
     hurt(&mut units[victim], damage);
+    units[victim].attacked_by = Some(shooter.id);
     if was_alive && !units[victim].alive && are_enemies(teams, shooter.owner, units[victim].owner) {
         let value = units[victim].role.score();
         if let Some(killer) = units.iter_mut().find(|u| u.alive && u.id == shooter.id) {
@@ -4075,6 +4076,11 @@ mod tests {
         assert!(units[0].range() > 271.5 && units[1].range() < 271.5);
         hit(&mut units, 1, WeaponKind::Rockets, attacker, &TEAMS);
         assert_eq!(units[1].target, Some(Target::Unit(units[0].id)));
+        assert_eq!(
+            units[1].attacked_by,
+            Some(units[0].id),
+            "noted for the script"
+        );
         units[0].weapon = WeaponKind::Unarmed;
         for _ in 0..600 {
             crate::units::advance(&mut units, flat(), &TEAMS, 0.05);

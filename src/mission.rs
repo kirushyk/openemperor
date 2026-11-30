@@ -78,6 +78,8 @@ const SIDE_AI_DONE: u16 = 38;
 /// one, putting it into the variable given first.
 const EVENT_OBJECT_CONSTRUCTED: u16 = 40;
 const EVENT_OBJECT_TYPE_CONSTRUCTED: u16 = 41;
+/// Whether a thing has hurt anything of a side's since the script last ran.
+const EVENT_OBJECT_ATTACKS_SIDE: u16 = 43;
 /// Whether a side attacked another this update: taken as whether it has lost any of what the
 /// script gave it; the tutorial asks it of the player and its enemy's wave, to tell a wave
 /// fought from one only the worm met.
@@ -358,6 +360,10 @@ pub trait Battle {
     }
     /// Shows the hint that units can be given to the other player.
     fn gifting_message(&mut self) {}
+    /// Whether a thing has hurt anything of a side's since the script last ran.
+    fn attacked(&self, _thing: Option<u32>, _side: i32) -> bool {
+        false
+    }
     /// Shows a count of seconds left among the battle's messages, or takes it away.
     fn timer(&mut self, _seconds: Option<i32>) {}
     /// The first thing of a side's, and of a kind if one is given, finished since the script
@@ -945,6 +951,9 @@ impl Script {
                         }
                         Value::Number(1)
                     }
+                    Piece::Function(EVENT_OBJECT_ATTACKS_SIDE) => {
+                        Value::Number(i32::from(battle.attacked(at(0).thing(), number(1))))
+                    }
                     Piece::Function(GIFTING_MESSAGE) => {
                         battle.gifting_message();
                         Value::Number(0)
@@ -1312,6 +1321,37 @@ mod tests {
     }
 
     #[test]
+    fn a_script_hears_which_thing_attacked_which_side() {
+        use Token::{Function as F, Keyword as K, Variable as V};
+        // v1 = 0; v2 = 0; if (F43(v5, 0)) v1 = 1 endif; if (F43(v5, 2)) v2 = 1 endif
+        let asks = |side: &str, flag: u16| {
+            vec![
+                vec![
+                    K(IF),
+                    text("("),
+                    F(EVENT_OBJECT_ATTACKS_SIDE),
+                    text("("),
+                    V(5),
+                    text(&format!(",{side}))")),
+                ],
+                vec![V(flag), K(SET), text("1")],
+                vec![K(ENDIF)],
+            ]
+        };
+        let lines = [asks("0", 1), asks("2", 2)].concat();
+        let mut script = Script::new(&lines);
+        script.variables = vec![Value::Number(0); 5];
+        script.variables.push(Value::Thing(Some(77)));
+        let mut battle = Written {
+            attacks: vec![(77, 2), (78, 0)],
+            ..Written::default()
+        };
+        script.run(&mut battle);
+        assert_eq!(script.variables[1].number(), 0, "not the player");
+        assert_eq!(script.variables[2].number(), 1, "side 2");
+    }
+
+    #[test]
     fn a_side_can_shun_worms_and_draw_them_again() {
         use Token::Function as F;
         let lines = vec![
@@ -1436,6 +1476,8 @@ mod tests {
         constructed: Vec<(i32, u16, u32)>,
         timer: Option<i32>,
         gifting_hints: u32,
+        /// Who hurt something of which side's.
+        attacks: Vec<(u32, i32)>,
     }
 
     impl Battle for Written {
@@ -1444,6 +1486,9 @@ mod tests {
         }
         fn gifting_message(&mut self) {
             self.gifting_hints += 1;
+        }
+        fn attacked(&self, thing: Option<u32>, side: i32) -> bool {
+            thing.is_some_and(|thing| self.attacks.contains(&(thing, side)))
         }
         fn constructed(&self, side: i32, kind: Option<u16>) -> Option<u32> {
             let found = self

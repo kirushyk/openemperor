@@ -1,9 +1,10 @@
 ---
 id: TASK-142.4
 title: Script function F43 EventObjectAttacksSide
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
+updated_date: '2026-11-30T21:39:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-142
@@ -18,6 +19,12 @@ What the original does (case code at GAME.EXE file offset 0xf314a, 0x47 bytes; +
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The game does what the original's EventObjectAttacksSide does, as described here, in whatever form fits our code (it need not be one function)
-- [ ] #2 A test runs a script that calls EventObjectAttacksSide and checks the effect
+- [x] #1 The game does what the original's EventObjectAttacksSide does, as described here, in whatever form fits our code (it need not be one function)
+- [x] #2 A test runs a script that calls EventObjectAttacksSide and checks the effect
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+weapons::harm marks the victim's attacked_by (saved); Game::note_attacks, after each combat step, turns those into script_attacks (attacker id, script side: the player's by owner, others by script_side_of), cleared after each script run. EventObjectAttacksSide(obj, side) asks Battle::attacked. Tests a_script_hears_which_thing_attacked_which_side, what_hurt_the_players_things_is_told_to_the_script_until_it_has_run, and the weapons hit test.
+<!-- SECTION:FINAL_SUMMARY:END -->

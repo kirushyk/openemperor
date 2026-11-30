@@ -6599,6 +6599,21 @@ impl Game {
     }
 
     fn handle_event(&mut self, event: Event) {
+        // While a script's scene plays the battle takes no orders, as its `DisableUI` has it:
+        // the cursor only moves, and Escape still brings up the menu.
+        let watching = self.screen == Screen::InGame && self.scene_playing;
+        if watching
+            && !matches!(
+                event,
+                Event::Quit
+                    | Event::Focus(_)
+                    | Event::Resize(..)
+                    | Event::MouseMove(..)
+                    | Event::KeyDown(Key::Escape)
+            )
+        {
+            return;
+        }
         match event {
             Event::Quit => self.quit = true,
             Event::Focus(focused) => {
@@ -9568,6 +9583,33 @@ mod tests {
         assert_eq!(game.cursor_look(), CursorLook::Wait);
         game.scene(false);
         assert_eq!(game.cursor_look(), CursorLook::Arrow);
+    }
+
+    #[test]
+    fn while_a_scripts_scene_plays_the_player_can_neither_order_nor_switch_tabs() {
+        use mission::Battle;
+        let mut game = in_battle();
+        let tab = game.build_tab;
+        game.scene(true);
+        game.units
+            .iter_mut()
+            .for_each(|u| u.selected = u.owner == 0);
+        let selected = game.selected_units().len();
+        game.handle(Event::RightDown);
+        game.handle(Event::NumberKey(1, Some(Modifier::Control)));
+        game.handle(Event::KeyDown(Key::Tab));
+        assert_eq!(
+            game.selected_units().len(),
+            selected,
+            "the selection stands"
+        );
+        assert_eq!(game.build_tab, tab, "no other tab");
+        game.scene(false);
+        game.handle(Event::RightDown);
+        assert!(
+            game.selected_units().is_empty(),
+            "taken again once it is over"
+        );
     }
 
     #[test]

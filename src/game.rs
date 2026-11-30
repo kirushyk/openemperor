@@ -354,8 +354,10 @@ fn building_order(house: Faction) -> impl Iterator<Item = Role> {
     .into_iter()
     .filter(move |role| role.made_by(house))
 }
-/// How long a side has to have fewer harvesters than refineries before it is given one.
-const HARVESTER_GIFT_SECONDS: f32 = 60.0;
+/// How long a side waits for a harvester to replace one it lost: the rules'
+/// `HarvReplacementDelay` of 1000 updates, running down only while it has fewer harvesters than
+/// refineries, the faster the more it lacks, and from the start of the battle.
+const HARVESTER_REPLACEMENT_SECONDS: f32 = 1000.0 / units::UPDATES_PER_SECOND;
 /// With crates on, the most seconds between one crate dropping somewhere and the next, how long
 /// one lies before it is gone, the most lying about at once, and the most and least money in
 /// one, in steps of the least.
@@ -3879,8 +3881,8 @@ impl Game {
 
     /// Sends each refinery just finished the harvester it brings its owner, the first time it
     /// is finished only: one taken over brings none. Its carryall stays, the owner's. And each
-    /// side that has had fewer harvesters than refineries for a while is given one more, its
-    /// carryall flying off again.
+    /// side that has waited out its replacement while short of harvesters is given one more,
+    /// its carryall flying off again.
     fn deliver_harvesters(&mut self, dt: f32) {
         let terrain = battlefield::terrain(self.battle_map);
         for i in 0..self.units.len() {
@@ -3901,16 +3903,16 @@ impl Game {
             }
         }
         for owner in 0..self.short_of_harvesters.len() {
-            let short = &mut self.short_of_harvesters[owner];
-            let Some(refinery) = units::short_of_harvesters(&self.units, owner) else {
-                *short = 0.0;
+            let wait = &mut self.short_of_harvesters[owner];
+            let Some((refinery, missing)) = units::short_of_harvesters(&self.units, owner) else {
                 continue;
             };
-            *short += dt;
-            if *short < HARVESTER_GIFT_SECONDS {
+            // It runs down by as many as are missing, as GAME.EXE's does each update (0x53b406).
+            *wait -= dt * missing as f32;
+            if *wait > 0.0 {
                 continue;
             }
-            *short = 0.0;
+            *wait = HARVESTER_REPLACEMENT_SECONDS;
             let ids = (self.next_unit_id, self.next_unit_id + 1);
             self.next_unit_id += 2;
             units::deliver_harvester(&mut self.units, terrain, (refinery, false), ids);
@@ -5850,7 +5852,7 @@ impl Game {
             vec![DEFAULT_BATTLE_MONEY; 2]
         };
         self.refineries_served.clear();
-        self.short_of_harvesters = vec![0.0; self.money.len()];
+        self.short_of_harvesters = vec![HARVESTER_REPLACEMENT_SECONDS; self.money.len()];
         self.crates.clear();
         self.crate_wait = CRATE_SECONDS / 2.0;
         self.crate_random = map as u32 * 2 + 7;
@@ -9656,7 +9658,8 @@ mod tests {
     }
 
     #[test]
-    fn a_side_short_of_harvesters_for_a_minute_is_given_one_under_a_carryall_that_leaves() {
+    fn a_side_short_of_harvesters_for_its_replacement_delay_is_given_one_under_a_carryall_that_leaves()
+     {
         let mut game = in_battle();
         game.skirmish.crates = false;
         let mine = |game: &Game, role: Role| {
@@ -9673,7 +9676,7 @@ mod tests {
         assert_eq!(refineries, 1);
         game.units
             .retain(|u| u.owner != 0 || !matches!(u.role, Role::Harvester | Role::Carryall));
-        game.update(HARVESTER_GIFT_SECONDS - 1.0);
+        game.update(HARVESTER_REPLACEMENT_SECONDS - 1.0);
         assert_eq!(mine(&game, Role::Harvester), 0, "not yet");
         game.update(1.5);
         assert_eq!(mine(&game, Role::Harvester), 1);

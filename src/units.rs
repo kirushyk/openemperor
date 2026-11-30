@@ -9477,14 +9477,15 @@ pub fn deliver_harvester(
 
 /// The first of this owner's finished refineries, if they have fewer harvesters than
 /// refineries, counting those on their way under carryalls.
-pub fn short_of_harvesters(units: &[Unit], owner: usize) -> Option<usize> {
+pub fn short_of_harvesters(units: &[Unit], owner: usize) -> Option<(usize, usize)> {
     let harvesters = units
         .iter()
         .filter(|u| u.alive && u.owner == owner && u.role == Role::Harvester)
         .count();
     let mut refineries = (0..units.len()).filter(|&i| is_refinery_of(&units[i], owner));
     let first = refineries.next()?;
-    (harvesters < 1 + refineries.count()).then_some(first)
+    let wanted = 1 + refineries.count();
+    (harvesters < wanted).then(|| (first, wanted - harvesters))
 }
 
 /// A crate lying on the battlefield, for whoever reaches it first.

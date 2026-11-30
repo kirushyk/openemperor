@@ -74,8 +74,9 @@ const SIDE_OBJECT_COUNT: u16 = 37;
 /// Whether a side's units have got where they were sent, or all left the map they were told
 /// to leave.
 const SIDE_AI_DONE: u16 = 38;
-/// Whether something of a side's was finished since the script last ran, of any kind or of
-/// one, putting it into the variable given first.
+/// Whether something of a side's was delivered, or finished, of any kind or of one, since the
+/// script last ran, putting it into the variable given last.
+const EVENT_OBJECT_DELIVERED: u16 = 39;
 const EVENT_OBJECT_CONSTRUCTED: u16 = 40;
 const EVENT_OBJECT_TYPE_CONSTRUCTED: u16 = 41;
 /// Whether a thing has hurt anything of a side's since the script last ran.
@@ -366,6 +367,11 @@ pub trait Battle {
     }
     /// Shows a count of seconds left among the battle's messages, or takes it away.
     fn timer(&mut self, _seconds: Option<i32>) {}
+    /// The first thing of a side's delivered since the script last ran: brought by the
+    /// starport or a carryall.
+    fn delivered(&self, _side: i32) -> Option<u32> {
+        None
+    }
     /// The first thing of a side's, and of a kind if one is given, finished since the script
     /// last ran: a unit made, or a building put down.
     fn constructed(&self, _side: i32, _kind: Option<u16>) -> Option<u32> {
@@ -934,19 +940,29 @@ impl Script {
                     Piece::Function(SIDE_AI_DONE) => {
                         Value::Number(i32::from(battle.arrived(number(0))))
                     }
-                    Piece::Function(EVENT_OBJECT_CONSTRUCTED | EVENT_OBJECT_TYPE_CONSTRUCTED) => {
-                        let of_kind = if *callee == Piece::Function(EVENT_OBJECT_TYPE_CONSTRUCTED) {
-                            match kind(2) {
-                                Some(kind) => Some(kind),
-                                None => return Value::Number(0),
+                    // The side first, then for a kind of thing its kind, then the variable
+                    // the thing is put into, as the scripts write them.
+                    Piece::Function(
+                        EVENT_OBJECT_DELIVERED
+                        | EVENT_OBJECT_CONSTRUCTED
+                        | EVENT_OBJECT_TYPE_CONSTRUCTED,
+                    ) => {
+                        let (found, into) = match *callee {
+                            Piece::Function(EVENT_OBJECT_DELIVERED) => {
+                                (battle.delivered(number(0)), 1)
                             }
-                        } else {
-                            None
+                            Piece::Function(EVENT_OBJECT_CONSTRUCTED) => {
+                                (battle.constructed(number(0), None), 1)
+                            }
+                            _ => match kind(1) {
+                                Some(kind) => (battle.constructed(number(0), Some(kind)), 2),
+                                None => (None, 2),
+                            },
                         };
-                        let Some(thing) = battle.constructed(number(1), of_kind) else {
+                        let Some(thing) = found else {
                             return Value::Number(0);
                         };
-                        if let Some(Expression::Variable(v)) = arguments.first() {
+                        if let Some(Expression::Variable(v)) = arguments.get(into) {
                             self.set(*v, Value::Thing(Some(thing)));
                         }
                         Value::Number(1)
@@ -1266,18 +1282,19 @@ mod tests {
     }
 
     #[test]
-    fn a_thing_finished_is_handed_to_the_script_that_waits_for_its_side_or_kind() {
+    fn a_thing_finished_or_delivered_is_handed_to_the_script_that_waits_for_its_side_or_kind() {
         use Token::{Function as F, Keyword as K, Kind, Variable as V};
-        // if (F41(v1, 0, <kind 7>)) F54(v1, 250) endif; if (F40(v2, 3)) F54(v2, 100) endif
+        // if (F41(0, <kind 7>, v1)) F54(v1, 250) endif; if (F40(3, v2)) F54(v2, 100) endif;
+        // if (F39(2, v3)) F54(v3, 50) endif
         let lines = vec![
             vec![
                 K(IF),
                 text("("),
                 F(EVENT_OBJECT_TYPE_CONSTRUCTED),
-                text("("),
-                V(1),
-                text(",0,"),
+                text("(0,"),
                 Kind(7),
+                text(","),
+                V(1),
                 text("))"),
             ],
             vec![F(OBJECT_SET_HEALTH), text("("), V(1), text(",250)")],
@@ -1286,11 +1303,21 @@ mod tests {
                 K(IF),
                 text("("),
                 F(EVENT_OBJECT_CONSTRUCTED),
-                text("("),
+                text("(3,"),
                 V(2),
-                text(",3))"),
+                text("))"),
             ],
             vec![F(OBJECT_SET_HEALTH), text("("), V(2), text(",100)")],
+            vec![K(ENDIF)],
+            vec![
+                K(IF),
+                text("("),
+                F(EVENT_OBJECT_DELIVERED),
+                text("(2,"),
+                V(3),
+                text("))"),
+            ],
+            vec![F(OBJECT_SET_HEALTH), text("("), V(3), text(",50)")],
             vec![K(ENDIF)],
         ];
         let mut battle = Written {
@@ -1304,8 +1331,12 @@ mod tests {
             "the player's of that kind, no other"
         );
         battle.constructed.push((3, 9, 43));
+        battle.delivered.push((2, 44));
         Script::new(&lines).run(&mut battle);
-        assert_eq!(battle.health[1..], [(Some(41), 250), (Some(43), 100)]);
+        assert_eq!(
+            battle.health[1..],
+            [(Some(41), 250), (Some(43), 100), (Some(44), 50)]
+        );
     }
 
     #[test]
@@ -1474,6 +1505,8 @@ mod tests {
         colors: Vec<(i32, i32)>,
         /// What was finished: whose, of what kind, and which thing.
         constructed: Vec<(i32, u16, u32)>,
+        /// What was delivered: whose, and which thing.
+        delivered: Vec<(i32, u32)>,
         timer: Option<i32>,
         gifting_hints: u32,
         /// Who hurt something of which side's.
@@ -1481,6 +1514,10 @@ mod tests {
     }
 
     impl Battle for Written {
+        fn delivered(&self, side: i32) -> Option<u32> {
+            let found = self.delivered.iter().find(|&&(of, _)| of == side);
+            found.map(|&(_, thing)| thing)
+        }
         fn timer(&mut self, seconds: Option<i32>) {
             self.timer = seconds;
         }

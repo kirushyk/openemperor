@@ -1,9 +1,10 @@
 ---
 id: TASK-142.1
 title: Script function F39 EventObjectDelivered
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
+updated_date: '2026-11-30T21:42:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-142
@@ -18,6 +19,12 @@ What the original does (case code at GAME.EXE file offset 0xf2eda, 0x92 bytes; +
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The game does what the original's EventObjectDelivered does, as described here, in whatever form fits our code (it need not be one function)
-- [ ] #2 A test runs a script that calls EventObjectDelivered and checks the effect
+- [x] #1 The game does what the original's EventObjectDelivered does, as described here, in whatever form fits our code (it need not be one function)
+- [x] #2 A test runs a script that calls EventObjectDelivered and checks the effect
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+EventObjectDelivered(side, var) — the scripts give the side first (HHK Civil War Defence, ORP2M5SM), not as the task's note had it. Game::script_delivered holds starport deliveries and harvesters a carryall brings (from when they come in), cleared after each script run; Battle::delivered(side) gives the first of a side's, put into the variable. Tests a_thing_finished_or_delivered_is_handed_to_the_script_that_waits_for_its_side_or_kind, a_harvester_brought_to_a_new_refinery_is_told_to_the_script_as_delivered.
+<!-- SECTION:FINAL_SUMMARY:END -->

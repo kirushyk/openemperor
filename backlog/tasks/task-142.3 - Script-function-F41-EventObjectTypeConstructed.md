@@ -4,7 +4,7 @@ title: Script function F41 EventObjectTypeConstructed
 status: Done
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
-updated_date: '2026-11-30T21:32:00Z'
+updated_date: '2026-11-30T21:42:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-142
@@ -22,6 +22,12 @@ What the original does (case code at GAME.EXE file offset 0xf3021, 0xbe bytes; +
 - [x] #1 The game does what the original's EventObjectTypeConstructed does, as described here, in whatever form fits our code (it need not be one function)
 - [x] #2 A test runs a script that calls EventObjectTypeConstructed and checks the effect
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Argument order fixed: the scripts write EventObjectConstructed(side, var) and EventObjectTypeConstructed(side, kind, var), the variable last.
+<!-- SECTION:NOTES:END -->
 
 ## Final Summary
 

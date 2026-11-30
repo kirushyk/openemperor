@@ -2387,6 +2387,14 @@ impl mission::Battle for Game {
         self.script_timer = seconds;
     }
 
+    fn delivered(&self, side: i32) -> Option<u32> {
+        self.script_delivered.iter().copied().find(|&id| {
+            self.units
+                .iter()
+                .any(|u| u.id == id && u.alive && self.is_counted_for(u, side))
+        })
+    }
+
     fn constructed(&self, side: i32, kind: Option<u16>) -> Option<u32> {
         self.script_constructed.iter().copied().find(|&id| {
             self.units.iter().any(|u| {
@@ -2943,6 +2951,9 @@ pub struct Game {
     /// What was finished since the script last ran, units made and buildings put down, for
     /// its `EventObjectConstructed`.
     script_constructed: Vec<u32>,
+    /// What was delivered since the script last ran, by the starport or a carryall, for its
+    /// `EventObjectDelivered`.
+    script_delivered: Vec<u32>,
     /// The seconds a script's timer shows, while it shows one.
     script_timer: Option<i32>,
     /// What hurt something of which script side's since the script last ran, for its
@@ -3140,6 +3151,7 @@ impl Game {
             script_enemies: Vec::new(),
             script_hunting: Vec::new(),
             script_constructed: Vec::new(),
+            script_delivered: Vec::new(),
             script_timer: None,
             script_attacks: Vec::new(),
             script_leaving: Vec::new(),
@@ -3645,6 +3657,7 @@ impl Game {
             let id = self.next_unit_id;
             if units::deliver_at(&mut self.units, terrain, role, starport, id) {
                 self.next_unit_id += 1;
+                self.script_delivered.push(id);
             } else {
                 self.money[0] += role.cost();
             }
@@ -3963,6 +3976,7 @@ impl Game {
             let ids = (self.next_unit_id, self.next_unit_id + 1);
             self.next_unit_id += 2;
             units::deliver_harvester(&mut self.units, terrain, (i, true), ids);
+            self.script_delivered.push(ids.1);
             if refinery.owner == 0 {
                 self.post_chat("Harvester on its way".to_string());
             }
@@ -3981,6 +3995,7 @@ impl Game {
             let ids = (self.next_unit_id, self.next_unit_id + 1);
             self.next_unit_id += 2;
             units::deliver_harvester(&mut self.units, terrain, (refinery, false), ids);
+            self.script_delivered.push(ids.1);
             if owner == 0 {
                 self.post_chat("Harvester on its way".to_string());
             }
@@ -5637,6 +5652,7 @@ impl Game {
         self.script_enemies.clear();
         self.script_hunting.clear();
         self.script_constructed.clear();
+        self.script_delivered.clear();
         self.script_timer = None;
         self.script_attacks.clear();
         self.script_leaving.clear();
@@ -5724,6 +5740,7 @@ impl Game {
             self.script_updates += 1;
             script.run(self);
             self.script_constructed.clear();
+            self.script_delivered.clear();
             self.script_attacks.clear();
             for (side, quarry) in self.script_hunting.clone() {
                 self.go_hunting(side, quarry);
@@ -7367,7 +7384,7 @@ battle_state! {
         faction, skirmish, battle_map, camera, in_battle, pausable, battle_kind, teams, outcome,
         outcome_elapsed, killed, lost, campaign, mission, briefing, picked, units_shown, script,
         script_updates, scene_playing, script_frozen, script_clock, script_sides, script_random,
-        script_side_of, script_enemies, script_hunting, script_constructed, script_timer, script_attacks, script_leaving, script_ai,
+        script_side_of, script_enemies, script_hunting, script_constructed, script_delivered, script_timer, script_attacks, script_leaving, script_ai,
         script_ordered, script_teams, script_tips, script_colors, radar_given, radar_alert,
         frigate, worms, mission_lines, units, carried, following, site, site_house,
         opponent_random, placing_facing, wall_plan, start_random, home, strategies, combat,
@@ -10535,6 +10552,28 @@ mod tests {
         game.script = Some(Script::new(&[]));
         game.run_script(1.0);
         assert_eq!(game.constructed(0, None), None, "seen once, then gone");
+    }
+
+    #[test]
+    fn a_harvester_brought_to_a_new_refinery_is_told_to_the_script_as_delivered() {
+        use mission::Battle;
+        let mut game = in_battle();
+        let terrain = battlefield::terrain(game.battle_map);
+        let at = (game.units[0].x, game.units[0].z);
+        let color = game.units[0].color;
+        let refinery = units::new_building(terrain, at, Role::Refinery, (0, color), 9_999);
+        game.units.push(refinery);
+        let first = game.next_unit_id;
+        game.deliver_harvesters(0.0);
+        assert_eq!(
+            game.delivered(0),
+            Some(first + 1),
+            "the harvester, not its carryall"
+        );
+        assert_eq!(game.delivered(2), None);
+        game.script = Some(Script::new(&[]));
+        game.run_script(1.0);
+        assert_eq!(game.delivered(0), None, "gone once the script has run");
     }
 
     #[test]

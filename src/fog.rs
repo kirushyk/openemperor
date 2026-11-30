@@ -52,18 +52,18 @@ impl Fog {
     }
 
     /// Sees anew from these units, each the farther the higher it stands above the floor.
-    pub fn update<'a>(&mut self, seers: impl Iterator<Item = &'a Unit>, floor: f32) {
+    pub fn update<'a>(&mut self, seers: impl Iterator<Item = &'a Unit>) {
         self.now.copy_from_slice(&self.opened);
         for seer in seers {
-            self.see_around(seer, floor);
+            self.see_around(seer);
         }
         for (ever, now) in self.ever.iter_mut().zip(&self.now) {
             *ever = ever.max(*now);
         }
     }
 
-    fn see_around(&mut self, seer: &Unit, floor: f32) {
-        spread(&mut self.now, (seer.x, seer.z), seer.sight_over(floor));
+    fn see_around(&mut self, seer: &Unit) {
+        spread(&mut self.now, (seer.x, seer.z), seer.sight());
     }
 
     /// Sees onto infantry rock from these units, as far as each machine sees onto it, past
@@ -71,7 +71,7 @@ impl Fog {
     pub fn see_rock<'a>(&mut self, seers: impl Iterator<Item = &'a Unit>, terrain: &Terrain) {
         let rock = |x: f32, z: f32| terrain.ground_at(x, z) == Ground::InfRock;
         for seer in seers {
-            if let Some(radius) = seer.rock_sight_over(terrain.floor()) {
+            if let Some(radius) = seer.rock_sight() {
                 spread_where(&mut self.now, (seer.x, seer.z), radius, &rock, &see);
             }
         }
@@ -203,7 +203,7 @@ crate::save::saved! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::UnitKind;
+    use crate::units::{Role, UnitKind};
 
     fn unit_at(x: f32, z: f32) -> Unit {
         Unit::for_test(x, z, UnitKind::Infantry)
@@ -218,7 +218,7 @@ mod tests {
         harvester.role = Role::Harvester;
         harvester.weapon = crate::weapons::WeaponKind::Unarmed;
         let mut fog = Fog::new();
-        fog.update([harvester].iter(), 0.0);
+        fog.update([harvester].iter());
         fog.see_rock([harvester].iter(), &terrain);
         let at = |tiles: f32| fog.at((36.0 + tiles) * CELL_SIDE, 64.0 * CELL_SIDE);
         assert_eq!(
@@ -239,7 +239,7 @@ mod tests {
         let mut fog = Fog::new();
         fog.uncover((1600.0, 1600.0), 20.0 * CELL_SIDE);
         assert_eq!(fog.at(1600.0, 1600.0), Sight::Visible, "at once");
-        fog.update(std::iter::empty(), 0.0);
+        fog.update(std::iter::empty());
         assert_eq!(fog.at(1600.0, 1600.0), Sight::Visible);
         assert_eq!(fog.at(1600.0 + 19.0 * CELL_SIDE, 1600.0), Sight::Visible);
         assert_eq!(fog.at(1600.0 + 22.0 * CELL_SIDE, 1600.0), Sight::Unexplored);
@@ -249,15 +249,15 @@ mod tests {
     fn the_whole_map_opened_stays_open_and_land_covered_again_is_unexplored_till_seen() {
         let mut fog = Fog::new();
         fog.uncover_all();
-        fog.update(std::iter::empty(), 0.0);
+        fog.update(std::iter::empty());
         assert_eq!(fog.at(0.0, 0.0), Sight::Visible);
         assert_eq!(fog.at(4000.0, 4000.0), Sight::Visible);
         fog.cover((1600.0, 1600.0), 10.0 * CELL_SIDE);
-        fog.update(std::iter::empty(), 0.0);
+        fog.update(std::iter::empty());
         assert_eq!(fog.at(1600.0, 1600.0), Sight::Unexplored);
         assert_eq!(fog.at(1600.0 + 9.0 * CELL_SIDE, 1600.0), Sight::Unexplored);
         assert_eq!(fog.at(1600.0 + 13.0 * CELL_SIDE, 1600.0), Sight::Visible);
-        fog.update([unit_at(1600.0, 1600.0)].iter(), 0.0);
+        fog.update([unit_at(1600.0, 1600.0)].iter());
         assert_eq!(fog.at(1600.0, 1600.0), Sight::Visible, "seen anew");
     }
 
@@ -269,22 +269,19 @@ mod tests {
     }
 
     #[test]
-    fn from_higher_ground_a_unit_sees_farther() {
+    fn from_higher_ground_a_unit_sees_a_tile_farther_for_each_height_level() {
         let mut high = unit_at(0.0, 2715.0);
-        high.y = 54.31;
-        let beyond = high.sight() + 67.88;
+        high.role = Role::ImSardaukar;
+        let beyond = high.sight() + 22.63;
         let mut fog = Fog::new();
-        fog.update([unit_at(0.0, 2715.0)].iter(), 0.0);
+        fog.update([high].iter());
         assert_eq!(fog.at(beyond, 2715.0), Sight::Unexplored);
-        fog.update([high].iter(), 0.0);
+        high.y = 64.0;
+        assert_eq!(high.sight(), beyond - 22.63 + CELL_SIDE);
+        high.y = 96.0;
+        assert_eq!(high.sight(), beyond - 22.63 + 2.0 * CELL_SIDE);
+        fog.update([high].iter());
         assert_eq!(fog.at(beyond, 2715.0), Sight::Visible, "from up there");
-        let mut fog = Fog::new();
-        fog.update([high].iter(), 54.31);
-        assert_eq!(
-            fog.at(beyond, 2715.0),
-            Sight::Unexplored,
-            "not above the floor itself"
-        );
     }
 
     #[test]
@@ -292,7 +289,7 @@ mod tests {
         let (x, z) = crate::battlefield::MAP_MIDDLE;
         let unit = unit_at(x, z);
         let mut fog = Fog::new();
-        fog.update([unit].iter(), 0.0);
+        fog.update([unit].iter());
         assert_eq!(fog.at(x, z), Sight::Visible);
         for (dx, dz) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
             let near = unit.sight() - 45.25;
@@ -306,22 +303,22 @@ mod tests {
     #[test]
     fn what_nobody_sees_any_more_stays_explored_and_dimmed() {
         let mut fog = Fog::new();
-        fog.update([unit_at(0.0, 2715.0)].iter(), 0.0);
-        fog.update([unit_at(1358.0, 2715.0)].iter(), 0.0);
+        fog.update([unit_at(0.0, 2715.0)].iter());
+        fog.update([unit_at(1358.0, 2715.0)].iter());
         assert_eq!(fog.at(0.0, 2715.0), Sight::Explored);
         assert_eq!(fog.at(1358.0, 2715.0), Sight::Visible);
         let dim = Sight::Explored.shade();
         assert!(dim > 0.0 && dim < Sight::Visible.shade());
 
-        fog.update([unit_at(0.0, 2715.0)].iter(), 0.0);
+        fog.update([unit_at(0.0, 2715.0)].iter());
         assert_eq!(fog.at(0.0, 2715.0), Sight::Visible, "seen again");
     }
 
     #[test]
     fn nobody_left_means_nothing_is_visible_but_what_was_seen_is_remembered() {
         let mut fog = Fog::new();
-        fog.update([unit_at(0.0, 2715.0)].iter(), 0.0);
-        fog.update([].iter(), 0.0);
+        fog.update([unit_at(0.0, 2715.0)].iter());
+        fog.update([].iter());
         assert_eq!(fog.at(0.0, 2715.0), Sight::Explored);
     }
 
@@ -330,7 +327,7 @@ mod tests {
         let (x, z) = crate::battlefield::MAP_MIDDLE;
         let unit = unit_at(x, z);
         let mut fog = Fog::new();
-        fog.update([unit].iter(), 0.0);
+        fog.update([unit].iter());
         // Its distance across the edge, wherever between the points it is, is within a
         // little of how far from the circle it is, ahead or slantwise.
         let radius = unit.sight();
@@ -342,7 +339,7 @@ mod tests {
                 assert_eq!(now, ever, "seen now is seen ever");
             }
         }
-        fog.update([].iter(), 0.0);
+        fog.update([].iter());
         let [now, ever] = fog.edges_at(x, z);
         assert!(now < 0.0 && ever > 0.0, "dimmed, once nobody sees it");
         assert_eq!(fog.edges_at(-100.0, z), [-EDGE_REACH; 2], "off the map");
@@ -351,7 +348,7 @@ mod tests {
     #[test]
     fn a_unit_near_a_corner_of_the_map_is_no_trouble_and_off_the_map_is_unknown() {
         let mut fog = Fog::new();
-        fog.update([unit_at(0.0, 0.0)].iter(), 0.0);
+        fog.update([unit_at(0.0, 0.0)].iter());
         assert_eq!(fog.at(0.0, 0.0), Sight::Visible);
         assert_eq!(fog.at(0.0, -226.3), Sight::Unexplored);
     }

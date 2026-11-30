@@ -974,11 +974,6 @@ impl Terrain {
             .or_else(|| route.iter().rev().nth(1).map(|&index| point(index)))
     }
 
-    /// The lowest ground anyone stands on: the original's sand lies at height 0.
-    pub fn floor(&self) -> f32 {
-        0.0
-    }
-
     /// The terrain's height under a world point, between the heights at the corners of its cell.
     /// How high its lowest and highest grid points are.
     pub fn span(&self) -> (f32, f32) {

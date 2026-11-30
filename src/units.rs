@@ -75,15 +75,12 @@ const SQUASH_LURE_AHEAD: f32 = 0.3;
 const ATTACK_REACH: f32 = 0.9;
 /// An engineer this far beyond touching a building takes it over.
 const CAPTURE_MARGIN: f32 = 13.58;
-/// How much farther something fires and sees for each world unit it stands above what it fires
-/// on or the lowest ground, and the most height that counts.
-const HIGH_GROUND_GAIN: f32 = 0.005524;
-const HIGH_GROUND_MOST: f32 = 72.41;
-
-/// What standing this far above something multiplies how far it reaches by: nothing below.
-pub fn high_ground(above: f32) -> f32 {
-    1.0 + HIGH_GROUND_GAIN * above.clamp(0.0, HIGH_GROUND_MOST)
-}
+/// How high something must stand for its first and second level of height advantage:
+/// GAME.EXE's `HeightBonusLevel1` and `2`, 64 and 96, which the rules leave as they are.
+const HEIGHT_BONUS_LEVELS: [f32; 2] = [64.0, 96.0];
+/// How many tiles farther each level of height advantage lets it fire and see: the rules'
+/// `HeightRangeBonus`.
+const HEIGHT_RANGE_BONUS: f32 = 1.0;
 
 /// A unit after a target that covers less than this share of its usual step is wedged.
 const WEDGED_SHARE: f32 = 0.25;
@@ -1779,6 +1776,50 @@ impl Role {
             Role::AtAdp => WeaponKind::AirMissile,
             Role::HkFlamer | Role::HkFlameTurret => WeaponKind::Flame,
             Role::OrChemical => WeaponKind::Gas,
+        }
+    }
+
+    /// Whether it fires and sees farther from high ground: unless it flies, or its rules say
+    /// `GetsHeightAdvantage = FALSE`, as they do for these.
+    fn gets_height_advantage(self, house: Faction) -> bool {
+        const NOT: [&str; 6] = [
+            "IMGeneral",
+            "IXSlave",
+            "ATMilitia",
+            "IMAPC",
+            "IMTank",
+            "GUNIAP",
+        ];
+        match self {
+            Role::Engineer => house != Faction::Harkonnen,
+            Role::Extra(extra) => {
+                extra.kind().kind != UnitKind::Aircraft && !NOT.contains(&extra.rules_name())
+            }
+            Role::HkFlameTurret
+            | Role::AtPillbox
+            | Role::AtRocketTurret
+            | Role::OrPopUpTurret
+            | Role::OrGasTurret
+            | Role::AtInfantry
+            | Role::HkLightInf
+            | Role::HkFlamer
+            | Role::OrChemical
+            | Role::OrSaboteur
+            | Role::HkFlame
+            | Role::HkAssault
+            | Role::HkBuzzsaw
+            | Role::AtTrike
+            | Role::AtApc
+            | Role::AtRepairUnit
+            | Role::AtSonicTank
+            | Role::OrLaserTank
+            | Role::OrDustScout
+            | Role::TlContaminator
+            | Role::IxInfiltrator
+            | Role::ImAdvSardaukar
+            | Role::GuNiabTank
+            | Role::GuMaker => false,
+            role => role.kind() != UnitKind::Aircraft,
         }
     }
 
@@ -3927,7 +3968,7 @@ impl Unit {
         } else {
             self.role.view_range()
         };
-        (tiles * CELL_SIDE).max(self.range() + 45.25)
+        ((tiles + self.height_bonus()) * CELL_SIDE).max(self.range() + 45.25)
     }
 
     /// The way a landing pad's deck lies lengthwise, from its front to its back, as a heading.
@@ -3965,8 +4006,8 @@ impl Unit {
         self.speed() / self.role.turn_rate()
     }
 
-    /// How far it fires on flat ground: as far as its weapon does, or as far as the original
-    /// lets this kind of unit fire it, and farther with its levels' extra range.
+    /// How far it fires: as far as its weapon does, or as far as the original lets this kind
+    /// of unit fire it, and farther with its levels' extra range and from high ground.
     pub fn range(&self) -> f32 {
         let tiles = match (self.role, self.weapon) {
             (Role::AtTrike | Role::OrDustScout, WeaponKind::Bullet) => Some(7.0),
@@ -4000,6 +4041,10 @@ impl Unit {
             _ => None,
         };
         let range = tiles.map_or(self.weapon.range(), |tiles| tiles * CELL_SIDE);
+        // What it lobs reaches only as far as its bullet's `MaxRange`, as GAME.EXE has it.
+        if crate::weapons::lob_of(self).is_some() {
+            return range;
+        }
         let extra = self.from_levels(|level| level.range).unwrap_or(0.0);
         // Dug in on infantry rock, a soldier reaches the rules' `InfRockRangeBonus` farther;
         // the contaminator, which only touches, not (`GetsInfRockRangeBonus`).
@@ -4009,7 +4054,7 @@ impl Unit {
             } else {
                 0.0
             };
-        range * (1.0 + extra / 100.0) + rock
+        range * (1.0 + extra / 100.0) + rock + self.height_bonus() * CELL_SIDE
     }
 
     /// Whether the deviator's gas can turn it, as the rules' `CanBeDeviated`: a machine, but
@@ -4237,22 +4282,23 @@ impl Unit {
         self.selected = false;
     }
 
-    /// How far it sees from where it stands: farther the higher it is above the lowest ground.
-    pub fn sight_over(&self, floor: f32) -> f32 {
-        self.sight() * high_ground(self.y - floor)
-    }
-
-    /// How far a machine sees onto infantry rock from where it stands, if farther than it sees
-    /// elsewhere.
-    pub fn rock_sight_over(&self, floor: f32) -> Option<f32> {
+    /// How far a machine sees onto infantry rock, if farther than it sees elsewhere: the second
+    /// figure of its `ViewRange`, and farther from high ground.
+    pub fn rock_sight(&self) -> Option<f32> {
         let tiles = self.role.rock_view_range().filter(|_| !self.deployed)?;
-        let sight = tiles * CELL_SIDE * high_ground(self.y - floor);
-        (sight > self.sight_over(floor)).then_some(sight)
+        let sight = (tiles + self.height_bonus()) * CELL_SIDE;
+        (sight > self.sight()).then_some(sight)
     }
 
-    /// How far it can fire at what stands at this height: farther down onto lower ground.
-    pub fn range_down_to(&self, height: f32) -> f32 {
-        self.range() * high_ground(self.y - height)
+    /// How many tiles farther it fires and sees from where it stands: the rules'
+    /// `HeightRangeBonus` for each of GAME.EXE's height levels it stands at or above, unless
+    /// its rules say it `GetsHeightAdvantage = FALSE` or it flies.
+    fn height_bonus(&self) -> f32 {
+        if !self.role.gets_height_advantage(self.house) {
+            return 0.0;
+        }
+        let levels = HEIGHT_BONUS_LEVELS.iter().filter(|&&h| self.y >= h).count();
+        levels as f32 * HEIGHT_RANGE_BONUS
     }
 
     /// From 0, with no medal, up to 3: how many of its levels its score has reached.
@@ -7512,7 +7558,7 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &[usize]) {
             continue;
         }
         let away = distance(goal, units[i].center());
-        let in_reach = away <= units[i].range_down_to(goal.1) * ATTACK_REACH;
+        let in_reach = away <= units[i].range() * ATTACK_REACH;
         // What never stops circles its target, firing as it goes.
         units[i].destination = if in_reach && !units[i].circles() {
             (x, z)
@@ -14249,14 +14295,14 @@ mod tests {
         let mut tank = unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Vehicle);
         tank.role = Role::AtMongoose;
         tank.weapon = WeaponKind::Missile;
-        let sight = tank.sight_over(0.0);
+        let sight = tank.sight();
         assert_eq!(
-            tank.rock_sight_over(0.0),
+            tank.rock_sight(),
             Some(8.0 * CELL_SIDE).filter(|&r| r > sight)
         );
         let mut soldier = unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry);
         soldier.role = Role::HkLightInf;
-        assert_eq!(soldier.rock_sight_over(0.0), None);
+        assert_eq!(soldier.rock_sight(), None);
     }
 
     #[test]
@@ -14361,7 +14407,6 @@ mod tests {
     #[test]
     fn after_a_mission_with_no_home_a_machine_sits_down_on_higher_ground_than_the_sand() {
         let terrain = crate::battlefield::terrain(0);
-        assert_eq!(terrain.floor(), 0.0, "a map with sand");
         // Sand with higher ground close by.
         let sand = (0..200)
             .flat_map(|i| (0..200).map(move |j| (i as f32 * 22.63 - 2263.0, j as f32 * 22.63)))

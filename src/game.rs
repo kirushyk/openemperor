@@ -3239,7 +3239,7 @@ impl Game {
                     .iter()
                     .filter(|u| u.alive && units::are_friends(teams, 0, u.owner))
             };
-            fog.update(seers(), terrain.floor());
+            fog.update(seers());
             fog.see_rock(seers(), terrain);
         }
     }

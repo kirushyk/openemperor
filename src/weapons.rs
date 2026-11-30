@@ -32,7 +32,10 @@ const SHELL_BLAST_RADIUS: f32 = 72.41;
 /// lands, and how fast they fall.
 const EYE_BOMBS: usize = 6;
 const BOMB_SPREAD: f32 = 99.56;
-const BOMB_GRAVITY: f32 = 407.3;
+const BOMB_GRAVITY: f32 = BULLET_GRAVITY * UPDATES_PER_SECOND * UPDATES_PER_SECOND;
+/// How much faster what is lobbed falls each update, in world units an update: the rules'
+/// `BulletGravity`.
+const BULLET_GRAVITY: f32 = 1.0;
 /// How near an enemy aircraft has to come to an anti-aircraft mine to set it off, and how many rockets
 /// it bursts into.
 const OR_ADP_TRIGGER: f32 = 203.6;
@@ -732,6 +735,63 @@ const NIAP: &str = "GUNIAP";
 
 /// What a unit fires with the weapon it has now: its own turret's bullet in the original, or
 /// for one we arm otherwise, that weapon's usual one.
+/// How GAME.EXE lobs a bullet whose rules give it a `Trajectory`: it leaves as fast as would
+/// carry it its `MaxRange` over flat ground at 45°, at whichever angle lands it on its target
+/// that its gun raises to, and falls by the rules' `BulletGravity` as it flies.
+#[derive(Clone, Copy, Debug)]
+pub struct Lob {
+    /// Its bullet's `MaxRange`, in world units.
+    reach: f32,
+    /// The least and most its gun raises, in radians up from level: its turret's joints'
+    /// `TurretMaxXRotation` and `TurretMinXRotation` together, which count upward as negative.
+    raise: (f32, f32),
+}
+
+impl Lob {
+    /// How many seconds it flies to land this far off along the ground and this much higher,
+    /// and how high its arc rises over the straight line there. None if no angle its gun
+    /// raises to lands it there, when GAME.EXE does not fire. Of two angles that do, it takes
+    /// the one nearer the middle of its gun's.
+    fn flight(self, flat: f32, rise: f32) -> Option<(f32, f32)> {
+        let g = BULLET_GRAVITY;
+        let speed_squared = self.reach * g;
+        let flat = flat.max(1.0);
+        let level = flat * speed_squared;
+        let low = g * flat * flat;
+        let root = (level * level - low * (low + 2.0 * rise * speed_squared)).sqrt();
+        let (least, most) = self.raise;
+        let middle = (least + most) / 2.0;
+        let angle = [(level + root) / low, (level - root) / low]
+            .map(f32::atan)
+            .into_iter()
+            .filter(|angle| (least..most).contains(angle) && *angle != least)
+            .min_by(|a, b| (a - middle).abs().total_cmp(&(b - middle).abs()))?;
+        let updates = flat / (speed_squared.sqrt() * angle.cos());
+        Some((updates / UPDATES_PER_SECOND, g * updates * updates / 8.0))
+    }
+}
+
+/// How what this unit fires is lobbed, if it is a `Trajectory` bullet.
+pub fn lob_of(unit: &Unit) -> Option<Lob> {
+    let (tiles, least, most): (f32, f32, f32) = match (unit.role, unit.weapon) {
+        // Its `ORMortarInfBigGun` fires `Mortar_B`.
+        (Role::OrMortar, WeaponKind::Mortar) => (15.0, 30.0, 90.0),
+        // Its `HKInkVineGun` fires `InkVine_B`.
+        (Role::HkInkVine, WeaponKind::Mortar) => (20.0, 20.0, 90.0),
+        // Its `ORKobraDeployedGun` fires `KobraHowitzer_B`.
+        (Role::OrKobra, WeaponKind::Siege) => (16.0, -30.0, 90.0),
+        // Its `ORGasTurretBase` raises nothing; its `ORGasTurretGun` fires `Gas_B`.
+        (Role::OrGasTurret, WeaponKind::Cistern) => (14.0, -50.0, 50.0),
+        // Its `TLLeechGun` fires `Leech_B`.
+        (Role::TlLeech, WeaponKind::Leech) => (7.0, -90.0, 90.0),
+        _ => return None,
+    };
+    Some(Lob {
+        reach: tiles * CELL_SIDE,
+        raise: (least.to_radians(), most.to_radians()),
+    })
+}
+
 pub fn bullet_of(unit: &Unit) -> Bullet {
     use Warhead::*;
     let own = match (unit.role, unit.weapon) {
@@ -2843,21 +2903,29 @@ impl Combat {
             | WeaponKind::Cistern
             | WeaponKind::Leech => {
                 let flat = (to.0 - from.0).hypot(to.2 - from.2);
-                let (speed, arc) = match weapon {
-                    WeaponKind::Bombard => (BOMBARD_SPEED, BOMBARD_ARC),
-                    WeaponKind::Siege => (BOMBARD_SPEED * 1.2, BOMBARD_ARC * 1.3),
-                    _ => (SHELL_SPEED, SHELL_ARC),
+                // What is lobbed out of its reach is not fired at all.
+                let flight = match lob_of(&units[i]) {
+                    Some(lob) => lob.flight(flat, to.1 - from.1),
+                    None => {
+                        let (speed, arc) = match weapon {
+                            WeaponKind::Bombard => (BOMBARD_SPEED, BOMBARD_ARC),
+                            _ => (SHELL_SPEED, SHELL_ARC),
+                        };
+                        Some(((flat / speed).max(0.2), flat * arc))
+                    }
                 };
-                self.shells.push(Shell {
-                    start: from,
-                    landing: to,
-                    elapsed: 0.0,
-                    duration: (flat / speed).max(0.2),
-                    arc: flat * arc,
-                    weapon,
-                    hurts_all: forced,
-                    shooter,
-                });
+                if let Some((duration, arc)) = flight {
+                    self.shells.push(Shell {
+                        start: from,
+                        landing: to,
+                        elapsed: 0.0,
+                        duration,
+                        arc,
+                        weapon,
+                        hurts_all: forced,
+                        shooter,
+                    });
+                }
             }
         }
         if let Some((shots, wait)) = weapon.salvo() {
@@ -3701,9 +3769,7 @@ fn choose_aim(units: &[Unit], shooter: usize, teams: &[usize], terrain: &Terrain
     let unit = &units[shooter];
     if let Some(Target::Place(x, z)) = unit.target {
         let place = (x, terrain.height_at(x, z), z);
-        if unit.can_fire_at_ground()
-            && distance(unit.center(), place) <= unit.range_down_to(place.1)
-        {
+        if unit.can_fire_at_ground() && distance(unit.center(), place) <= unit.range() {
             return Some(Aim::Place(place));
         }
     }
@@ -3823,7 +3889,7 @@ fn choose_target(units: &[Unit], shooter: usize, teams: &[usize]) -> Option<usiz
             } else {
                 unit.can_attack_when_told(&units[t], teams)
             };
-            fit && distance(unit.center(), units[t].center()) <= unit.range_down_to(units[t].y)
+            fit && distance(unit.center(), units[t].center()) <= unit.range()
         })
         .or_else(|| nearest_enemy(units, shooter, teams))
 }
@@ -3864,7 +3930,7 @@ fn nearest_enemy(units: &[Unit], shooter: usize, teams: &[usize]) -> Option<usiz
     let mut best_distance = f32::INFINITY;
     for (i, unit) in units.iter().enumerate() {
         if units[shooter].fires_on_sight(unit, teams)
-            && distance(from, unit.center()) <= units[shooter].range_down_to(unit.y)
+            && distance(from, unit.center()) <= units[shooter].range()
             && unit.kind != UnitKind::Building
         {
             let away = distance(from, unit.center());
@@ -3959,6 +4025,7 @@ crate::save::saved! {
 mod tests {
     use super::*;
     use crate::game::TeamColor;
+    use std::f32::consts::FRAC_PI_4;
 
     const TEAMS: [usize; 2] = [0, 1];
 
@@ -4604,25 +4671,50 @@ mod tests {
     }
 
     #[test]
-    fn from_higher_ground_a_unit_fires_farther_down_but_not_farther_up() {
-        let far = WeaponKind::Bullet.range() * 1.2;
-        for (shooter_y, target_y, hits) in
-            [(0.0, 0.0, false), (54.31, 0.0, true), (0.0, 54.31, false)]
-        {
-            let mut rifle = shooter(WeaponKind::Bullet);
-            rifle.y = shooter_y;
-            let mut target = target_at(far, 2715.0);
-            target.y = target_y;
+    fn from_high_ground_a_unit_fires_a_tile_farther_for_each_height_level() {
+        // A Sardaukar's rifle reaches 9 tiles, and 10 from 64 up, GAME.EXE's first level.
+        let far = 9.5 * CELL_SIDE;
+        for (y, hits) in [(0.0, false), (63.0, false), (64.0, true)] {
+            let mut rifle = as_role(Role::ImSardaukar, 0.0, 2715.0);
+            rifle.y = y;
+            let target = target_at(far, 2715.0);
             let before = target.health;
             let mut units = [rifle, target];
             let mut combat = Combat::default();
             run(&mut combat, &mut units, 2.0);
-            assert_eq!(
-                units[1].health < before,
-                hits,
-                "{shooter_y} onto {target_y}"
-            );
+            assert_eq!(units[1].health < before, hits, "from {y}");
         }
+    }
+
+    #[test]
+    fn a_lobbed_shell_flies_as_the_rules_gravity_has_it_at_an_angle_its_gun_raises_to() {
+        let mortar = Lob {
+            reach: 15.0 * CELL_SIDE,
+            raise: (30f32.to_radians(), 90f32.to_radians()),
+        };
+        // At its whole reach on the flat it goes at 45°: as fast across as up, so it flies
+        // as many updates as its reach over that speed, √(480·1)·cos 45°.
+        let reach = 15.0 * CELL_SIDE;
+        let (seconds, arc) = mortar.flight(reach, 0.0).unwrap();
+        let updates = reach / (reach.sqrt() * FRAC_PI_4.cos());
+        assert!((seconds * UPDATES_PER_SECOND - updates).abs() < 0.01);
+        assert!((arc - updates * updates / 8.0).abs() < 0.01);
+        assert!(
+            mortar.flight(reach + 1.0, 0.0).is_none(),
+            "past it, not at all"
+        );
+        assert!(
+            mortar.flight(reach + 32.0, -64.0).is_some(),
+            "but farther down"
+        );
+        // Close by, its gun takes the steep way, raised at least 30°; a deployed Kobra's,
+        // from 30° down, the flat way, nearer the middle of its own.
+        let kobra = Lob {
+            raise: ((-30f32).to_radians(), 90f32.to_radians()),
+            ..mortar
+        };
+        let near = 5.0 * CELL_SIDE;
+        assert!(mortar.flight(near, 0.0).unwrap().0 > 2.0 * kobra.flight(near, 0.0).unwrap().0);
     }
 
     #[test]

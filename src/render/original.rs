@@ -4930,7 +4930,7 @@ mod tests {
         // Under fog, each corner is shaded by the fog where it lies, as the ground is, so a
         // patch fades over the fog's edge rather than showing or not as a whole.
         let mut fog = Fog::new();
-        fog.update(std::iter::empty(), 0.0);
+        fog.update(std::iter::empty());
         let mut fogged = Vec::new();
         spice.lay(&mut fogged, &terrain, (100, 100), Some(&fog));
         for corner in &fogged {

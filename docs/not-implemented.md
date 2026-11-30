@@ -136,11 +136,12 @@ GAME.EXE reads `[General]` into its rules (`CWorldAttrib::GeneralAttributes`, th
 0x529387). Of those we had left out, these are now used as it uses them: `RepairRate` with
 its own `RepairCostPercent` of 50, `SellCostPercent`'s 50, the `CashDeliveryWhenNoSpice`
 figures, `HarvReplacementDelay`, `MaxBuildingPlacementTileDist`, `RepairTileRange` and
-`MinCarryTileDist`. `InfDamageRangeBonus` is read but used by nothing in GAME.EXE, so it does
-nothing in the original either. Not done yet, each read somewhere in GAME.EXE: `SpiceValue`
-(GAME.EXE's own 100 against the rules' 200; where it counts was not made out),
-`FogRegrowRate`, `RearmRate`, `AdvCarryallPickupEnemyDelay`, `SuppressionDelay` and
-`SuppressionProb`, `HeightRangeBonus` with `HeightBonusLevel1` and `2`, and `BulletGravity`.
+`MinCarryTileDist`, `HeightRangeBonus` with `HeightBonusLevel1` and `2`, and `BulletGravity`.
+`InfDamageRangeBonus` is read but used by nothing in GAME.EXE, so it does nothing in the
+original either. Not done yet, each read somewhere in GAME.EXE: `SpiceValue` (GAME.EXE's own
+100 against the rules' 200; where it counts was not made out), `FogRegrowRate`, `RearmRate`,
+`AdvCarryallPickupEnemyDelay`, and `SuppressionDelay` with `SuppressionProb` (infantry hit
+is pinned down, 1 time in 5, for 200 updates: what being pinned does was not made out).
 
 ## Weapons
 
@@ -173,6 +174,12 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
 - **Sight and reach**: each unit sees as far as the first figure of its rules' `ViewRange`
   (a construction yard 10, as other buildings) and fires as far as its bullet's `MaxRange`;
   ours always sees at least as far as it can fire.
+- **High ground**: what stands at GAME.EXE's height 64 or above (`HeightBonusLevel1`), and
+  again at 96 (`HeightBonusLevel2`), fires and sees `HeightRangeBonus` (1) tile farther for
+  each, as GAME.EXE's `0x4c3920` counts the levels from its own height. Not for what flies,
+  nor what the rules say `GetsHeightAdvantage = FALSE` (most turrets, light infantry, quick
+  machines). What it lobs gains nothing: a `Trajectory` bullet reaches its `MaxRange`, as
+  GAME.EXE takes it.
 - **Infantry rock**: only soldiers go onto it. There they take half of what hits them (their
   `Armour`'s `50, InfRock`), reach `InfRockRangeBonus` (2) tiles farther, the contaminator
   aside, and machines cannot run them over. A machine sees onto it as far as the second
@@ -182,9 +189,16 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
   per update, straight until their `HomingDelay` and straight for good if not `Homing` (the
   Devastator's plasma); bursts as far as `BlastRadius`, weaker outwards unless
   `ReduceDamageWithDistance` is false, and hurting friends by `FriendlyDamageAmount`. Still
-  ours: how fast shells and bombs fly (their bullets have no `Speed`, or the bomb's 8 we do
-  not use), the arc they take, `MinRange`, and the bursts of bullets that strike at once (the
+  ours: how fast the Minotaurus's and the Maker's shells fly and the arc they take, the bomb's
+  `Speed` of 8 we do not use, `MinRange`, and the bursts of bullets that strike at once (the
   Kindjal's and the Kobra's 64 on its tracks), which hurt only what they hit.
+- **Lobbed shots**: a `Trajectory` bullet (the mortar's, inkvine's, deployed Kobra's, gas
+  turret's and leech's) leaves at √(`MaxRange` × `BulletGravity`), as fast as carries it its
+  reach at 45° on the flat, and falls by `BulletGravity` (1) each update, as GAME.EXE's
+  `0x5500d0` and `0x4893a0` have it. Of the two angles that land it on its target (`0x5537a0`),
+  it takes one its gun raises to, between its turret joints' `TurretMaxXRotation` and
+  `TurretMinXRotation`, the nearer the middle if both are; with neither, it is not fired.
+  The Eye in the Sky's bombs fall by the same gravity.
 - **How shots look**: each gun's muzzle flash, from its turret's `TurretMuzzleFlash`, and each
   bullet in flight are the disc's models the art list names (`missile`, `shell`,
   `mortarshell`, `trailmissile`, `devplasma`, `gasrocket`…), played as they are made. Bullets

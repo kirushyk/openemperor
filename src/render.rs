@@ -4946,9 +4946,15 @@ fn draw_starport_cell(canvas: &mut Canvas, game: &Game, cell: Button, entry: Ent
 fn draw_chat(canvas: &mut Canvas, game: &Game) {
     let s = ui_scale(game.height);
     let px = chat_px(game);
-    for (i, line) in game.chat.iter().enumerate() {
+    // A script's timer stands first, above the messages.
+    let timer = game.timer_text();
+    let lines = timer
+        .iter()
+        .map(String::as_str)
+        .chain(game.chat.iter().map(|line| line.text.as_str()));
+    for (i, text) in lines.enumerate() {
         let (x, cy) = hud::chat_line(i, game.height);
-        let (w, h) = (font::text_width(&line.text) * px, font::CAP_HEIGHT * px);
+        let (w, h) = (font::text_width(text) * px, font::CAP_HEIGHT * px);
         let pad = 4.0 * s;
         canvas.rect(
             x - pad,
@@ -4957,7 +4963,7 @@ fn draw_chat(canvas: &mut Canvas, game: &Game) {
             h + pad * 2.0,
             CHAT_BACKING,
         );
-        canvas.text_left(&line.text, x, cy, px, TEXT);
+        canvas.text_left(text, x, cy, px, TEXT);
     }
 }
 

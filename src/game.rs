@@ -2373,6 +2373,10 @@ impl mission::Battle for Game {
         counted.count() as i32
     }
 
+    fn timer(&mut self, seconds: Option<i32>) {
+        self.script_timer = seconds;
+    }
+
     fn constructed(&self, side: i32, kind: Option<u16>) -> Option<u32> {
         self.script_constructed.iter().copied().find(|&id| {
             self.units.iter().any(|u| {
@@ -2913,6 +2917,8 @@ pub struct Game {
     /// What was finished since the script last ran, units made and buildings put down, for
     /// its `EventObjectConstructed`.
     script_constructed: Vec<u32>,
+    /// The seconds a script's timer shows, while it shows one.
+    script_timer: Option<i32>,
     /// The script's sides told to leave the map.
     script_leaving: Vec<i32>,
     /// The script's sides handed to the computer to run, by `SideAIControl` or any `SideAI`
@@ -3105,6 +3111,7 @@ impl Game {
             script_enemies: Vec::new(),
             script_hunting: Vec::new(),
             script_constructed: Vec::new(),
+            script_timer: None,
             script_leaving: Vec::new(),
             script_ai: Vec::new(),
             script_ordered: Vec::new(),
@@ -5600,6 +5607,7 @@ impl Game {
         self.script_enemies.clear();
         self.script_hunting.clear();
         self.script_constructed.clear();
+        self.script_timer = None;
         self.script_leaving.clear();
         self.script_ai.clear();
         self.script_ordered.clear();
@@ -5690,6 +5698,18 @@ impl Game {
             }
         }
         self.script = Some(script);
+    }
+
+    /// The time a script's timer shows, as the original writes it: hours, minutes and
+    /// seconds, the hours padded to two places.
+    pub fn timer_text(&self) -> Option<String> {
+        let seconds = self.script_timer?;
+        Some(format!(
+            "{:2}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        ))
     }
 
     /// The lines of speech the battle's script has asked for since last asked.
@@ -7314,7 +7334,7 @@ battle_state! {
         faction, skirmish, battle_map, camera, in_battle, pausable, battle_kind, teams, outcome,
         outcome_elapsed, killed, lost, campaign, mission, briefing, picked, units_shown, script,
         script_updates, scene_playing, script_frozen, script_clock, script_sides, script_random,
-        script_side_of, script_enemies, script_hunting, script_constructed, script_leaving, script_ai,
+        script_side_of, script_enemies, script_hunting, script_constructed, script_timer, script_leaving, script_ai,
         script_ordered, script_teams, script_tips, script_colors, radar_given, radar_alert,
         frigate, worms, mission_lines, units, carried, following, site, site_house,
         opponent_random, placing_facing, wall_plan, start_random, home, strategies, combat,
@@ -10482,6 +10502,19 @@ mod tests {
         game.script = Some(Script::new(&[]));
         game.run_script(1.0);
         assert_eq!(game.constructed(0, None), None, "seen once, then gone");
+    }
+
+    #[test]
+    fn a_scripts_timer_reads_in_hours_minutes_and_seconds_until_taken_away() {
+        use mission::Battle;
+        let mut game = in_battle();
+        assert_eq!(game.timer_text(), None);
+        game.timer(Some(3725));
+        assert_eq!(game.timer_text().as_deref(), Some(" 1:02:05"));
+        game.timer(Some(59));
+        assert_eq!(game.timer_text().as_deref(), Some(" 0:00:59"));
+        game.timer(None);
+        assert_eq!(game.timer_text(), None);
     }
 
     #[test]

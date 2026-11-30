@@ -86,6 +86,10 @@ const EVENT_SIDE_ATTACKS_SIDE: u16 = 42;
 const EVENT_OBJECT_DESTROYED: u16 = 44;
 /// Plays a line of speech.
 const MESSAGE: u16 = 45;
+/// Shows the time a script counts down, in seconds, among the battle's messages, until it is
+/// taken away: the script sets it again each update.
+const TIMER_MESSAGE: u16 = 47;
+const TIMER_MESSAGE_REMOVE: u16 = 48;
 /// Hands a thing over to a side, as if captured.
 const OBJECT_CHANGE_SIDE: u16 = 53;
 /// Sets a thing's health, in the original's.
@@ -350,6 +354,8 @@ pub trait Battle {
     fn count(&self, _side: i32, _kind: u16) -> i32 {
         0
     }
+    /// Shows a count of seconds left among the battle's messages, or takes it away.
+    fn timer(&mut self, _seconds: Option<i32>) {}
     /// The first thing of a side's, and of a kind if one is given, finished since the script
     /// last ran: a unit made, or a building put down.
     fn constructed(&self, _side: i32, _kind: Option<u16>) -> Option<u32> {
@@ -935,6 +941,14 @@ impl Script {
                         }
                         Value::Number(1)
                     }
+                    Piece::Function(TIMER_MESSAGE) => {
+                        battle.timer(Some(number(0)));
+                        Value::Number(0)
+                    }
+                    Piece::Function(TIMER_MESSAGE_REMOVE) => {
+                        battle.timer(None);
+                        Value::Number(0)
+                    }
                     Piece::Function(EVENT_SIDE_ATTACKS_SIDE) => {
                         Value::Number(i32::from(battle.has_lost(number(1))))
                     }
@@ -1278,6 +1292,16 @@ mod tests {
     }
 
     #[test]
+    fn a_script_shows_its_timer_and_takes_it_away() {
+        use Token::Function as F;
+        let mut battle = Written::default();
+        Script::new(&[vec![F(TIMER_MESSAGE), text("(3725)")]]).run(&mut battle);
+        assert_eq!(battle.timer, Some(3725));
+        Script::new(&[vec![F(TIMER_MESSAGE_REMOVE), text("()")]]).run(&mut battle);
+        assert_eq!(battle.timer, None);
+    }
+
+    #[test]
     fn a_side_can_shun_worms_and_draw_them_again() {
         use Token::Function as F;
         let lines = vec![
@@ -1400,9 +1424,13 @@ mod tests {
         colors: Vec<(i32, i32)>,
         /// What was finished: whose, of what kind, and which thing.
         constructed: Vec<(i32, u16, u32)>,
+        timer: Option<i32>,
     }
 
     impl Battle for Written {
+        fn timer(&mut self, seconds: Option<i32>) {
+            self.timer = seconds;
+        }
         fn constructed(&self, side: i32, kind: Option<u16>) -> Option<u32> {
             let found = self
                 .constructed

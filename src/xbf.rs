@@ -638,8 +638,9 @@ fn vertex_animation(reader: &mut Reader, vertices: usize) -> Option<Option<Bendi
 
 /// Where the object's animation has it at each frame, if it says: it gives a full or a
 /// shortened matrix for every frame, shortened ones picked out for each frame, or keys each
-/// with a turn, a stretch and a move, as flagged, a frame taking the latest key up to it and the
-/// earliest standing for the frames before.
+/// with a turn, a stretch and a move, as flagged, the frames between two keys turning and
+/// moving evenly from the one to the other, and those before the first or after the last
+/// standing as it.
 fn object_animation(reader: &mut Reader) -> Option<Option<Animation>> {
     let length = reader.count()? + 1;
     let every_frame = |reader: &mut Reader, columns: usize| -> Option<Animation> {
@@ -672,21 +673,28 @@ fn object_animation(reader: &mut Reader) -> Option<Option<Animation>> {
         keys => {
             let mut keyed = Vec::new();
             for _ in 0..usize::try_from(keys).ok()? {
-                let frame = reader.i16()?;
+                let frame = f32::from(reader.i16()?);
                 let parts = reader.i16()? >> 12;
-                keyed.push((frame, key_matrix(reader, parts)?));
+                keyed.push((frame, Key::read(reader, parts)?));
             }
             if keyed.is_empty() {
                 return Some(None);
             }
-            keyed.sort_by_key(|&(frame, _)| frame);
-            let frames = (0..length)
+            keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let poses = (0..length)
                 .map(|n| {
-                    let after = keyed.partition_point(|&(frame, _)| i64::from(frame) <= n as i64);
-                    u16::try_from(after.saturating_sub(1)).ok()
+                    let n = n as f32;
+                    let after = keyed.partition_point(|&(frame, _)| frame <= n);
+                    let (from, key) = keyed[after.saturating_sub(1)];
+                    match keyed.get(after).filter(|_| after > 0) {
+                        Some(&(to, next)) => key.toward(next, (n - from) / (to - from)).matrix(),
+                        None => key.matrix(),
+                    }
                 })
+                .collect();
+            let frames = (0..length)
+                .map(|n| u16::try_from(n).ok())
                 .collect::<Option<_>>()?;
-            let poses = keyed.into_iter().map(|(_, pose)| pose).collect();
             Animation { poses, frames }
         }
     };
@@ -705,20 +713,71 @@ fn matrix(reader: &mut Reader, columns: usize) -> Option<[[f32; 4]; 4]> {
     Some(matrix)
 }
 
-/// An animation key's matrix: a turn by a quaternion, then a stretch, then a move, each there
-/// if its flag is.
-fn key_matrix(reader: &mut Reader, parts: i16) -> Option<[[f32; 4]; 4]> {
-    let three = |reader: &mut Reader, flag: i16, default: f32| -> Option<[f32; 3]> {
-        if parts & flag == 0 {
-            return Some([default; 3]);
+/// A key of an object's animation: its turn as a quaternion, its stretch and its move.
+#[derive(Clone, Copy)]
+struct Key {
+    turn: [f32; 4],
+    stretch: [f32; 3],
+    shift: [f32; 3],
+}
+
+impl Key {
+    /// Reads a key with what its flags say it has: a turn, a stretch and a move.
+    fn read(reader: &mut Reader, parts: i16) -> Option<Key> {
+        let three = |reader: &mut Reader, flag: i16, default: f32| -> Option<[f32; 3]> {
+            if parts & flag == 0 {
+                return Some([default; 3]);
+            }
+            Some([reader.f32()?, reader.f32()?, reader.f32()?])
+        };
+        let turn = if parts & 1 != 0 {
+            let [x, y, z] = three(reader, 1, 0.0)?;
+            [x, y, z, reader.f32()?]
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        };
+        Some(Key {
+            turn,
+            stretch: three(reader, 2, 1.0)?,
+            shift: three(reader, 4, 0.0)?,
+        })
+    }
+
+    /// Where it is this share of the way to the next key: turned the shorter way round at an
+    /// even rate, stretched and moved evenly.
+    fn toward(self, next: Key, share: f32) -> Key {
+        let mut to = next.turn;
+        let mut dot: f32 = (0..4).map(|i| self.turn[i] * to[i]).sum();
+        if dot < 0.0 {
+            to = to.map(|c| -c);
+            dot = -dot;
         }
-        Some([reader.f32()?, reader.f32()?, reader.f32()?])
-    };
-    let mut turn = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    if parts & 1 != 0 {
-        let [x, y, z] = three(reader, 1, 0.0)?;
-        let w = reader.f32()?;
-        turn = [
+        let (a, b) = if dot > 0.9995 {
+            (1.0 - share, share)
+        } else {
+            let angle = dot.min(1.0).acos();
+            let sin = angle.sin();
+            (
+                ((1.0 - share) * angle).sin() / sin,
+                (share * angle).sin() / sin,
+            )
+        };
+        let mut turn: [f32; 4] = std::array::from_fn(|i| a * self.turn[i] + b * to[i]);
+        let length = turn.iter().map(|c| c * c).sum::<f32>().sqrt();
+        if length > 0.0 {
+            turn = turn.map(|c| c / length);
+        }
+        let lerp = |p: [f32; 3], q: [f32; 3]| std::array::from_fn(|i| p[i] + (q[i] - p[i]) * share);
+        Key {
+            turn,
+            stretch: lerp(self.stretch, next.stretch),
+            shift: lerp(self.shift, next.shift),
+        }
+    }
+
+    fn matrix(self) -> [[f32; 4]; 4] {
+        let [x, y, z, w] = self.turn;
+        let turn = [
             [
                 1.0 - 2.0 * (y * y + z * z),
                 2.0 * (x * y + z * w),
@@ -735,14 +794,18 @@ fn key_matrix(reader: &mut Reader, parts: i16) -> Option<[[f32; 4]; 4]> {
                 1.0 - 2.0 * (x * x + y * y),
             ],
         ];
+        let row = |r: usize| {
+            let [a, b, c] = turn[r];
+            [
+                a * self.stretch[0],
+                b * self.stretch[1],
+                c * self.stretch[2],
+                0.0,
+            ]
+        };
+        let [x, y, z] = self.shift;
+        [row(0), row(1), row(2), [x, y, z, 1.0]]
     }
-    let stretch = three(reader, 2, 1.0)?;
-    let [x, y, z] = three(reader, 4, 0.0)?;
-    let row = |r: usize| {
-        let [a, b, c] = turn[r];
-        [a * stretch[0], b * stretch[1], c * stretch[2], 0.0]
-    };
-    Some([row(0), row(1), row(2), [x, y, z, 1.0]])
 }
 
 /// A picture, its pixels in rows from the top, each red, green, blue and how opaque.
@@ -875,6 +938,28 @@ fn dxt3(block: &[u8]) -> [[u8; 4]; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn between_two_keys_an_object_turns_and_moves_evenly() {
+        let still = Key {
+            turn: [0.0, 0.0, 0.0, 1.0],
+            stretch: [1.0; 3],
+            shift: [0.0; 3],
+        };
+        // Turned over end to end about z, and moved 10 along x.
+        let over = Key {
+            turn: [0.0, 0.0, 1.0, 0.0],
+            shift: [10.0, 0.0, 0.0],
+            ..still
+        };
+        let half = still.toward(over, 0.5).matrix();
+        assert!(
+            half[0][0].abs() < 1e-6 && (half[0][1].abs() - 1.0).abs() < 1e-6,
+            "a quarter turn"
+        );
+        assert_eq!(half[3][0], 5.0, "half way along");
+        assert_eq!(still.toward(over, 1.0).matrix(), over.matrix());
+    }
 
     fn object_bytes(name: &str, vertices: &[[f32; 3]], faces: &[[i32; 4]], flags: i32) -> Vec<u8> {
         let mut bytes = Vec::new();

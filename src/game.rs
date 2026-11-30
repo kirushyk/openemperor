@@ -2382,6 +2382,23 @@ impl mission::Battle for Game {
         thing.is_some_and(|thing| self.script_attacks.contains(&(thing, side)))
     }
 
+    fn build(&mut self, side: i32, kind: u16) {
+        let Some((role, house)) = campaign::kind_name(kind).and_then(Role::named) else {
+            return;
+        };
+        let Some((owner, _)) = self.side_owner(side) else {
+            return;
+        };
+        if units::start_making(
+            &mut self.units,
+            role,
+            owner,
+            Some(house).filter(|_| owner == 0),
+        ) {
+            self.script_building.push((side, role));
+        }
+    }
+
     fn carryall_delivery(&mut self, side: i32, kind: u16, to: (f32, f32)) -> Option<u32> {
         let (role, house) = Role::named(campaign::kind_name(kind)?)?;
         if !matches!(role.kind(), UnitKind::Vehicle | UnitKind::Infantry) {
@@ -3007,6 +3024,9 @@ pub struct Game {
     script_delivered: Vec<u32>,
     /// The seconds a script's timer shows, while it shows one.
     script_timer: Option<i32>,
+    /// What a script has had a side's factories make, and for which of its sides, until made:
+    /// what is made joins that side.
+    script_building: Vec<(i32, Role)>,
     /// What hurt something of which script side's since the script last ran, for its
     /// `EventObjectAttacksSide`.
     script_attacks: Vec<(u32, i32)>,
@@ -3204,6 +3224,7 @@ impl Game {
             script_constructed: Vec::new(),
             script_delivered: Vec::new(),
             script_timer: None,
+            script_building: Vec::new(),
             script_attacks: Vec::new(),
             script_leaving: Vec::new(),
             script_ai: Vec::new(),
@@ -3992,6 +4013,16 @@ impl Game {
             };
             self.next_unit_id += 1;
             self.script_constructed.push(id);
+            let made = self.units[new];
+            let ordered = self.script_building.iter().position(|&(side, role)| {
+                role == made.role && self.side_owner(side).is_some_and(|(o, _)| o == made.owner)
+            });
+            if let Some(ordered) = ordered {
+                let (side, _) = self.script_building.remove(ordered);
+                if side != 0 {
+                    self.script_side_of.push((id, side));
+                }
+            }
             if self.units[new].owner == 0 {
                 self.post_chat(format!("{} ready", self.units[new].name()));
                 self.announce(Speech::UnitReady);
@@ -5705,6 +5736,7 @@ impl Game {
         self.script_constructed.clear();
         self.script_delivered.clear();
         self.script_timer = None;
+        self.script_building.clear();
         self.script_attacks.clear();
         self.script_leaving.clear();
         self.script_ai.clear();
@@ -7435,7 +7467,7 @@ battle_state! {
         faction, skirmish, battle_map, camera, in_battle, pausable, battle_kind, teams, outcome,
         outcome_elapsed, killed, lost, campaign, mission, briefing, picked, units_shown, script,
         script_updates, scene_playing, script_frozen, script_clock, script_sides, script_random,
-        script_side_of, script_enemies, script_hunting, script_constructed, script_delivered, script_timer, script_attacks, script_leaving, script_ai,
+        script_side_of, script_enemies, script_hunting, script_constructed, script_delivered, script_timer, script_building, script_attacks, script_leaving, script_ai,
         script_ordered, script_teams, script_tips, script_colors, radar_given, radar_alert,
         frigate, worms, mission_lines, units, carried, following, site, site_house,
         opponent_random, placing_facing, wall_plan, start_random, home, strategies, combat,
@@ -10625,6 +10657,23 @@ mod tests {
         game.script = Some(Script::new(&[]));
         game.run_script(1.0);
         assert_eq!(game.delivered(0), None, "gone once the script has run");
+    }
+
+    #[test]
+    fn a_unit_a_script_had_made_joins_the_side_it_was_made_for() {
+        let mut game = in_battle();
+        let enemy = game.units.iter().find(|u| u.owner == 1).unwrap().id;
+        game.script_side_of.push((enemy, 3));
+        game.script_enemies.push((0, 3));
+        let (owner, _) = game.side_owner(3).unwrap();
+        let role = units::every_role()
+            .find(|&role| units::start_making(&mut game.units, role, owner, None))
+            .expect("a factory of the side's makes something");
+        game.script_building.push((3, role));
+        game.finish_all_making();
+        let made = game.units.iter().rev().find(|u| u.role == role).unwrap().id;
+        assert!(game.script_side_of.contains(&(made, 3)));
+        assert!(game.script_building.is_empty());
     }
 
     #[test]

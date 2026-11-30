@@ -92,6 +92,8 @@ const MESSAGE: u16 = 45;
 /// Has a carryall fly in a new thing of a kind for a side and put it down at a place; gives
 /// the thing.
 const CARRYALL_DELIVERY: u16 = 49;
+/// Has a side's factory make a unit of a kind, as if ordered.
+const BUILD_OBJECT: u16 = 52;
 /// Puts down a crate at a place holding a unit of a kind, or money.
 const NEW_CRATE_UNIT: u16 = 86;
 const NEW_CRATE_CASH: u16 = 89;
@@ -372,6 +374,8 @@ pub trait Battle {
     fn carryall_delivery(&mut self, _side: i32, _kind: u16, _to: (f32, f32)) -> Option<u32> {
         None
     }
+    /// Has a side's factory for it make a unit of this kind, as if ordered.
+    fn build(&mut self, _side: i32, _kind: u16) {}
     /// Puts down a crate holding a unit of this kind, or with none, money.
     fn new_crate(&mut self, _at: (f32, f32), _unit: Option<u16>) {}
     /// Whether a thing has hurt anything of a side's since the script last ran.
@@ -989,6 +993,12 @@ impl Script {
                         }
                         None => Value::Thing(None),
                     },
+                    Piece::Function(BUILD_OBJECT) => {
+                        if let Some(kind) = kind(1) {
+                            battle.build(number(0), kind);
+                        }
+                        Value::Number(0)
+                    }
                     Piece::Function(NEW_CRATE_UNIT) => {
                         if let Some(kind) = kind(1) {
                             battle.new_crate(at(0).place(), Some(kind));
@@ -1412,7 +1422,7 @@ mod tests {
     }
 
     #[test]
-    fn a_script_has_a_carryall_bring_a_thing_and_keeps_it() {
+    fn a_script_has_a_carryall_bring_a_thing_and_keeps_it_or_a_factory_make_one() {
         use Token::{Function as F, Keyword as K, Kind, Variable as V};
         let lines = vec![vec![
             V(4),
@@ -1428,6 +1438,8 @@ mod tests {
         let mut script = Script::new(&lines);
         script.run(&mut battle);
         assert_eq!(battle.carried_in, [(2, 9, (7.0, 0.0))]);
+        Script::new(&[vec![F(BUILD_OBJECT), text("(3,"), Kind(11), text(")")]]).run(&mut battle);
+        assert_eq!(battle.built, [(3, 11)], "and has a side's factory make one");
         assert_eq!(script.variables[4], Value::Thing(Some(901)));
     }
 
@@ -1585,6 +1597,7 @@ mod tests {
         attacks: Vec<(u32, i32)>,
         crates: Vec<((f32, f32), Option<u16>)>,
         carried_in: Vec<(i32, u16, (f32, f32))>,
+        built: Vec<(i32, u16)>,
     }
 
     impl Battle for Written {
@@ -1603,6 +1616,9 @@ mod tests {
         }
         fn new_crate(&mut self, at: (f32, f32), unit: Option<u16>) {
             self.crates.push((at, unit));
+        }
+        fn build(&mut self, side: i32, kind: u16) {
+            self.built.push((side, kind));
         }
         fn carryall_delivery(&mut self, side: i32, kind: u16, to: (f32, f32)) -> Option<u32> {
             self.carried_in.push((side, kind, to));

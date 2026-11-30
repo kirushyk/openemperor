@@ -2382,6 +2382,19 @@ impl mission::Battle for Game {
         thing.is_some_and(|thing| self.script_attacks.contains(&(thing, side)))
     }
 
+    fn infect(&mut self, thing: Option<u32>, kind: u16, side: i32) {
+        let Some(thing) = thing else {
+            return;
+        };
+        let Some((role, house)) = campaign::kind_name(kind).and_then(Role::named) else {
+            return;
+        };
+        let Some((owner, color)) = self.side_owner(side) else {
+            return;
+        };
+        self.turn_out(thing, (role, house), side, (owner, color));
+    }
+
     fn build(&mut self, side: i32, kind: u16) {
         let Some((role, house)) = campaign::kind_name(kind).and_then(Role::named) else {
             return;
@@ -2814,6 +2827,44 @@ impl Game {
             .collect();
         self.units.retain(|u| !gone.contains(&u.id));
         self.script_side_of.retain(|(id, _)| !gone.contains(id));
+    }
+
+    /// Takes away an infected unit, quietly, and puts a new one of this role and house for
+    /// this script side where it stood and facing its way, as GAME.EXE's infected state does
+    /// once it has drained it (0x55ec80).
+    fn turn_out(
+        &mut self,
+        id: u32,
+        what: (Role, Faction),
+        side: i32,
+        (owner, color): (usize, TeamColor),
+    ) -> Option<u32> {
+        let host = *self
+            .units
+            .iter()
+            .find(|u| u.id == id && u.alive && !u.kind.is_building())?;
+        self.units.retain(|u| u.id != id);
+        self.script_side_of.retain(|&(of, _)| of != id);
+        let terrain = battlefield::terrain(self.battle_map);
+        let new = self.next_unit_id;
+        let anchor = (false, None, units::Anchor::Nearest);
+        units::put(
+            &mut self.units,
+            terrain,
+            (host.x, host.z),
+            what,
+            (owner, color),
+            anchor,
+            new,
+        )?;
+        self.next_unit_id += 1;
+        if let Some(unit) = self.units.iter_mut().find(|u| u.id == new) {
+            unit.heading = host.heading;
+        }
+        if side != 0 {
+            self.script_side_of.push((new, side));
+        }
+        Some(new)
     }
 
     /// Notes for the script who has hurt something of which of its sides': the player's, and
@@ -10657,6 +10708,31 @@ mod tests {
         game.script = Some(Script::new(&[]));
         game.run_script(1.0);
         assert_eq!(game.delivered(0), None, "gone once the script has run");
+    }
+
+    #[test]
+    fn an_infected_soldier_is_gone_and_a_contaminator_of_the_scripts_side_stands_there() {
+        let mut game = in_battle();
+        let host = *game
+            .units
+            .iter()
+            .find(|u| u.owner == 0 && !u.kind.is_building())
+            .unwrap();
+        game.script_enemies.push((0, 2));
+        let side = game.side_owner(2).unwrap();
+        let what = (Role::TlContaminator, Faction::Harkonnen);
+        let new = game.turn_out(host.id, what, 2, side).unwrap();
+        assert!(
+            game.units.iter().all(|u| u.id != host.id),
+            "gone, without a wreck"
+        );
+        let made = game.units.iter().find(|u| u.id == new).unwrap();
+        assert_eq!((made.role, made.owner), (Role::TlContaminator, side.0));
+        assert!(
+            (made.x - host.x).hypot(made.z - host.z) < 50.0,
+            "where it stood"
+        );
+        assert!(game.script_side_of.contains(&(new, 2)));
     }
 
     #[test]

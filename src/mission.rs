@@ -94,6 +94,9 @@ const MESSAGE: u16 = 45;
 const CARRYALL_DELIVERY: u16 = 49;
 /// Has a side's factory make a unit of a kind, as if ordered.
 const BUILD_OBJECT: u16 = 52;
+/// Infects a thing, which soon becomes a thing of a kind for a side: a Tleilaxu contaminator
+/// or leech.
+const OBJECT_INFECT: u16 = 55;
 /// Puts down a crate at a place holding a unit of a kind, or money.
 const NEW_CRATE_UNIT: u16 = 86;
 const NEW_CRATE_CASH: u16 = 89;
@@ -376,6 +379,9 @@ pub trait Battle {
     }
     /// Has a side's factory for it make a unit of this kind, as if ordered.
     fn build(&mut self, _side: i32, _kind: u16) {}
+    /// Infects a thing: it is gone, and a thing of this kind for this side stands where it
+    /// stood.
+    fn infect(&mut self, _thing: Option<u32>, _kind: u16, _side: i32) {}
     /// Puts down a crate holding a unit of this kind, or with none, money.
     fn new_crate(&mut self, _at: (f32, f32), _unit: Option<u16>) {}
     /// Whether a thing has hurt anything of a side's since the script last ran.
@@ -999,6 +1005,12 @@ impl Script {
                         }
                         Value::Number(0)
                     }
+                    Piece::Function(OBJECT_INFECT) => {
+                        if let Some(kind) = kind(1) {
+                            battle.infect(at(0).thing(), kind, number(2));
+                        }
+                        Value::Number(0)
+                    }
                     Piece::Function(NEW_CRATE_UNIT) => {
                         if let Some(kind) = kind(1) {
                             battle.new_crate(at(0).place(), Some(kind));
@@ -1440,6 +1452,17 @@ mod tests {
         assert_eq!(battle.carried_in, [(2, 9, (7.0, 0.0))]);
         Script::new(&[vec![F(BUILD_OBJECT), text("(3,"), Kind(11), text(")")]]).run(&mut battle);
         assert_eq!(battle.built, [(3, 11)], "and has a side's factory make one");
+        let infect = vec![
+            F(OBJECT_INFECT),
+            text("("),
+            V(4),
+            text(","),
+            Kind(13),
+            text(",2)"),
+        ];
+        script.statements = vec![statement(&pieces(&infect))];
+        script.run(&mut battle);
+        assert_eq!(battle.infected, [(Some(901), 13, 2)], "and infects it");
         assert_eq!(script.variables[4], Value::Thing(Some(901)));
     }
 
@@ -1598,6 +1621,7 @@ mod tests {
         crates: Vec<((f32, f32), Option<u16>)>,
         carried_in: Vec<(i32, u16, (f32, f32))>,
         built: Vec<(i32, u16)>,
+        infected: Vec<(Option<u32>, u16, i32)>,
     }
 
     impl Battle for Written {
@@ -1619,6 +1643,9 @@ mod tests {
         }
         fn build(&mut self, side: i32, kind: u16) {
             self.built.push((side, kind));
+        }
+        fn infect(&mut self, thing: Option<u32>, kind: u16, side: i32) {
+            self.infected.push((thing, kind, side));
         }
         fn carryall_delivery(&mut self, side: i32, kind: u16, to: (f32, f32)) -> Option<u32> {
             self.carried_in.push((side, kind, to));

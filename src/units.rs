@@ -9241,8 +9241,9 @@ fn make_way_for_harvesters(units: &mut [Unit], terrain: &Terrain) {
     }
 }
 
-/// How long a harvester's way has to be for a carryall to take it there instead.
-const LIFT_WORTH: f32 = 633.6;
+/// How long a harvester's way has to be for a carryall to take it there instead: the rules'
+/// `MinCarryTileDist` of 10 tiles, past which GAME.EXE's harvester calls for one (0x56b37c).
+const LIFT_WORTH: f32 = 10.0 * CELL_SIDE;
 /// How near a carryall coming for a harvester has to be for the harvester to stop for it.
 const WAIT_FOR_LIFT: f32 = 135.8;
 /// How far past the map's edge a carryall bringing a harvester comes from and goes back to.

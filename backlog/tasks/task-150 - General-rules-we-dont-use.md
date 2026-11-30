@@ -4,7 +4,7 @@ title: General rules we don't use
 status: In Progress
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
-updated_date: '2026-11-30T13:47:00Z'
+updated_date: '2026-11-30T13:49:00Z'
 labels: []
 dependencies: []
 ordinal: 150000
@@ -33,4 +33,6 @@ HarvReplacementDelay (2026-11-30): a side's replacement harvester waits 1000 upd
 MaxBuildingPlacementTileDist (2026-11-30): a building may go up with one of its squares within 6 squares, either way across, of one of its owner's buildings' (0x595c90, called per square from 0x59613e); BUILD_REACH 5 empty squares between, it was 2.
 
 RepairTileRange: an idle repair vehicle goes to the nearest hurt friend within 10 tiles (0x5706f0); it was 543 units.
+
+MinCarryTileDist: a harvester is lifted once its way is longer than 10 tiles (0x56b37c, 0x56b8ae); it was 633.6 units.
 <!-- SECTION:NOTES:END -->

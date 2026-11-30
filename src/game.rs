@@ -2373,6 +2373,12 @@ impl mission::Battle for Game {
         counted.count() as i32
     }
 
+    fn gifting_message(&mut self) {
+        if let Some(hint) = campaign::gift_hint() {
+            self.post_chat(hint.to_string());
+        }
+    }
+
     fn timer(&mut self, seconds: Option<i32>) {
         self.script_timer = seconds;
     }

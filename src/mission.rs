@@ -86,6 +86,8 @@ const EVENT_SIDE_ATTACKS_SIDE: u16 = 42;
 const EVENT_OBJECT_DESTROYED: u16 = 44;
 /// Plays a line of speech.
 const MESSAGE: u16 = 45;
+/// Shows the hint that units can be given to the other player among the battle's messages.
+const GIFTING_MESSAGE: u16 = 46;
 /// Shows the time a script counts down, in seconds, among the battle's messages, until it is
 /// taken away: the script sets it again each update.
 const TIMER_MESSAGE: u16 = 47;
@@ -354,6 +356,8 @@ pub trait Battle {
     fn count(&self, _side: i32, _kind: u16) -> i32 {
         0
     }
+    /// Shows the hint that units can be given to the other player.
+    fn gifting_message(&mut self) {}
     /// Shows a count of seconds left among the battle's messages, or takes it away.
     fn timer(&mut self, _seconds: Option<i32>) {}
     /// The first thing of a side's, and of a kind if one is given, finished since the script
@@ -941,6 +945,10 @@ impl Script {
                         }
                         Value::Number(1)
                     }
+                    Piece::Function(GIFTING_MESSAGE) => {
+                        battle.gifting_message();
+                        Value::Number(0)
+                    }
                     Piece::Function(TIMER_MESSAGE) => {
                         battle.timer(Some(number(0)));
                         Value::Number(0)
@@ -1292,13 +1300,15 @@ mod tests {
     }
 
     #[test]
-    fn a_script_shows_its_timer_and_takes_it_away() {
+    fn a_script_shows_its_timer_takes_it_away_and_shows_the_gifting_hint() {
         use Token::Function as F;
         let mut battle = Written::default();
         Script::new(&[vec![F(TIMER_MESSAGE), text("(3725)")]]).run(&mut battle);
         assert_eq!(battle.timer, Some(3725));
         Script::new(&[vec![F(TIMER_MESSAGE_REMOVE), text("()")]]).run(&mut battle);
         assert_eq!(battle.timer, None);
+        Script::new(&[vec![F(GIFTING_MESSAGE), text("()")]]).run(&mut battle);
+        assert_eq!(battle.gifting_hints, 1, "and the hint about gifting");
     }
 
     #[test]
@@ -1425,11 +1435,15 @@ mod tests {
         /// What was finished: whose, of what kind, and which thing.
         constructed: Vec<(i32, u16, u32)>,
         timer: Option<i32>,
+        gifting_hints: u32,
     }
 
     impl Battle for Written {
         fn timer(&mut self, seconds: Option<i32>) {
             self.timer = seconds;
+        }
+        fn gifting_message(&mut self) {
+            self.gifting_hints += 1;
         }
         fn constructed(&self, side: i32, kind: Option<u16>) -> Option<u32> {
             let found = self

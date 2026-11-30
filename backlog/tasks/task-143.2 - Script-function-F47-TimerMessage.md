@@ -4,7 +4,7 @@ title: Script function F47 TimerMessage
 status: Done
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
-updated_date: '2026-11-30T21:34:00Z'
+updated_date: '2026-11-30T21:36:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-143
@@ -26,5 +26,5 @@ What the original does (case code at GAME.EXE file offset 0xf0200, 0x99 bytes; +
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-TimerMessage(seconds) sets Game::script_timer (saved), shown as ' H:MM:SS' ('%2d:%02d:%02d') on the first message line above the chat; it does not count by itself. Tests a_script_shows_its_timer_and_takes_it_away, a_scripts_timer_reads_in_hours_minutes_and_seconds_until_taken_away.
+TimerMessage(seconds) sets Game::script_timer (saved), shown as ' H:MM:SS' ('%2d:%02d:%02d') on the first message line above the chat; it does not count by itself. Tests a_script_shows_its_timer_takes_it_away_and_shows_the_gifting_hint, a_scripts_timer_reads_in_hours_minutes_and_seconds_until_taken_away.
 <!-- SECTION:FINAL_SUMMARY:END -->

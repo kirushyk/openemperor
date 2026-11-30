@@ -56,6 +56,8 @@ const TEXTS: [&str; 2] = ["E_Output_Text_Pickup.txt", "Text strings.txt"];
 const OBJECT_TIPS: &str = "ObjectTips";
 const SECTION_END: &str = "[END]";
 const SPOKEN: &str = "UISPOKEN.TXT";
+/// The key of the sidebar hint that tells the player units can be given to the other.
+const GIFT_HINT: &str = "Gifthint";
 /// The part of the campaign screen that is the map of Arrakis, and what the names of a
 /// territory's shape and of its rim start with, followed by its number.
 const MAP: &str = "~~1map#";
@@ -161,6 +163,8 @@ pub struct Data {
     kinds: Vec<String>,
     /// The texts things show under the cursor that a script can give them, by number.
     object_tips: Vec<String>,
+    /// The hint a script shows with `GiftingMessage`: the game's text's `Gifthint`.
+    gift_hint: Option<String>,
     /// The scripts of the battles for territories, by name without `.tok`, such as
     /// `ATP1D7FR`: the house, the phase, an attack (`M`) or a defence (`D`), the territory's
     /// number, then whom the battle is with.
@@ -263,6 +267,7 @@ fn read(disc: &Path) -> Option<Data> {
         start_scripts,
         kinds,
         object_tips: object_tips(&texts),
+        gift_hint: named(GIFT_HINT),
         mission_scripts,
     })
 }
@@ -467,6 +472,11 @@ pub fn object_tip(tip: u16) -> Option<&'static str> {
         .object_tips
         .get(usize::from(tip))
         .map(String::as_str)
+}
+
+/// The hint that units can be given to the other player, if the disc's text has it.
+pub fn gift_hint() -> Option<&'static str> {
+    data()?.gift_hint.as_deref()
 }
 
 /// The entries of every `ObjectTips` section of the game's text, in order: the three of
@@ -1238,6 +1248,7 @@ pub(crate) mod tests {
                 .map(String::from)
                 .to_vec(),
             object_tips: vec!["Assassin".to_string()],
+            gift_hint: None,
             // The one that fails listed first, as the disc may.
             mission_scripts: vec![
                 (
@@ -1525,6 +1536,10 @@ pub(crate) mod tests {
             return;
         };
         assert_eq!(data.territories.len(), 36);
+        assert_eq!(
+            data.gift_hint.as_deref(),
+            Some("You are able to give units to the other player using a keyboard shortcut.")
+        );
         let arrakis = &data.territories[..ARRAKIS];
         for house in [Faction::Atreides, Faction::Harkonnen, Faction::Ordos] {
             let held = arrakis

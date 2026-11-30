@@ -4,7 +4,7 @@ title: General rules we don't use
 status: In Progress
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
-updated_date: '2026-11-30T21:11:00Z'
+updated_date: '2026-11-30T21:26:00Z'
 labels: []
 dependencies: []
 ordinal: 150000
@@ -39,4 +39,6 @@ MinCarryTileDist: a harvester is lifted once its way is longer than 10 tiles (0x
 InfDamageRangeBonus (+0x230) has no reader in GAME.EXE: documented as doing nothing in the original. Left, each with readers: SpiceValue 0x1a8, FogRegrowRate 0x1ac, RearmRate 0x1b0, AdvCarryallPickupEnemyDelay 0x1f8, SuppressionDelay/Prob 0x224/0x228, HeightRangeBonus 0x234 and HeightBonusLevel1/2 0x238/0x23c, BulletGravity 0x240 (offsets into the rules at [0x7c86ec]).
 
 HeightRangeBonus/HeightBonusLevel1/2 (2026-11-30): 0x4c3920 counts levels from the unit's own y (>=64, >=96) unless GetsHeightAdvantage=FALSE (default TRUE, CanFly clears it); 0x4c3960 adds level*HeightRangeBonus tiles to ViewRange, 0x4c39b0 adds it (with InfRockRangeBonus) to weapon range (0x594d0d). Trajectory bullets take plain MaxRange (0x551350). Our invented high_ground multiplier is gone. BulletGravity: lobbed bullets fall 1.0/update² (0x4893a0), leave at sqrt(MaxRange*g) (0x5500d0), angle from 0x5537a0 within the turret joints' X limits, nearer the middle; none fits → not fired. Suppression (0x563bb9): a hit unit with CanBeSuppressed, 1 in SuppressionProb, gets vfunc 0x134(SuppressionDelay + rand%40); the unit vtables traced have it as a no-op, infantry's not yet found.
+
+RearmRate: 0x442f7b, on a pad, every RearmRate ticks of the game's clock each weapon gets a shot back (0x551020). Ours: a shot every 50 updates from landing.
 <!-- SECTION:NOTES:END -->

@@ -136,10 +136,10 @@ GAME.EXE reads `[General]` into its rules (`CWorldAttrib::GeneralAttributes`, th
 0x529387). Of those we had left out, these are now used as it uses them: `RepairRate` with
 its own `RepairCostPercent` of 50, `SellCostPercent`'s 50, the `CashDeliveryWhenNoSpice`
 figures, `HarvReplacementDelay`, `MaxBuildingPlacementTileDist`, `RepairTileRange` and
-`MinCarryTileDist`, `HeightRangeBonus` with `HeightBonusLevel1` and `2`, and `BulletGravity`.
+`MinCarryTileDist`, `RearmRate` (a shot back for each weapon of what stands on a landing pad every 50 updates), `HeightRangeBonus` with `HeightBonusLevel1` and `2`, and `BulletGravity`.
 `InfDamageRangeBonus` is read but used by nothing in GAME.EXE, so it does nothing in the
 original either. Not done yet, each read somewhere in GAME.EXE: `SpiceValue` (GAME.EXE's own
-100 against the rules' 200; where it counts was not made out), `FogRegrowRate`, `RearmRate`,
+100 against the rules' 200; where it counts was not made out), `FogRegrowRate`,
 `AdvCarryallPickupEnemyDelay`, and `SuppressionDelay` with `SuppressionProb` (infantry hit
 is pinned down, 1 time in 5, for 200 updates: what being pinned does was not made out).
 

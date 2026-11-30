@@ -296,8 +296,9 @@ pub const AIRCRAFT_HEIGHT_OFFSET: f32 = 8.0;
 /// How far a landing pad's deck reaches each way from its middle, across and ahead: it is
 /// longer from front to back, as the original's two squares by three.
 pub const PAD_DECK: (f32, f32) = (0.68, 1.0);
-/// How long a landing pad takes to load one rocket, in seconds.
-const RELOAD_SECONDS: f32 = 1.2;
+/// How long a landing pad takes to load one rocket, in seconds: the rules' `RearmRate` of 50
+/// updates, every which GAME.EXE gives each weapon of what stands on it a shot back.
+const RELOAD_SECONDS: f32 = 50.0 / UPDATES_PER_SECOND;
 /// How far from its pad a machine with rockets left no longer counts as using it.
 const LEAVES_PAD: f32 = 67.88;
 /// How close above its pad a machine has come to settle on it.

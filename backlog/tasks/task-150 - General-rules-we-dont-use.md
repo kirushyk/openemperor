@@ -1,9 +1,10 @@
 ---
 id: TASK-150
 title: General rules we don't use
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
+updated_date: '2026-11-30T12:56:00Z'
 labels: []
 dependencies: []
 ordinal: 150000
@@ -18,6 +19,12 @@ GAME.EXE reads Rules.txt with a keyword table at file 0x20e79c-0x21ebc4 (333 rec
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Each listed key's figure is used for what its name says, or docs/not-implemented.md says why not
-- [ ] #2 Selling and repairing cost the rules' percentages
+- [x] #2 Selling and repairing cost the rules' percentages
 - [ ] #3 Spice pays the rules' SpiceValue a load, and with no spice left cash is delivered as the rules say
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Done (2026-11-30): building repair at RepairRate 12 per 10 updates for RepairCostPercent 50 (GAME.EXE default; 0x485880 pays RepairRate*Cost/MaxHealth*50%); selling was already SellCostPercent's default 50 (0x486f46). Cash with no spice as 0x53e3c0 (skirmish, per side, CashDeliveryWhenNoSpice*). GAME.EXE defaults from its rules constructor (0x525f0e..): SpiceValue 100 (rules 200), RepairRate 10 (rules 12), Repair/SellCostPercent 50. Left: SpiceValue's use (0x56b5e0, 0x4c66d7 unclear), FogRegrowRate, RearmRate, AdvCarryallPickupEnemyDelay, RepairTileRange, MaxBuildingPlacementTileDist, MinCarryTileDist, suppression, InfDamageRangeBonus, height bonus, BulletGravity, HarvReplacementDelay.
+<!-- SECTION:NOTES:END -->

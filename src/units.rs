@@ -5736,7 +5736,10 @@ pub fn settle_power(units: &mut [Unit]) {
 
 /// How many seconds a building takes to be repaired from nothing, and what share of its
 /// price that costs.
-const REPAIR_SECONDS: f32 = 30.0;
+/// How much health a building being repaired wins back each second, the rules' `RepairRate`
+/// of 12 every 10 updates (0x485880), and what share of its price a whole repair costs,
+/// GAME.EXE's own `RepairCostPercent` of 50, which the rules leave as it is.
+const REPAIR_PER_SECOND: f32 = 12.0 * UPDATES_PER_SECOND / 10.0;
 const REPAIR_SHARE_OF_COST: f32 = 0.5;
 
 /// Mends every building being repaired, paid for from each owner's `money` as it goes: it
@@ -5750,7 +5753,7 @@ pub fn work_on_repairs(units: &mut [Unit], money: &mut [i32], dt: f32) {
             unit.max_health(),
             unit.role.cost() as f32 * REPAIR_SHARE_OF_COST,
         );
-        let wanted = (whole * dt / REPAIR_SECONDS).min(whole - unit.health);
+        let wanted = (REPAIR_PER_SECOND * dt).min(whole - unit.health);
         // What each credit mends; a whole credit at a time.
         let per_credit = whole / price.max(1.0);
         let cost = (wanted / per_credit).ceil() as i32;

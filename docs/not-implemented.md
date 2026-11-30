@@ -201,6 +201,11 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
 - **The leech** feeds and breeds as GAME.EXE's (0x488b6e, 0x55ec80). Not done: the leech's
   mark on its vehicle (`?~~2{LEECH}`), the warnings the player hears of a unit taken, and a
   leech dying once its side is beaten.
+- **Cash with no spice**: on a skirmish map with no spice at all, each side gets 10000 to
+  20000 now and then, every 4000 to 8000 updates, the rules' `CashDeliveryWhenNoSpice`
+  figures, as GAME.EXE gives it (0x53e3c0). Its message, `GenResources`, is in none of the
+  disc's text tables, so nothing is shown. Our spice never runs out, so a map that had some
+  never comes to this.
 - **The deviator** is built and fights as GAME.EXE's, but opponents never build one, nor
   use one as its own `AiUnitDeviator.cpp` would.
 - **Difficulty**: in a skirmish the computer's sides build at the rules' `EasyBuildTime` to
@@ -209,7 +214,8 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
   takes the figures by each side's own difficulty (0x53c8b0); how it gives a computer's side
   its difficulty was not traced. The player builds at the rules' own figures, and campaign
   battles at normal. The AI's own `ai_difficulty.ini` is not read (TASK-158.3).
-- **The repair vehicle** heals by our own rate; the original's `RepairRate` is 12.
+- **The repair vehicle** heals by our own rate. The rules' `RepairRate` is the buildings'
+  (0x485880); what the repair vehicle mends by was not traced.
 - **By house**: the original gives the Harkonnen engineer 600 health (ours 400 for every
   house) and the Atreides outpost 100 (ours 2500). A deployed MCV keeps the MCV's 4500 rather
   than the construction yard's 4000, though it is armoured as the yard.
@@ -482,8 +488,10 @@ The five small buttons are the original's, each with its symbol from the sidebar
 Repair, Sell, Waypoint, Retreat and Guard. The two wide ones open the Upgrades and Starport
 menus, as its tabs of those names do. Not as the original, or not known:
 
-- **Repair** mends a building from nothing in 30 seconds for half its price. The original's
-  rate (`RepairRate` 12) and price were not worked out.
+- **Repair** mends a building at the rules' `RepairRate`, 12 every 10 updates, and a whole
+  repair costs half its price, GAME.EXE's own `RepairCostPercent` of 50 (0x485880). The
+  original pays and mends in steps every 10 updates and waits while a step's price is short;
+  ours goes on smoothly, a credit at a time.
 - **Retreat** asks with a line of chat and gives the battle up on a second click within five
   seconds. The original asks in a pop-up (`RetreatPopUp`), and takes the units off the map in
   a campaign.

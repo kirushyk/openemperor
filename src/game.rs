@@ -2962,6 +2962,9 @@ pub struct Game {
     /// For each side by owner, the seconds until its palace's superweapon is ready, while it
     /// has a palace that can fire one.
     pub recharges: Vec<Option<f32>>,
+    /// The battle time each side's next delivery of cash is due at, in a skirmish on a map
+    /// with no spice, once one is set.
+    cash_due: Vec<Option<f32>>,
     /// Where a selection drag started, as a point on the map (x, z), so that it stays put
     /// on the ground while the camera moves.
     selection_anchor: Option<(f32, f32)>,
@@ -3112,6 +3115,7 @@ impl Game {
             constructing_seen: Vec::new(),
             retreat_armed: 0.0,
             recharges: Vec::new(),
+            cash_due: Vec::new(),
             selection_anchor: None,
             press_point: (0.0, 0.0),
             scrolled_since_press: false,
@@ -3817,6 +3821,23 @@ impl Game {
                 spare -= terms.cost_of(role);
                 standing += 1;
             }
+        }
+    }
+
+    /// In a skirmish on a map with no spice, has cash delivered to each side now and then, as
+    /// GAME.EXE does (0x53e3c0), by `cash_delivery`. The text it shows for it, `GenResources`,
+    /// is not on the disc.
+    fn deliver_cash(&mut self) {
+        let terrain = battlefield::terrain(self.battle_map);
+        if self.battle_kind != BattleKind::Skirmish || terrain.has_any_spice() {
+            return;
+        }
+        self.cash_due.resize(self.money.len(), None);
+        for owner in 0..self.money.len() {
+            let due = self.cash_due[owner];
+            let (due, cash) = cash_delivery(due, self.battle_time, &mut self.opponent_random);
+            self.cash_due[owner] = due;
+            self.money[owner] += cash;
         }
     }
 
@@ -5889,6 +5910,7 @@ impl Game {
         self.constructing_seen.clear();
         self.retreat_armed = 0.0;
         self.recharges.clear();
+        self.cash_due.clear();
         self.script = None;
         self.mission_lines.clear();
         self.set_screen(Screen::Loading);
@@ -6288,6 +6310,7 @@ impl Game {
             }
         }
         self.combat.stir_tornados(terrain, dt);
+        self.deliver_cash();
         self.worms.feel_bodies(&self.units);
         let news = self.worms.advance(&mut self.units, terrain, dt);
         self.worms
@@ -7188,6 +7211,33 @@ fn autosave_name(house: Faction, phase: u32) -> Option<String> {
     Some(format!("{house} {chapter}"))
 }
 
+/// How often cash comes with no spice on the map, between the rules'
+/// `CashDeliveryWhenNoSpiceFrequencyMin` and `Max` updates after the last, and how much, between
+/// `CashDeliveryWhenNoSpiceAmountMin` and `Max`.
+const CASH_EVERY: (f32, f32) = (
+    4000.0 / units::UPDATES_PER_SECOND,
+    8000.0 / units::UPDATES_PER_SECOND,
+);
+const CASH_AMOUNT: (i32, i32) = (10_000, 20_000);
+
+/// A side's delivery of cash at this time of the battle: when the next is due, set by chance
+/// once none is, and the cash that comes now, once it is due.
+fn cash_delivery(due: Option<f32>, now: f32, random: &mut u32) -> (Option<f32>, i32) {
+    match due {
+        None => {
+            let chance = battlefield::next_random(random);
+            let wait = CASH_EVERY.0 + chance * (CASH_EVERY.1 - CASH_EVERY.0);
+            (Some(now + wait), 0)
+        }
+        Some(due) if now >= due => {
+            let chance = battlefield::next_random(random);
+            let spread = (CASH_AMOUNT.1 - CASH_AMOUNT.0) as f32;
+            (None, CASH_AMOUNT.0 + (chance * spread) as i32)
+        }
+        due => (due, 0),
+    }
+}
+
 /// The fields of the game, each either one a battle is made of, which a saved battle holds in
 /// this order, or not: so that a field added to the game must be put in one or the other.
 macro_rules! battle_state {
@@ -7222,7 +7272,7 @@ battle_state! {
         routes, market, health_seen, was_short_of_power, constructing_seen, retreat_armed,
         recharges, control_groups, next_unit_id, build_tab, money, refineries_served,
         short_of_harvesters, crates, crate_wait, crate_random, chat, reported_defeated, fog,
-        battle_time,
+        battle_time, cash_due,
     ],
     not: [
         screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
@@ -17643,7 +17693,8 @@ mod tests {
         let mended = game.units[barracks].health;
         assert!(mended > whole / 2.0 && mended < whole, "{mended}");
         assert!(game.player_money() < money, "it costs");
-        for _ in 0..40 {
+        // At the rules' RepairRate, 12 every 10 updates: 30 a second.
+        for _ in 0..((whole / 2.0 / 30.0 / 0.5) as usize + 2) {
             game.update(0.5);
         }
         assert_eq!(game.units[barracks].health, whole);
@@ -18424,5 +18475,21 @@ mod tests {
         game.handle(Event::KeyDown(Key::Escape));
         click(game, Action::LoadGame);
         assert_eq!(game.screen, Screen::LoadGame);
+    }
+
+    #[test]
+    fn cash_comes_with_no_spice_now_and_then_as_much_as_the_rules_say() {
+        let mut random = 7;
+        let (due, cash) = cash_delivery(None, 10.0, &mut random);
+        let due = due.unwrap();
+        assert_eq!(cash, 0);
+        assert!((10.0 + 160.0..=10.0 + 320.0).contains(&due), "{due}");
+        assert_eq!(
+            cash_delivery(Some(due), due - 1.0, &mut random),
+            (Some(due), 0)
+        );
+        let (next, cash) = cash_delivery(Some(due), due, &mut random);
+        assert_eq!(next, None, "then the next is set");
+        assert!((10_000..=20_000).contains(&cash), "{cash}");
     }
 }

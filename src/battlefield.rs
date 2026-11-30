@@ -631,6 +631,11 @@ impl Terrain {
         (next_random(random) * right, next_random(random) * bottom)
     }
 
+    /// Whether the map has any spice at all.
+    pub fn has_any_spice(&self) -> bool {
+        self.spice.iter().any(|&amount| amount > 0)
+    }
+
     /// Whether a place has spice.
     pub fn has_substance(&self, x: f32, z: f32) -> bool {
         self.cell_at(x, z).is_some_and(|cell| self.spice[cell] > 0)

@@ -130,6 +130,18 @@ these is in the original's executable is in [game-exe.md](game-exe.md).
 - **Groups and the stairs**: a group with any vehicle in it is only sent to spots vehicles can
   reach, even its infantry.
 
+## The rules' general figures
+
+GAME.EXE reads `[General]` into its rules (`CWorldAttrib::GeneralAttributes`, the switch at
+0x529387). Of those we had left out, these are now used as it uses them: `RepairRate` with
+its own `RepairCostPercent` of 50, `SellCostPercent`'s 50, the `CashDeliveryWhenNoSpice`
+figures, `HarvReplacementDelay`, `MaxBuildingPlacementTileDist`, `RepairTileRange` and
+`MinCarryTileDist`. `InfDamageRangeBonus` is read but used by nothing in GAME.EXE, so it does
+nothing in the original either. Not done yet, each read somewhere in GAME.EXE: `SpiceValue`
+(GAME.EXE's own 100 against the rules' 200; where it counts was not made out),
+`FogRegrowRate`, `RearmRate`, `AdvCarryallPickupEnemyDelay`, `SuppressionDelay` and
+`SuppressionProb`, `HeightRangeBonus` with `HeightBonusLevel1` and `2`, and `BulletGravity`.
+
 ## Weapons
 
 Health, armour and damage are the original's `Rules.txt` ones, divided by six so that its

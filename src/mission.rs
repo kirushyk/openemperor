@@ -89,6 +89,9 @@ const EVENT_SIDE_ATTACKS_SIDE: u16 = 42;
 const EVENT_OBJECT_DESTROYED: u16 = 44;
 /// Plays a line of speech.
 const MESSAGE: u16 = 45;
+/// Has a carryall fly in a new thing of a kind for a side and put it down at a place; gives
+/// the thing.
+const CARRYALL_DELIVERY: u16 = 49;
 /// Puts down a crate at a place holding a unit of a kind, or money.
 const NEW_CRATE_UNIT: u16 = 86;
 const NEW_CRATE_CASH: u16 = 89;
@@ -364,6 +367,11 @@ pub trait Battle {
     }
     /// Shows the hint that units can be given to the other player.
     fn gifting_message(&mut self) {}
+    /// Has a carryall bring a new thing of a kind for a side to a place, if it is one a
+    /// carryall can carry; gives the thing.
+    fn carryall_delivery(&mut self, _side: i32, _kind: u16, _to: (f32, f32)) -> Option<u32> {
+        None
+    }
     /// Puts down a crate holding a unit of this kind, or with none, money.
     fn new_crate(&mut self, _at: (f32, f32), _unit: Option<u16>) {}
     /// Whether a thing has hurt anything of a side's since the script last ran.
@@ -975,6 +983,12 @@ impl Script {
                     Piece::Function(EVENT_OBJECT_ATTACKS_SIDE) => {
                         Value::Number(i32::from(battle.attacked(at(0).thing(), number(1))))
                     }
+                    Piece::Function(CARRYALL_DELIVERY) => match kind(1) {
+                        Some(kind) => {
+                            Value::Thing(battle.carryall_delivery(number(0), kind, at(2).place()))
+                        }
+                        None => Value::Thing(None),
+                    },
                     Piece::Function(NEW_CRATE_UNIT) => {
                         if let Some(kind) = kind(1) {
                             battle.new_crate(at(0).place(), Some(kind));
@@ -1398,6 +1412,26 @@ mod tests {
     }
 
     #[test]
+    fn a_script_has_a_carryall_bring_a_thing_and_keeps_it() {
+        use Token::{Function as F, Keyword as K, Kind, Variable as V};
+        let lines = vec![vec![
+            V(4),
+            K(SET),
+            F(CARRYALL_DELIVERY),
+            text("(2,"),
+            Kind(9),
+            text(","),
+            F(GET_SCRIPT_POINT),
+            text("(7))"),
+        ]];
+        let mut battle = Written::default();
+        let mut script = Script::new(&lines);
+        script.run(&mut battle);
+        assert_eq!(battle.carried_in, [(2, 9, (7.0, 0.0))]);
+        assert_eq!(script.variables[4], Value::Thing(Some(901)));
+    }
+
+    #[test]
     fn a_script_puts_down_crates_of_money_or_of_a_unit() {
         use Token::{Function as F, Kind};
         let point = |n: &str| vec![F(GET_SCRIPT_POINT), text(&format!("({n})"))];
@@ -1550,6 +1584,7 @@ mod tests {
         /// Who hurt something of which side's.
         attacks: Vec<(u32, i32)>,
         crates: Vec<((f32, f32), Option<u16>)>,
+        carried_in: Vec<(i32, u16, (f32, f32))>,
     }
 
     impl Battle for Written {
@@ -1568,6 +1603,10 @@ mod tests {
         }
         fn new_crate(&mut self, at: (f32, f32), unit: Option<u16>) {
             self.crates.push((at, unit));
+        }
+        fn carryall_delivery(&mut self, side: i32, kind: u16, to: (f32, f32)) -> Option<u32> {
+            self.carried_in.push((side, kind, to));
+            Some(900 + self.carried_in.len() as u32)
         }
         fn constructed(&self, side: i32, kind: Option<u16>) -> Option<u32> {
             let found = self

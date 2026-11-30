@@ -9471,10 +9471,30 @@ pub fn deliver_harvester(
         refinery.x + out_x * REFINERY_WAITS,
         refinery.z + out_z * REFINERY_WAITS,
     );
-    // Put down as near the front as there is room, clear of everyone, of every building's
+    let side = (refinery.owner, refinery.color);
+    let what = (Role::Harvester, refinery.house);
+    let drop = deliver_by_carryall(units, terrain, what, side, (front, stays), ids);
+    if let Some(harvester) = units.last_mut().filter(|u| u.id == ids.1) {
+        harvester.field = terrain.nearest_field(drop).unwrap_or(drop);
+    }
+}
+
+/// Has a carryall fly in from past the nearest edge of the map with a new unit of this role
+/// and house under it, for this owner and color, and put it down as near this place as there
+/// is room. Then the carryall either stays, its owner's from then on, or flies off again.
+/// `ids` are the carryall's and the unit's. Returns where it puts it down.
+pub fn deliver_by_carryall(
+    units: &mut Vec<Unit>,
+    terrain: &Terrain,
+    (role, house): (Role, Faction),
+    side: (usize, TeamColor),
+    (to, stays): ((f32, f32), bool),
+    ids: (u32, u32),
+) -> (f32, f32) {
+    // Put down as near there as there is room, clear of everyone, of every building's
     // squares and of the map's edge, which the carryall would otherwise stop short of.
     let taken = spots_taken(units, false);
-    let room = Role::Harvester.radius();
+    let room = role.radius();
     let clear = |spot: (f32, f32)| {
         let inside = [(-room, 0.0), (room, 0.0), (0.0, -room), (0.0, room)]
             .iter()
@@ -9486,13 +9506,12 @@ pub fn deliver_harvester(
                 .filter_map(Unit::plot)
                 .all(|plot| plot.distance_from(spot) > room)
     };
-    let drop = find_slots(terrain, units, front, DROP_TRIES, &taken, Going::Driving)
+    let drop = find_slots(terrain, units, to, DROP_TRIES, &taken, Going::Driving)
         .into_iter()
         .find(|&spot| clear(spot))
-        .or_else(|| terrain.nearest_walkable(Going::Driving, front))
-        .unwrap_or(front);
-    let from = past_the_edge(terrain, (refinery.x, refinery.z));
-    let side = (refinery.owner, refinery.color);
+        .or_else(|| terrain.nearest_walkable(Going::Driving, to))
+        .unwrap_or(to);
+    let from = past_the_edge(terrain, to);
     place_unit(
         units,
         terrain,
@@ -9502,33 +9521,25 @@ pub fn deliver_harvester(
         side,
         ids.0,
     );
-    place_unit(
-        units,
-        terrain,
-        from,
-        Role::Harvester,
-        WeaponKind::Unarmed,
-        side,
-        ids.1,
-    );
-    let [.., carrier, harvester] = &mut units[..] else {
-        return;
+    place_unit(units, terrain, from, role, role.weapon(), side, ids.1);
+    let [.., carrier, carried] = &mut units[..] else {
+        return drop;
     };
-    carrier.house = refinery.house;
+    carrier.house = house;
     carrier.heading = (drop.1 - from.1).atan2(drop.0 - from.0);
     (carrier.carrying, carrier.unloading) = (true, true);
     carrier.destination = drop;
     carrier.lift = Some(Lift::Deliver {
         then_leaves: !stays,
     });
-    harvester.house = refinery.house;
-    harvester.heading = carrier.heading;
-    harvester.altitude = hang_height(harvester);
-    harvester.theft = Some(Theft {
+    carried.house = house;
+    carried.heading = carrier.heading;
+    carried.altitude = hang_height(carried);
+    carried.theft = Some(Theft {
         carrier: ids.0,
         struggle: 0.0,
     });
-    harvester.field = terrain.nearest_field(drop).unwrap_or(drop);
+    drop
 }
 
 /// The first of this owner's finished refineries, if they have fewer harvesters than
@@ -16133,6 +16144,31 @@ mod tests {
         assert!(
             open_ground().on_map(harvester.x, harvester.z) && harvester.load > 0.0,
             "it is down and harvesting: {harvester:?}"
+        );
+    }
+
+    #[test]
+    fn a_carryall_brings_any_unit_a_script_asks_for_to_where_it_says_and_leaves() {
+        let to = (MAP_MIDDLE_X + 300.0, 2715.0);
+        let mut units = Vec::new();
+        let what = (Role::OrKobra, Faction::Ordos);
+        let drop = deliver_by_carryall(
+            &mut units,
+            open_ground(),
+            what,
+            (1, TeamColor::Red),
+            (to, false),
+            (1, 2),
+        );
+        assert!((drop.0 - to.0).hypot(drop.1 - to.1) < 100.0, "{drop:?}");
+        assert_eq!(units[1].weapon, WeaponKind::Cannon, "armed as its kind is");
+        fly(&mut units, 60.0);
+        assert!(units.iter().all(|u| u.role != Role::Carryall), "gone again");
+        let kobra = units.iter().find(|u| u.id == 2).unwrap();
+        assert_eq!((kobra.owner, kobra.theft), (1, None));
+        assert!(
+            (kobra.x - drop.0).hypot(kobra.z - drop.1) < 50.0,
+            "put down there"
         );
     }
 

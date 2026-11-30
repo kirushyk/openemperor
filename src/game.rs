@@ -2382,6 +2382,33 @@ impl mission::Battle for Game {
         thing.is_some_and(|thing| self.script_attacks.contains(&(thing, side)))
     }
 
+    fn carryall_delivery(&mut self, side: i32, kind: u16, to: (f32, f32)) -> Option<u32> {
+        let (role, house) = Role::named(campaign::kind_name(kind)?)?;
+        if !matches!(role.kind(), UnitKind::Vehicle | UnitKind::Infantry) {
+            return None;
+        }
+        let (owner, color) = self.side_owner(side)?;
+        let color = if owner == units::NEUTRAL {
+            color
+        } else {
+            self.colour_of((role, house), color)
+        };
+        let terrain = battlefield::terrain(self.battle_map);
+        let ids = (self.next_unit_id, self.next_unit_id + 1);
+        self.next_unit_id += 2;
+        units::deliver_by_carryall(
+            &mut self.units,
+            terrain,
+            (role, house),
+            (owner, color),
+            (to, false),
+            ids,
+        );
+        self.script_side_of.push((ids.1, side));
+        self.script_delivered.push(ids.1);
+        Some(ids.1)
+    }
+
     fn new_crate(&mut self, (x, z): (f32, f32), unit: Option<u16>) {
         let gift = match unit {
             Some(kind) => {
@@ -9764,7 +9791,7 @@ mod tests {
         for _ in 0..100 {
             game.update(0.1);
             let (x, z) = at(&game);
-            if x < 0.0 || z < 0.0 {
+            if !battlefield::terrain(game.battle_map).on_map(x, z) {
                 continue;
             }
             followed += 1;

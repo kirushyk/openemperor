@@ -2248,7 +2248,15 @@ fn read_shape(
     for object in &model.objects {
         gather(object, None, &IDENTITY, false, &used, &mut shape);
     }
-    shape.warhead = part_named(&model.objects, WARHEAD);
+    // Only the palace raises its warhead, in its `Move Start`: the Death Hand's own model has
+    // the part too, and is all of it in flight.
+    if shape
+        .sequences
+        .iter()
+        .any(|sequence| sequence.name == MOVE_START)
+    {
+        shape.warhead = part_named(&model.objects, WARHEAD);
+    }
     repaint(
         archive,
         &model,
@@ -5059,6 +5067,28 @@ mod tests {
                 .all(|part| part.veils.iter().all(|veil| veil.shows != Shows::Added))
         );
         assert!(missile.parts.iter().any(|part| !part.faces.is_empty()));
+    }
+
+    #[test]
+    fn the_death_hands_missile_on_the_disc_shows_all_the_way_to_where_it_lands() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        // Its model has an `HK_warhead` too, as the palace's has, but it raises none: its
+        // `Move` runs 100 frames, the first 40 of them its `Stationary` too.
+        for tenth in 0..80 {
+            let flown = tenth as f32 / 10.0;
+            let mut canvas = Canvas::default();
+            draw_death_hand(
+                &mut canvas,
+                (1000.0, 300.0, 1000.0),
+                (0.0, -1.0, 0.0),
+                flown,
+            );
+            assert!(!canvas.objects.is_empty(), "{flown} seconds out");
+        }
     }
 
     #[test]

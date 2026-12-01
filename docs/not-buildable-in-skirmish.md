@@ -16,6 +16,9 @@ The rest are below, by why they cannot be built.
 
 The list also has these commented out, so they are not buildings at all: `HKSmelter`,
 `HKLaWindtrap`, `ATSmelter`, `ATLaWindtrap`, `ORSmelter`, `ORLaWindtrap` and `TLDoom`.
+Our `--large-windtraps` and `--smelters` let a side build the large windtraps and the smelters
+all the same, from their commented-out sections and the disc's models of them. The rules give
+a smelter no work, so it only stands and uses power.
 
 ## The sub-houses' others
 

@@ -193,6 +193,32 @@ const MODELS: &[(Role, Option<Faction>, &str)] = {
         ),
         (Role::Windtrap, Some(Ordos), "Buildings\\or_windtrap_H0.XbF"),
         (
+            Role::LaWindtrap,
+            Some(Atreides),
+            "Buildings\\at_upgrdwindtrap_H0.xbf",
+        ),
+        (
+            Role::LaWindtrap,
+            Some(Harkonnen),
+            "Buildings\\HK_upgrdwindtrap_H0.XBF",
+        ),
+        (
+            Role::LaWindtrap,
+            Some(Ordos),
+            "Buildings\\or_upgrdwindtrap_H0.XbF",
+        ),
+        (
+            Role::Smelter,
+            Some(Atreides),
+            "Buildings\\AT_Smelter_H0.XbF",
+        ),
+        (
+            Role::Smelter,
+            Some(Harkonnen),
+            "Buildings\\HK_Smelter_H0.XBF",
+        ),
+        (Role::Smelter, Some(Ordos), "Buildings\\OR_Smelter_H0.XBF"),
+        (
             Role::Prop(Prop::Barrel),
             None,
             "Buildings\\IN_barrel_h0.xbf",
@@ -676,6 +702,26 @@ const ICONS: &[(Role, Option<Faction>, &str, &str)] = {
             Some(Ordos),
             "OR_Windtrap",
             "grey_OR_Windtrap",
+        ),
+        // The disc keeps only these of the large windtrap's and the smelter's: none of the
+        // Atreides' large windtrap, and only the grey of the Ordos' two.
+        (
+            Role::LaWindtrap,
+            Some(Harkonnen),
+            "HK_UpgWTrap",
+            "grey_HK_UpgWTrap",
+        ),
+        (
+            Role::Smelter,
+            Some(Atreides),
+            "AT_Smelter",
+            "Grey_AT_Smelter",
+        ),
+        (
+            Role::Smelter,
+            Some(Harkonnen),
+            "HK_Smelter",
+            "grey_HK_Smelter",
         ),
         (
             Role::Starport,
@@ -5727,6 +5773,22 @@ mod tests {
                 .iter()
                 .any(|part| part.veils.iter().any(|veil| veil.shows == Shows::Glowing))
         );
+    }
+
+    #[test]
+    fn the_disc_has_every_houses_large_windtrap_and_smelter() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        for role in [Role::LaWindtrap, Role::Smelter] {
+            for house in [Faction::Atreides, Faction::Harkonnen, Faction::Ordos] {
+                let mut building = Unit::for_test(1000.0, 1000.0, UnitKind::Building);
+                (building.role, building.house) = (role, house);
+                assert!(shape_of(&building).is_some(), "{house:?} {role:?}");
+            }
+        }
     }
 
     #[test]

@@ -714,7 +714,7 @@ const SCORES: [(&str, u32); 32] = [
 ];
 
 /// Every role but the palaces, which are one a house.
-const ALL_ROLES: [Role; 72] = [
+const ALL_ROLES: [Role; 74] = [
     Role::AtInfantry,
     Role::Scout,
     Role::AtSniper,
@@ -765,6 +765,8 @@ const ALL_ROLES: [Role; 72] = [
     Role::Refinery,
     Role::Wall,
     Role::Windtrap,
+    Role::LaWindtrap,
+    Role::Smelter,
     Role::Starport,
     Role::TlFleshVat,
     Role::IxResCentre,
@@ -1308,6 +1310,11 @@ pub enum Role {
     Prop(Prop),
     /// Makes the power the other buildings use.
     Windtrap,
+    /// A larger windtrap the original's rules leave commented out, built only when asked for.
+    LaWindtrap,
+    /// A building the original's rules leave commented out, built only when asked for. They
+    /// give it no work, so it only stands and uses power.
+    Smelter,
     /// Where what is ordered from off the planet is set down.
     Starport,
     /// The main building of the Tleilaxu, for a house allied with them.
@@ -1563,7 +1570,7 @@ pub struct DrillPose {
 /// and pads machines drive onto, and `s` room kept clear. A building's plot is its last rows,
 /// as many as it is deep; any before them are room kept clear in front of it.
 #[rustfmt::skip]
-const OCCUPY: [(&str, &[&str]); 42] = [
+const OCCUPY: [(&str, &[&str]); 45] = [
     ("ATBarracks", &["nbbbn", "nbbbn", "bbbbb", "bbbbb"]),
     ("ATConYard", &["nbbbn", "nbbbn", "bbbbb", "bbbbb", "bbbbb", "bbbbb", "nbbbb"]),
     ("ATFactory", &["nbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb"]),
@@ -1574,6 +1581,7 @@ const OCCUPY: [(&str, &[&str]); 42] = [
     ("ATINSultan", &["ddbbbdd", "bbbbbbb", "bbbbbbb", "bbbbbbb", "ddbbbdd"]),
     ("ATPalace", &["nnbbbnn", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb"]),
     ("ATRefinery", &["sssssssssss", "sssssssssss", "sssssssssss", "ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
+    ("ATSmelter", &["ssss", "ssss", "ssss", "nbbn", "bbbb", "bbbb", "nbbb", "nbbb"]),
     ("ATStarport", &["sssbsbsss", "sssbbbsss", "ddddddddd", "ddddddddd", "ddddddddd", "nnbbbbbnn", "nnnbbbbnn"]),
     ("FRCamp", &["ddbbdd", "dbbbbb", "dbbbbb", "bbbbbb", "dbbbbd", "ddbbdd"]),
     ("GUPalace", &["sdsssds", "bdbbbdb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "ddbbbdd", "bbdbdbb"]),
@@ -1589,6 +1597,7 @@ const OCCUPY: [(&str, &[&str]); 42] = [
     ("HKINTownhall", &["bddb", "dbbd", "dbbd", "bddb"]),
     ("HKPalace", &["nnbbnnnnn", "nbbbbnnnn", "bbbbbbbbb", "bbbbbbbbb", "bbbbbbbbb", "bbbbbbnnn", "nbbbbnnnn"]),
     ("HKRefinery", &["sssssssssss", "sssssssssss", "sssssssssss", "ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
+    ("HKSmelter", &["ssss", "ssss", "ssss", "nbbn", "bbbb", "bbbb", "nbbb", "nbbb"]),
     ("HKStarport", &["sssbsbsss", "sssbbbsss", "ddddddddd", "ddddddddd", "ddddddddd", "nnbbbbbnn", "nnnbbbbnn"]),
     ("HLINElectricVent", &["dbbbbd", "bbbbbb", "bbbbbb", "bbbbbb", "bbbbbb", "dbbbbd"]),
     ("HLINMHut", &["dbdd", "bbbb", "bdbb"]),
@@ -1603,6 +1612,7 @@ const OCCUPY: [(&str, &[&str]); 42] = [
     ("ORINTownHall", &["bbbbb", "bbbbb", "bbbbb", "dbdbd"]),
     ("ORPalace", &["nnbbbbbnn", "nnbbbbbnn", "bbbbbbbbb", "nnbbbbbnn", "nnnbbbnnn", "nnnbbbnnn"]),
     ("ORRefinery", &["sssssssssss", "sssssssssss", "sssssssssss", "ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
+    ("ORSmelter", &["ssss", "ssss", "ssss", "nbbn", "bbbb", "bbbb", "nbbb", "nbbb"]),
     ("ORStarport", &["ssdbbbdss", "sddbbbdds", "ddddddddd", "ddddddddd", "ddddddddd", "nnbdddbnn", "nnbbbbbnn", "nnbbbbnnn"]),
     ("SMStarport", &["ssssssss", "ssssssss", "ssssssss", "dddddddd", "dddddddd", "dddddddd", "bdddddbb", "bdddddbb", "bdddddbb", "bbbbbbbb", "bbbbbbbb"]),
     ("TLFleshVat", &["bdb", "bbb", "bbb", "bbb", "bbb", "bbb"]),
@@ -1767,6 +1777,8 @@ impl Role {
             | Role::Wall
             | Role::Prop(_)
             | Role::Windtrap
+            | Role::LaWindtrap
+            | Role::Smelter
             | Role::Starport => UnitKind::Building,
         }
     }
@@ -1838,6 +1850,8 @@ impl Role {
             Role::Wall => "Wall",
             Role::Prop(prop) => prop.name(),
             Role::Windtrap => "Windtrap",
+            Role::LaWindtrap => "Large Windtrap",
+            Role::Smelter => "Smelter",
             Role::Starport => "Starport",
             Role::FrFremen => "Fremen Warrior",
             Role::FrAdvFremen => "Fremen Fedaykin",
@@ -1889,6 +1903,8 @@ impl Role {
             | Role::Wall
             | Role::Prop(_)
             | Role::Windtrap
+            | Role::LaWindtrap
+            | Role::Smelter
             | Role::Starport
             | Role::IxInfiltrator => WeaponKind::Unarmed,
             Role::FrFremen => WeaponKind::Sniper,
@@ -2045,6 +2061,8 @@ impl Role {
             Role::IxProjector => 1000.0,
             Role::Prop(prop) => prop.health(),
             Role::Windtrap => 1500.0,
+            Role::LaWindtrap => 4000.0,
+            Role::Smelter => 3000.0,
             Role::HkAssault => 2400.0,
             Role::AtRepairUnit | Role::HkMissile | Role::OrAdp | Role::OrDustScout => 1100.0,
             Role::Mcv => 4500.0,
@@ -2122,7 +2140,8 @@ impl Role {
             | Role::AtOrni
             | Role::OrLaserTank
             | Role::OrApc
-            | Role::OrEits => 3,
+            | Role::OrEits
+            | Role::LaWindtrap => 3,
             Role::Mcv
             | Role::Harvester
             | Role::Refinery
@@ -2227,6 +2246,7 @@ impl Role {
             Role::Harvester => Armour::Harvester,
             Role::HkAdp | Role::AtAdp | Role::AtOrni | Role::HkGunship => Armour::Aircraft,
             Role::Palace(_) | Role::GuPalace => Armour::Cy,
+            Role::Smelter => Armour::Light,
             _ if self.kind() == UnitKind::Tower => Armour::Heavy,
             _ if self.kind() == UnitKind::Building => Armour::Building,
             _ => Armour::Light,
@@ -2366,6 +2386,10 @@ impl Role {
             Role::Prop(_) => 0.0,
             // The original's 240 against a pillbox's 309.
             Role::Windtrap => 6.0,
+            // The original's 309, as a pillbox's.
+            Role::LaWindtrap => 8.0,
+            // The rules give it no `BuildTime`; as long as a refinery, which costs the same.
+            Role::Smelter => 18.0,
             // The original's 720, as the refinery's.
             Role::Starport => 18.0,
             Role::AtRocketTurret | Role::HkGunTurret | Role::OrPopUpTurret => 12.0,
@@ -2421,6 +2445,9 @@ impl Role {
             Role::Wall => 20,
             Role::Prop(_) => 0,
             Role::Windtrap => 225,
+            // The Atreides' and Harkonnen's; the Ordos' is 350.
+            Role::LaWindtrap => 300,
+            Role::Smelter => 1500,
             Role::Starport => 1500,
             Role::FrFremen | Role::Civilian(_) => 150,
             Role::FrAdvFremen => 250,
@@ -2456,6 +2483,8 @@ impl Role {
             }
             Role::ImBarracks | Role::FrCamp => Some(Role::Barracks),
             Role::Barracks | Role::Refinery | Role::Factory | Role::Outpost => Some(Role::Windtrap),
+            Role::LaWindtrap => Some(Role::Barracks),
+            Role::Smelter => Some(Role::Hanger),
             role if role.kind() == UnitKind::Tower => Some(Role::Barracks),
             Role::Helipad | Role::Starport => Some(Role::Hanger),
             Role::Palace(_) => Some(Role::Starport),
@@ -2533,7 +2562,11 @@ impl Role {
 
     /// How much power one makes, as the original's `PowerGenerated`.
     pub fn power_made(self) -> i32 {
-        if self == Role::Windtrap { 100 } else { 0 }
+        match self {
+            Role::Windtrap => 100,
+            Role::LaWindtrap => 500,
+            _ => 0,
+        }
     }
 
     /// How much power one uses, as the original's `PowerUsed`. A refinery's every further pad
@@ -2545,7 +2578,7 @@ impl Role {
             Role::Outpost | Role::TlFleshVat | Role::IxResCentre => 60,
             Role::Hanger => 50,
             Role::Starport => 100,
-            Role::Helipad | Role::ImBarracks => 30,
+            Role::Helipad | Role::ImBarracks | Role::Smelter => 30,
             Role::Palace(_) => 150,
             Role::GuPalace => 180,
             Role::AtRocketTurret | Role::HkGunTurret | Role::OrPopUpTurret => 75,
@@ -2820,6 +2853,8 @@ impl Role {
             (Role::ImBarracks, _) => (3, 5),
             (Role::FrCamp, _) => (6, 6),
             (Role::Helipad, _) => (2, 3),
+            (Role::LaWindtrap, Harkonnen) => (3, 2),
+            (Role::Smelter, _) => (4, 5),
             (Role::Wall, _) => (1, 1),
             (Role::Prop(prop), house) => prop.plot_size(house),
             (Role::Extra(extra), _) => extra.kind().plot,
@@ -3089,6 +3124,8 @@ impl Role {
             | Role::FrCamp
             | Role::Wall
             | Role::Windtrap
+            | Role::LaWindtrap
+            | Role::Smelter
             | Role::Starport
             | Role::Helipad
             | Role::AtRocketTurret
@@ -3187,7 +3224,7 @@ impl Role {
             | Role::SurfaceWorm => [1.0, 1.0, 1.0],
             Role::Windtrap => [1.0, 1.4, 1.0],
             // The plain block drawn for a building with no model of its own.
-            Role::Starport => [2.2, 0.86, 1.824],
+            Role::Starport | Role::LaWindtrap | Role::Smelter => [2.2, 0.86, 1.824],
         }
     }
 
@@ -3545,7 +3582,7 @@ pub enum Debris {
 }
 
 /// The rules' `Debris` of every kind of ours that has one, by the rules' name for it.
-const DEBRIS: [(&str, Debris); 161] = [
+const DEBRIS: [(&str, Debris); 167] = [
     ("AKINDrKynes", Debris::Small),
     ("AKINNoddingDonkey", Debris::Small),
     ("AKINhungfigure", Debris::Small),
@@ -3572,7 +3609,9 @@ const DEBRIS: [(&str, Debris); 161] = [
     ("ATOutpost", Debris::Medium),
     ("ATPalace", Debris::Medium),
     ("ATPillBox", Debris::Small),
+    ("ATLaWindtrap", Debris::Medium),
     ("ATRefinery", Debris::Large),
+    ("ATSmelter", Debris::Small),
     ("ATRepairUnit", Debris::Medium),
     ("ATRocketTurret", Debris::Small),
     ("ATSmWindtrap", Debris::Small),
@@ -3630,7 +3669,9 @@ const DEBRIS: [(&str, Debris); 161] = [
     ("HKMissile", Debris::Medium),
     ("HKOutpost", Debris::Medium),
     ("HKPalace", Debris::Large),
+    ("HKLaWindtrap", Debris::Medium),
     ("HKRefinery", Debris::Large),
+    ("HKSmelter", Debris::Medium),
     ("HKSmWindtrap", Debris::Medium),
     ("HKStarport", Debris::Large),
     ("HLINElectricVent", Debris::Small),
@@ -3695,7 +3736,9 @@ const DEBRIS: [(&str, Debris); 161] = [
     ("OROutpost", Debris::Medium),
     ("ORPalace", Debris::Medium),
     ("ORPopUpTurret", Debris::Small),
+    ("ORLaWindtrap", Debris::Medium),
     ("ORRefinery", Debris::Large),
+    ("ORSmelter", Debris::Medium),
     ("ORSmWindtrap", Debris::Medium),
     ("ORStarport", Debris::Large),
     ("SMQuad", Debris::Medium),
@@ -11345,7 +11388,7 @@ crate::save::saved! {
     enum Prop { Barrel, Drum, FactoryFrigate, Spotlight, GreenSmoke, CrawlerWreck, HarvesterWreck, BuggyWreck, HungFigure, Scenery(a) }
     struct Scenery(a)
     struct Extra(a)
-    enum Role { AtInfantry, Scout, AtSniper, Engineer, AtKindjal, HkAssault, AtRepairUnit, Mcv, Harvester, HkInkVine, HkMissile, AtMongoose, AtMinotaurus, AdvCarryall, Carryall, HkAdp, AtAdp, AtOrni, HkGunship, OrAdp, OrEits, HkLightInf, HkTrooper, OrSaboteur, OrMortar, AtTrike, HkBuzzsaw, HkFlame, HkDevastator, OrDustScout, OrLaserTank, OrKobra, OrApc, AtApc, HkFlamer, OrChemical, AtRocketTurret, HkFlameTurret, HkGunTurret, AtPillbox, OrGasTurret, OrPopUpTurret, Outpost, Barracks, Factory, Hanger, Helipad, Refinery, Palace(a), Wall, Prop(a), Windtrap, Starport, TlFleshVat, IxResCentre, GuPalace, ImBarracks, FrCamp, FrFremen, FrAdvFremen, Civilian(a), HkGeneral, Extra(a), ImSardaukar, TlContaminator, IxInfiltrator, GuMaker, GuNiabTank, OrDeviator, IxProjector, OrAaTrooper, AtSonicTank, ImAdvSardaukar, TlLeech, WormRider, SurfaceWorm }
+    enum Role { AtInfantry, Scout, AtSniper, Engineer, AtKindjal, HkAssault, AtRepairUnit, Mcv, Harvester, HkInkVine, HkMissile, AtMongoose, AtMinotaurus, AdvCarryall, Carryall, HkAdp, AtAdp, AtOrni, HkGunship, OrAdp, OrEits, HkLightInf, HkTrooper, OrSaboteur, OrMortar, AtTrike, HkBuzzsaw, HkFlame, HkDevastator, OrDustScout, OrLaserTank, OrKobra, OrApc, AtApc, HkFlamer, OrChemical, AtRocketTurret, HkFlameTurret, HkGunTurret, AtPillbox, OrGasTurret, OrPopUpTurret, Outpost, Barracks, Factory, Hanger, Helipad, Refinery, Palace(a), Wall, Prop(a), Windtrap, LaWindtrap, Smelter, Starport, TlFleshVat, IxResCentre, GuPalace, ImBarracks, FrCamp, FrFremen, FrAdvFremen, Civilian(a), HkGeneral, Extra(a), ImSardaukar, TlContaminator, IxInfiltrator, GuMaker, GuNiabTank, OrDeviator, IxProjector, OrAaTrooper, AtSonicTank, ImAdvSardaukar, TlLeech, WormRider, SurfaceWorm }
     enum Facing { LeftBottom, LeftTop, RightTop, RightBottom }
     enum Deployment { Idle, Turning, Drilling }
     enum Teleport { Ready, Leaving { to, since }, Arriving(a), Asleep(a) }

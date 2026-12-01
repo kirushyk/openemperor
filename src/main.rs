@@ -75,6 +75,9 @@ Options:
                      territory 7, with the Fremen)
                      or a Heighliner's, as AtreidesHeighlinerMission
   --missions         List the battles --mission can go into, and quit
+  --large-windtraps  Let the large windtrap be built, which the original's rules leave out
+  --smelters         Let the smelter be built, which the original's rules leave out; it
+                     only stands and uses power, as the rules give it no work
   -h, --help         Print this help and quit
 ";
 
@@ -84,6 +87,8 @@ struct Options {
     help: bool,
     campaign_maps: bool,
     list_missions: bool,
+    large_windtraps: bool,
+    smelters: bool,
     mission: Option<String>,
     movie: Option<std::path::PathBuf>,
 }
@@ -96,6 +101,8 @@ impl Options {
                 Some("-h" | "--help") => options.help = true,
                 Some("--campaign-maps") => options.campaign_maps = true,
                 Some("--missions") => options.list_missions = true,
+                Some("--large-windtraps") => options.large_windtraps = true,
+                Some("--smelters") => options.smelters = true,
                 Some("--mission") => {
                     let name = args.next().ok_or("--mission needs a mission's name")?;
                     options.mission = Some(name.to_string_lossy().into_owned());
@@ -200,6 +207,13 @@ fn main() {
     };
     let mut game = game::Game::new(width as f32, height as f32).with_start_seed(seed);
     game.saves_folder = platform::saves_folder();
+    game.cut_buildings = [
+        (options.large_windtraps, units::Role::LaWindtrap),
+        (options.smelters, units::Role::Smelter),
+    ]
+    .into_iter()
+    .filter_map(|(asked, role)| asked.then_some(role))
+    .collect();
     #[cfg(target_os = "macos")]
     let mounted = disc.is_dir();
     // The disc's own models, read while the menus show, take the place of ours once read.
@@ -495,6 +509,8 @@ mod tests {
         assert_eq!(options.mission.as_deref(), Some("ATP1M7FR"));
         assert!(options.campaign_maps && !options.list_missions);
         assert!(parse(&["--missions"]).unwrap().list_missions);
+        let options = parse(&["--large-windtraps", "--smelters"]).unwrap();
+        assert!(options.large_windtraps && options.smelters);
         assert!(parse(&["-h"]).unwrap().help);
         let movie = parse(&["intro.bik"]).unwrap().movie;
         assert_eq!(movie, Some("intro.bik".into()));

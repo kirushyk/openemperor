@@ -3092,6 +3092,9 @@ pub struct Game {
     /// Campaign faction of the current game; `None` in a single battle.
     pub faction: Option<Faction>,
     pub skirmish: SkirmishConfig,
+    /// The buildings the original's rules leave commented out that the command line asks to
+    /// be buildable: the large windtrap, the smelter or both.
+    pub cut_buildings: Vec<Role>,
     pub name_focused: bool,
     pub dropdown_open: bool,
     /// The folder of maps the open dropdown shows, and how many columns on it is scrolled.
@@ -3322,6 +3325,7 @@ impl Game {
             confirming: None,
             faction: None,
             skirmish: SkirmishConfig::default(),
+            cut_buildings: Vec::new(),
             name_focused: false,
             dropdown_open: false,
             map_folder: MapFolder::Skirmish,
@@ -3708,6 +3712,7 @@ impl Game {
                 .collect(),
             BuildTab::Buildings => building_order(house)
                 .filter(|role| !matches!(role, Role::Palace(_)) || self.superweapon_allowed())
+                .chain(self.cut_buildings.iter().copied())
                 .chain(allies.iter().filter_map(|ally| ally.main_building()))
                 .map(Entry::Make)
                 .collect(),
@@ -7705,8 +7710,8 @@ battle_state! {
     ],
     not: [
         screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
-        name_focused, dropdown_open, map_folder, map_scroll, color_open, focused, key_paused,
-        stats_open, minimap_dragging, reply, last_pick, placing_press, wall_start,
+        cut_buildings, name_focused, dropdown_open, map_folder, map_scroll, color_open, focused,
+        key_paused, stats_open, minimap_dragging, reply, last_pick, placing_press, wall_start,
         aiming_strike, click_mode, speeches, last_said, selection_anchor, press_point,
         scrolled_since_press, menu_seconds, movie_playing, control_held, battles_begun,
         screen_elapsed, saves_folder, saves, saves_scroll, saves_picked, save_name,
@@ -11552,6 +11557,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_large_windtrap_and_the_smelter_are_built_only_when_asked_for() {
+        let mut game = in_battle();
+        let both = [Role::LaWindtrap, Role::Smelter];
+        for role in both {
+            assert!(!offers(&game, BuildTab::Buildings, role), "{role:?}");
+        }
+        game.cut_buildings = both.to_vec();
+        for role in both {
+            assert!(offers(&game, BuildTab::Buildings, role), "{role:?}");
+            game.site = Site::Placing(role);
+            let (x, y) = buildable_spot_on_screen(&mut game);
+            click_at(&mut game, x, y);
+            let built = game.units.last().unwrap();
+            assert_eq!((built.role, built.owner), (role, 0));
+        }
+        assert_eq!(Role::LaWindtrap.power_made(), 500);
+        assert_eq!(Role::Smelter.power_used(), 30);
     }
 
     #[test]

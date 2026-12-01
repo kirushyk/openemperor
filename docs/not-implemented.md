@@ -14,7 +14,7 @@ these is in the original's executable is in [game-exe.md](game-exe.md).
     gun's `TurretMuzzleFlash` names, whose glowing faces all show;
   - the windtraps' wind (`?leftwind`, `?rightwind`);
   - the palace's and the lightning gate's lightning (`?lightning…`);
-  - Ordos shields (`?{SHIELD}`) and the Leech's mark (`?~~2{LEECH}`);
+  - Ordos shields (`?{SHIELD}`);
   - the sandworm's mouth (`?sandymouth`, `?worm02`).
 
   Many of these have picture slides in the model that would play once they are drawn.
@@ -223,8 +223,8 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
 - **The worm rider** comes and goes in place of its Fedaykin, the same unit. Not done: the
   worm's rising and sinking runs (GAME.EXE waits for them), the thumper's own look and sound,
   and GAME.EXE's retry when the worm has no room to come up; ours always has.
-- **The leech** feeds and breeds as GAME.EXE's (0x488b6e, 0x55ec80). Not done: the leech's
-  mark on its vehicle (`?~~2{LEECH}`), the warnings the player hears of a unit taken, and a
+- **The leech** feeds and breeds as GAME.EXE's (0x488b6e, 0x55ec80). Its larva shows on its
+  vehicle as the model's `?~~2{LEECH}` part. Not done: the warnings the player hears of a unit taken, and a
   leech dying once its side is beaten.
 - **Cash with no spice**: on a skirmish map with no spice at all, each side gets 10000 to
   20000 now and then, every 4000 to 8000 updates, the rules' `CashDeliveryWhenNoSpice`

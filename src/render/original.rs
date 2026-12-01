@@ -1314,6 +1314,9 @@ struct Part {
     numbered_light: Option<(String, u32)>,
     /// Which of its turn of lights it is, and how many glow in turn, for one that takes turns.
     turn: Option<(usize, usize)>,
+    /// Whether it is the leech a vehicle's model shows feeding on it, its `?~~2{LEECH}`, which
+    /// shows only while one does.
+    leech: bool,
     /// Whether it is the gun a soldier sets up, standing apart from the one he carries: it
     /// holds the turret of the gun he fires once dug in (`::1`) and stays put but for its recoil,
     /// and shows only once he is, as a mortar's `Mortorgun01`.
@@ -2485,8 +2488,10 @@ fn gather(
     // A part that bends glows as its frames have it, as a NIAB tank's portal opening.
     let lit = is_light(&object.name) || flows || shape.glows || object.bending.is_some();
     // A shot's, a flash's or a hit's box that only marks where an effect plays shows nothing.
-    let shown =
-        !object.name.contains(CONDITION_MARK) && !(shape.glows && object.name.contains(GLINT_MARK));
+    let leech = object.name.contains(LEECH_MARK);
+    let shown = leech
+        || !object.name.contains(CONDITION_MARK)
+            && !(shape.glows && object.name.contains(GLINT_MARK));
     let veils = object
         .faces
         .iter()
@@ -2550,6 +2555,7 @@ fn gather(
                 Some((stem.to_string(), number))
             }),
         turn: None,
+        leech,
         set_up: object
             .children
             .iter()
@@ -3217,6 +3223,9 @@ fn looped(ranges: &[(usize, usize)], played: usize) -> usize {
 
 /// What the name of a part holds that shows only when something has happened to the unit.
 const CONDITION_MARK: char = '{';
+/// What a vehicle model's part that is the leech feeding on it has in its name, as GAME.EXE
+/// finds it: `?~~2{LEECH}`, painted with the see-through `Leeched_128.tga`.
+const LEECH_MARK: &str = "{LEECH}";
 
 /// What the name of a part of a refinery's model holds before the number of its pad, for the
 /// pads it slides out as it is upgraded; and what the sequence that slides one out is called,
@@ -3508,6 +3517,7 @@ pub(super) fn draw(canvas: &mut Canvas, unit: &Unit, team: [f32; 3], time: f32) 
                 .map_or_else(|| frame_for(part), |pad| pad_frame(shape, unit, pad))
         }),
         set_up: shows_set_up(&unit),
+        leeched: unit.leech.is_some(),
     };
     draw_posed(canvas, shape, &posed, team);
     true
@@ -3557,6 +3567,8 @@ struct Posed {
     worlds: Vec<[[f32; 4]; 4]>,
     /// Whether what it sets up is set up, and shows.
     set_up: bool,
+    /// Whether a leech feeds on it, and its model's leech shows.
+    leeched: bool,
 }
 
 /// Draws a dead soldier with the original's model, as far into its death as it has got, and
@@ -3577,6 +3589,7 @@ pub(super) fn draw_body(canvas: &mut Canvas, body: &Body, team: [f32; 3]) -> boo
         slid: 0.0,
         worlds: pose(shape, unit.tube_pitch, unit.gun_turn, frame),
         set_up: shows_set_up(&unit),
+        leeched: false,
     };
     draw_posed(canvas, shape, &posed, team);
     true
@@ -3644,6 +3657,7 @@ pub(super) fn draw_tornado(canvas: &mut Canvas, tornado: &Tornado, time: f32) ->
         slid: time * FRAMES_PER_SECOND,
         worlds: pose(shape, 0.0, 0.0, frame),
         set_up: true,
+        leeched: false,
     };
     draw_posed(canvas, shape, &posed, [0.0; 3]);
     true
@@ -3736,6 +3750,7 @@ fn draw_effect_shape(
         slid: seconds * FRAMES_PER_SECOND,
         worlds: pose(shape, 0.0, 0.0, frame),
         set_up: true,
+        leeched: false,
     };
     draw_posed(canvas, shape, &posed, [0.0; 3]);
 }
@@ -3764,6 +3779,7 @@ pub(super) fn draw_frigate(
         slid: time * FRAMES_PER_SECOND,
         worlds: pose(shape, 0.0, 0.0, frame),
         set_up: true,
+        leeched: false,
     };
     draw_posed(canvas, shape, &posed, team);
     true
@@ -3924,6 +3940,7 @@ pub(super) fn draw_ruin(canvas: &mut Canvas, ruin: &Ruin, team: [f32; 3]) -> boo
         slid: ruin.age * FRAMES_PER_SECOND,
         worlds: pose_by(shape, 0.0, 0.0, |_| frame),
         set_up: true,
+        leeched: false,
     };
     draw_posed(canvas, shape, &posed, team);
     true
@@ -4136,6 +4153,7 @@ fn posed(shape: &Shape, body: Place, frame: usize, seconds: f32) -> Posed {
         slid: seconds * FRAMES_PER_SECOND,
         worlds: pose(shape, 0.0, 0.0, frame),
         set_up: true,
+        leeched: false,
     }
 }
 
@@ -4185,6 +4203,7 @@ pub(super) fn draw_crate(canvas: &mut Canvas, kind: CrateKind, at: [f32; 3], tim
         slid: time * FRAMES_PER_SECOND,
         worlds: pose(shape, 0.0, 0.0, frame),
         set_up: true,
+        leeched: false,
     };
     draw_posed(canvas, shape, &posed, [0.0; 3]);
     true
@@ -4213,6 +4232,7 @@ pub(super) fn draw_debris(
         slid: 0.0,
         worlds: pose(shape, 0.0, 0.0, 0),
         set_up: true,
+        leeched: false,
     };
     draw_posed(canvas, shape, &posed, [0.0; 3]);
     true
@@ -4254,6 +4274,7 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
         slid,
         ref worlds,
         set_up,
+        leeched,
     } = *posed;
     let pivot = shape.pivot.unwrap_or_default();
     let mut veils = Vec::new();
@@ -4275,7 +4296,7 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
     for (at, part) in shape.parts.iter().enumerate() {
         let within = part.parent.is_none_or(|parent| shown[parent]);
         let away = standing && shape.warhead == Some(at);
-        shown.push(within && (set_up || !part.set_up) && !away);
+        shown.push(within && (set_up || !part.set_up) && !away && (leeched || !part.leech));
     }
     for ((part, world), _) in shape
         .parts
@@ -4510,7 +4531,7 @@ mod tests {
             layer: 7,
         };
         let mut shape = Shape::default();
-        for name in ["?tornado", "?~~2{LEECH}"] {
+        for name in ["?tornado", "?{SHIELD}"] {
             gather(
                 &triangle(name),
                 None,
@@ -4535,6 +4556,7 @@ mod tests {
             slid: 0.0,
             worlds: pose(&shape, 0.0, 0.0, 0),
             set_up: true,
+            leeched: false,
         };
         let mut canvas = Canvas::default();
         draw_posed(&mut canvas, &shape, &posed, [0.0; 3]);
@@ -5067,6 +5089,32 @@ mod tests {
                 .all(|part| part.veils.iter().all(|veil| veil.shows != Shows::Added))
         );
         assert!(missile.parts.iter().any(|part| !part.faces.is_empty()));
+    }
+
+    #[test]
+    fn a_vehicle_on_the_disc_shows_the_leech_feeding_on_it_only_while_one_does() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        let mut trike = Unit::for_test(1000.0, 1000.0, UnitKind::Vehicle);
+        trike.role = Role::AtTrike;
+        trike.house = Faction::Atreides;
+        let drawn = |unit: &Unit| {
+            let mut canvas = Canvas::default();
+            assert!(draw(&mut canvas, unit, [0.0; 3], 0.0));
+            canvas.decals.len()
+        };
+        let clean = drawn(&trike);
+        trike.leech = Some(crate::units::Leech {
+            owner: 1,
+            color: crate::game::TeamColor::Red,
+            life: crate::units::LEECH_LIFE,
+            drained: false,
+        });
+        // Its `?~~2{LEECH}`: 14 faces of `Leeched_128.tga`, seen through.
+        assert_eq!(drawn(&trike), clean + 14 * 3);
     }
 
     #[test]

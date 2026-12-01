@@ -4572,8 +4572,9 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
             canvas.text_centered("Ready", cx, cell.y + cell.h - 12.0 * s, chat_px(game), GOLD);
         } else if let Some(role) = makes {
             // Its price, dimmed while there is not that much money.
-            let price = format!("${}", role.cost());
-            let affordable = role.cost() <= game.player_money();
+            let house = made.map_or(game.faction_of(0), |(_, house)| house);
+            let price = format!("${}", role.cost(house));
+            let affordable = role.cost(house) <= game.player_money();
             let color = if can_make && affordable { TEXT } else { QUIET };
             let y = cell.y + cell.h - 12.0 * s;
             canvas.text_left(&price, cell.x + 6.0 * s, y, chat_px(game), color);

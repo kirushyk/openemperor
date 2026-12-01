@@ -141,11 +141,11 @@ impl Strategy {
             Some(building) => building,
             None => {
                 let role = self.next_building(units)?;
-                (role, role.build_seconds())
+                (role, role.build_seconds(units[mcv].house))
             }
         };
         let dt = dt * units::work_pace(units, owner);
-        let left = units::work_and_pay(role, left, dt, money, self.terms);
+        let left = units::work_and_pay((role, units[mcv].house), left, dt, money, self.terms);
         self.building = Some((role, left));
         if left > 0.0 {
             return None;
@@ -155,7 +155,7 @@ impl Strategy {
         let at = room_near(units, terrain, role, maker.house, (maker.x, maker.z))?;
         self.building = None;
         let mut building = units::new_building(terrain, at, role, (owner, maker.color), id);
-        building.house = maker.house;
+        building.join_house(maker.house);
         Some(building)
     }
 
@@ -191,13 +191,21 @@ impl Strategy {
     /// What its base still needs paid: the rest of the building on its way, or all of the
     /// next one it will build. It keeps that much back from its army.
     pub fn saving_for(&self, units: &[Unit]) -> i32 {
+        // Its house is its units'.
+        let Some(house) = units
+            .iter()
+            .find(|u| u.owner == self.owner)
+            .map(|u| u.house)
+        else {
+            return 0;
+        };
         match self.building {
             Some((role, left)) => {
-                self.terms.cost_of(role) - units::paid_for(role, left, self.terms)
+                self.terms.cost_of(role, house) - units::paid_for(role, house, left, self.terms)
             }
             None => self
                 .next_building(units)
-                .map_or(0, |role| self.terms.cost_of(role)),
+                .map_or(0, |role| self.terms.cost_of(role, house)),
         }
     }
 

@@ -298,8 +298,8 @@ done:
 
 Walls are placed as the original's are: a click picks the first square, the route to the
 cursor shows one square wide, a second click sets it, and a right click lets go of the first
-square, then of the wall. The squares then go up one after another, 20 credits and 1.5
-seconds each, as `Rules.txt`'s `Cost` and `BuildTime` scaled. Each square shows the disc's
+square, then of the wall. The squares then go up one after another, 20 credits and 2.4
+seconds each, `Rules.txt`'s `Cost` and `BuildTime` of 60 updates. Each square shows the disc's
 piece for how it joins its owner's walls beside it. Not done yet:
 
 - **How the original routes a wall**: the original places walls in a cursor mode of its

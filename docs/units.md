@@ -131,8 +131,9 @@ as `Rules.txt` says, a factory or a barracks. It costs what `Rules.txt` says. It
 the disc's model, or without the disc with our plain block.
 
 Each main building makes its mini-house's first unit, which is in the Infantry menu after the
-house's own five (the Vehicles menu has no room left). Their cost and speed come from
-`Rules.txt`. Their health and build time are scaled like our other units'. They are drawn with
+house's own five (the Vehicles menu has no room left). Their cost, health, build time and
+speed come from `Rules.txt`, as every kind's do: its own house's section's `Cost`, `Health`
+and `BuildTime`. They are drawn with
 the disc's models; without the disc, soldiers are our plain soldier, the Infiltrator our
 Atreides APC, and the Maker our Inkvine. The other units need an upgraded main building, and
 we have no upgrades yet (TASK-16). The drop ship is called in, not built.

@@ -141,7 +141,7 @@ impl Market {
                 .iter()
                 .map(|&role| Offer {
                     role,
-                    price: role.cost(),
+                    price: role.cost(house),
                     stock: 0,
                 })
                 .collect(),
@@ -154,25 +154,26 @@ impl Market {
             let share = battlefield::next_random(&mut market.random);
             offer.stock = (share * f32::from(STARPORT_STARTING_STOCK + 1)) as u8;
         }
-        market.reprice();
+        market.reprice(house);
         market
     }
 
-    /// Gives each kind a new price, up to the variation either side of what it costs to make.
-    fn reprice(&mut self) {
+    /// Gives each kind a new price, up to the variation either side of what it costs this
+    /// house to make.
+    fn reprice(&mut self, house: Faction) {
         for offer in &mut self.offers {
             let swing = battlefield::next_random(&mut self.random) * 2.0 - 1.0;
-            let price = offer.role.cost() as f32 * (1.0 + swing * STARPORT_PRICE_VARIATION);
+            let price = offer.role.cost(house) as f32 * (1.0 + swing * STARPORT_PRICE_VARIATION);
             offer.price = (price / 10.0).round() as i32 * 10;
         }
     }
 
     /// Lets the market's time go by: its prices change and its stock grows.
-    fn tick(&mut self, dt: f32) {
+    fn tick(&mut self, dt: f32, house: Faction) {
         self.price_in -= dt;
         if self.price_in <= 0.0 {
             self.price_in += STARPORT_PRICE_SECONDS;
-            self.reprice();
+            self.reprice(house);
         }
         self.stock_in -= dt;
         if self.stock_in <= 0.0 {
@@ -2367,7 +2368,7 @@ impl mission::Battle for Game {
         };
         let sold = self.units.remove(at);
         if let Some(money) = self.money.get_mut(sold.owner) {
-            *money += sold.role.cost() / 2;
+            *money += sold.role.cost(sold.house) / 2;
         }
     }
 
@@ -3820,7 +3821,7 @@ impl Game {
     /// the player's starport as the countdown runs out; what it brings is paid back if there
     /// is no starport for it.
     fn run_market(&mut self, dt: f32) {
-        self.market.tick(dt);
+        self.market.tick(dt, self.faction_of(0));
         let terrain = battlefield::terrain(self.battle_map);
         if let Some((cargo, left)) = &mut self.market.frigate {
             *left -= dt;
@@ -3839,7 +3840,10 @@ impl Game {
             }
             if *left <= 0.0 {
                 let unsent = std::mem::take(cargo);
-                self.money[0] += unsent.iter().map(|role| role.cost()).sum::<i32>();
+                self.money[0] += unsent
+                    .iter()
+                    .map(|role| role.cost(self.faction_of(0)))
+                    .sum::<i32>();
                 self.market.frigate = None;
             }
         }
@@ -3859,7 +3863,10 @@ impl Game {
             .position(|u| u.alive && u.id == frigate.starport && u.owner == frigate.owner);
         let Some(starport) = starport else {
             let unsent = frigate.turn_back();
-            self.money[0] += unsent.iter().map(|role| role.cost()).sum::<i32>();
+            self.money[0] += unsent
+                .iter()
+                .map(|role| role.cost(self.faction_of(0)))
+                .sum::<i32>();
             if frigate.fly(dt) {
                 self.frigate = Some(frigate);
             }
@@ -3876,7 +3883,7 @@ impl Game {
                 self.next_unit_id += 1;
                 self.script_delivered.push(id);
             } else {
-                self.money[0] += role.cost();
+                self.money[0] += role.cost(self.faction_of(0));
             }
         }
         if still_about {
@@ -3898,7 +3905,7 @@ impl Game {
             .iter()
             .filter(|u| u.alive && u.owner == 0 && u.role == role)
             .find_map(|u| u.upgrading)
-            .map(|left| 1.0 - left / role.upgrade_seconds().max(0.001))
+            .map(|left| 1.0 - left / role.upgrade_seconds(self.faction_of(0)).max(0.001))
     }
 
     /// The power the player's buildings make and use.
@@ -4051,7 +4058,7 @@ impl Game {
             self.units
                 .iter()
                 .filter(|u| struck(u) && (u.x - at.x).hypot(u.z - at.z) <= reach)
-                .map(|u| u.role.cost().max(1))
+                .map(|u| u.role.cost(u.house).max(1))
                 .sum()
         };
         self.units
@@ -4089,10 +4096,11 @@ impl Game {
                 .map_or(0, |plan| plan.saving_for(&self.units));
             let money = self.money.get(owner).copied().unwrap_or(0);
             let terms = self.build_terms(owner);
+            let house = self.faction_of(owner);
             let mut spare = money - saving - units::still_owed(&self.units, owner, terms);
             while standing < OPPONENT_UNITS_AT_MOST {
                 let affordable = |role: Role| {
-                    terms.cost_of(role) <= spare
+                    terms.cost_of(role, house) <= spare
                         && units::has_free_maker(&self.units, role, owner, None)
                 };
                 let refineries = has(&self.units, Role::Refinery);
@@ -4114,7 +4122,7 @@ impl Game {
                     }
                 };
                 units::start_making(&mut self.units, role, owner, None);
-                spare -= terms.cost_of(role);
+                spare -= terms.cost_of(role, house);
                 standing += 1;
             }
         }
@@ -4314,14 +4322,14 @@ impl Game {
             && on_site == role
             && self.site_house == house
         {
-            return Some(1.0 - left / role.build_seconds());
+            return Some(1.0 - left / role.build_seconds(house));
         }
         self.units
             .iter()
             .filter(|u| u.alive && u.owner == 0 && u.house == house)
             .find_map(|u| match u.making {
                 Some((making, left)) if making == role => {
-                    Some(1.0 - left / role.build_seconds().max(0.001))
+                    Some(1.0 - left / role.build_seconds(house).max(0.001))
                 }
                 _ => None,
             })
@@ -4537,7 +4545,8 @@ impl Game {
         {
             let dt = dt * units::work_pace(&self.units, 0);
             let terms = self.build_terms(0);
-            let left = units::work_and_pay(role, left, dt, &mut self.money[0], terms);
+            let left =
+                units::work_and_pay((role, self.site_house), left, dt, &mut self.money[0], terms);
             self.site = if left > 0.0 {
                 Site::Building(role, left)
             } else if role == Role::Wall {
@@ -4545,7 +4554,7 @@ impl Game {
                 if self.wall_plan.is_empty() {
                     Site::Idle
                 } else {
-                    Site::Building(role, role.build_seconds())
+                    Site::Building(role, role.build_seconds(self.site_house))
                 }
             } else {
                 self.post_chat(format!("{} ready to place", role.name()));
@@ -4563,13 +4572,13 @@ impl Game {
         };
         let terrain = battlefield::terrain(self.battle_map);
         if !units::cell_is_free(&self.units, terrain, (u, v)) {
-            self.money[0] += Role::Wall.cost();
+            self.money[0] += Role::Wall.cost(self.site_house);
             return;
         }
         let side = (0, self.player_color());
         let at = battlefield::grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
         let mut wall = units::new_building(terrain, at, Role::Wall, side, self.next_unit_id);
-        wall.house = self.site_house;
+        wall.join_house(self.site_house);
         wall.constructing = units::CONSTRUCTION_SECONDS;
         self.units.push(wall);
         self.next_unit_id += 1;
@@ -4637,7 +4646,7 @@ impl Game {
         if let Some(route) = self.wall_route() {
             self.wall_plan = route.into();
             self.wall_start = None;
-            self.site = Site::Building(Role::Wall, Role::Wall.build_seconds());
+            self.site = Site::Building(Role::Wall, Role::Wall.build_seconds(self.site_house));
         }
     }
 
@@ -4664,7 +4673,7 @@ impl Game {
             }
             Site::Idle => {
                 self.site_house = house;
-                self.site = Site::Building(role, role.build_seconds());
+                self.site = Site::Building(role, role.build_seconds(house));
                 self.announce(Speech::ConstructionStarted);
             }
             Site::Ready(ready) if ready == role => {
@@ -4815,7 +4824,7 @@ impl Game {
         let side = (0, self.stats_rows().first()?.color);
         let mut building =
             units::new_building(terrain, plot.center(), role, side, self.next_unit_id);
-        building.house = self.site_house;
+        building.join_house(self.site_house);
         building.facing = self.placing_facing;
         let can = self
             .placing_squares()
@@ -5121,7 +5130,7 @@ impl Game {
     /// Sells the player's building for half what it cost: it is gone, and the money theirs.
     fn sell(&mut self, building: usize) {
         let sold = self.units.remove(building);
-        let money = sold.role.cost() / 2;
+        let money = sold.role.cost(sold.house) / 2;
         self.money[0] += money;
         self.post_chat(format!("{} sold: ${money}", sold.role.name()));
         self.announce(Speech::BuildingSold);
@@ -6295,7 +6304,7 @@ impl Game {
         }
         let houses: Vec<Faction> = (0..colors.len()).map(|o| self.faction_of(o)).collect();
         for unit in &mut self.units {
-            unit.house = houses[unit.owner];
+            unit.join_house(houses[unit.owner]);
         }
         self.next_unit_id = self.units.len() as u32;
         if skirmish {
@@ -7072,9 +7081,9 @@ impl Game {
                         } else if self.site_of(role) && self.site_house == house {
                             self.money[0] += match self.site {
                                 Site::Building(_, left) => {
-                                    units::paid_for(role, left, self.build_terms(0))
+                                    units::paid_for(role, house, left, self.build_terms(0))
                                 }
-                                _ => role.cost(),
+                                _ => role.cost(house),
                             };
                             self.site = Site::Idle;
                             if role == Role::Wall {
@@ -8966,7 +8975,10 @@ mod tests {
         let money = game.money[0];
         Battle::sell(&mut game, Some(building.id));
         assert!(!game.units.iter().any(|u| u.id == building.id));
-        assert_eq!(game.money[0], money + building.role.cost() / 2);
+        assert_eq!(
+            game.money[0],
+            money + building.role.cost(building.house) / 2
+        );
         Battle::sell(&mut game, unit);
         assert!(!game.destroyed(unit), "a unit stays");
     }
@@ -10073,9 +10085,12 @@ mod tests {
         let refinery = cell_of(&game, BuildTab::Buildings, Role::Refinery);
         click_hud(&mut game, Action::BuildCell(refinery));
         assert!(matches!(game.site, Site::Building(Role::Refinery, _)));
-        game.update(Role::Refinery.build_seconds() / 2.0);
+        game.update(Role::Refinery.build_seconds(Faction::Atreides) / 2.0);
         let paid = before - game.player_money();
-        assert!((paid - Role::Refinery.cost() / 2).abs() <= 2, "{paid}");
+        assert!(
+            (paid - Role::Refinery.cost(Faction::Atreides) / 2).abs() <= 2,
+            "{paid}"
+        );
         let cell = hud::all_buttons(W, H)
             .into_iter()
             .find(|b| b.action == Action::BuildCell(refinery))
@@ -10095,10 +10110,10 @@ mod tests {
         game.skirmish.crates = false;
         game.money[0] = 0;
         units::start_making(&mut game.units, Role::AtTrike, 0, None);
-        game.update(Role::AtTrike.build_seconds());
+        game.update(Role::AtTrike.build_seconds(Faction::Atreides));
         assert_eq!(game.making_progress(Role::AtTrike), Some(0.0));
-        game.money[0] = Role::AtTrike.cost();
-        game.update(Role::AtTrike.build_seconds() / 2.0);
+        game.money[0] = Role::AtTrike.cost(Faction::Atreides);
+        game.update(Role::AtTrike.build_seconds(Faction::Atreides) / 2.0);
         let progress = game.making_progress(Role::AtTrike).unwrap();
         assert!((progress - 0.5).abs() < 0.01, "{progress}");
     }
@@ -10320,7 +10335,10 @@ mod tests {
         let before = game.player_money();
         click_at(&mut game, x, y);
         assert!(game.units.iter().all(|u| u.id != at.id), "sold");
-        assert_eq!(game.player_money(), before + Role::Helipad.cost() / 2);
+        assert_eq!(
+            game.player_money(),
+            before + Role::Helipad.cost(Faction::Atreides) / 2
+        );
         assert_eq!(game.click_mode, Some(ClickMode::Sell), "still selling");
         game.handle(Event::RightDown);
         assert_eq!(game.click_mode, None);
@@ -13389,7 +13407,7 @@ mod tests {
         let dim = crate::render::MAKING_DIM;
         assert!(line_vertices(&game, dim) > 0, "the button goes dim");
 
-        let seconds = Role::AtInfantry.build_seconds();
+        let seconds = Role::AtInfantry.build_seconds(Faction::Atreides);
         game.update(seconds / 2.0);
         let progress = game.making_progress(Role::AtInfantry).unwrap();
         assert!((progress - 0.5).abs() < 0.01, "{progress}");
@@ -13590,7 +13608,7 @@ mod tests {
             "buildings have no queue"
         );
 
-        game.update(Role::Factory.build_seconds() + 0.1);
+        game.update(Role::Factory.build_seconds(Faction::Atreides) + 0.1);
         assert_eq!(game.site, Site::Ready(Role::Factory));
         assert!(game.is_ready_to_place(Role::Factory));
         assert!(game.chat.iter().any(|l| l.text == "Factory ready to place"));
@@ -13698,7 +13716,7 @@ mod tests {
 
         // A windtrap first, another for the greater tower, and the yard's upgrade it needs.
         let mut made_soldiers = vec![false; owners];
-        while game.battle_time < 150.0 {
+        while game.battle_time < 250.0 {
             game.update(0.25);
             for soldier in game.units.iter().filter(|u| u.kind == UnitKind::Infantry) {
                 made_soldiers[soldier.owner] = true;
@@ -13929,7 +13947,7 @@ mod tests {
                 assert!(role.made_by(house));
                 assert_eq!(role.kind(), UnitKind::Tower);
                 assert_eq!(role.plot_size(house), (2, 2));
-                assert!(role.build_seconds() > 0.0, "{role:?}");
+                assert!(role.build_seconds(Faction::Atreides) > 0.0, "{role:?}");
             }
             for other in [Faction::Atreides, Faction::Harkonnen, Faction::Ordos] {
                 let foreign = Role::towers_of(other).iter().any(|r| r.made_by(house));
@@ -14029,7 +14047,7 @@ mod tests {
             assert_eq!(cell_of(&game, tab, role), own, "after the house's own");
             click_hud(&mut game, Action::BuildTab(tab));
             click_hud(&mut game, Action::BuildCell(own));
-            game.update(role.build_seconds() + 0.5);
+            game.update(role.build_seconds(Faction::Atreides) + 0.5);
             let made = game.units[before..].iter().find(|u| u.role == role);
             let made = made.unwrap_or_else(|| panic!("{role:?} is made"));
             assert_eq!((made.owner, made.kind), (0, role.kind()));
@@ -14052,9 +14070,13 @@ mod tests {
             click_hud(&mut game, Action::BuildTab(BuildTab::Buildings));
             let money = game.player_money();
             click_hud(&mut game, Action::BuildCell(cell));
-            game.update(role.build_seconds() + 0.1);
+            game.update(role.build_seconds(Faction::Atreides) + 0.1);
             assert_eq!(game.site, Site::Ready(role), "{ally:?}");
-            assert_eq!(game.player_money(), money - role.cost(), "{ally:?}");
+            assert_eq!(
+                game.player_money(),
+                money - role.cost(Faction::Atreides),
+                "{ally:?}"
+            );
             click_hud(&mut game, Action::BuildCell(cell));
             let (x, y) = buildable_spot_on_screen(&mut game);
             game.handle(Event::MouseMove(x, y));
@@ -14073,7 +14095,10 @@ mod tests {
         assert!(!game.is_held_up_by_site(second), "nothing on its way");
         let cell = cell_of(&game, BuildTab::Buildings, first);
         click_hud(&mut game, Action::BuildCell(cell));
-        assert_eq!(game.site, Site::Building(first, first.build_seconds()));
+        assert_eq!(
+            game.site,
+            Site::Building(first, first.build_seconds(Faction::Atreides))
+        );
         assert!(game.is_held_up_by_site(second));
         assert!(!game.is_held_up_by_site(first), "it shows its own progress");
         assert!(
@@ -14084,10 +14109,10 @@ mod tests {
         click_hud(&mut game, Action::BuildCell(other));
         assert_eq!(
             game.site,
-            Site::Building(first, first.build_seconds()),
+            Site::Building(first, first.build_seconds(Faction::Atreides)),
             "no queue"
         );
-        game.update(first.build_seconds() + 0.1);
+        game.update(first.build_seconds(Faction::Atreides) + 0.1);
         assert_eq!(game.site, Site::Ready(first));
         assert!(game.is_held_up_by_site(second), "until it is placed");
         let other = cell_of(&game, BuildTab::Buildings, second);
@@ -14105,7 +14130,7 @@ mod tests {
             click_hud(&mut game, Action::BuildTab(BuildTab::Buildings));
             assert_eq!(game.build_role(BuildTab::Buildings, cell), Some(role));
             click_hud(&mut game, Action::BuildCell(cell));
-            game.update(role.build_seconds() + 0.1);
+            game.update(role.build_seconds(Faction::Atreides) + 0.1);
             assert_eq!(game.site, Site::Ready(role));
             click_hud(&mut game, Action::BuildCell(cell));
             let (x, y) = buildable_spot_on_screen(&mut game);
@@ -14127,7 +14152,7 @@ mod tests {
         click_hud(&mut game, Action::BuildTab(BuildTab::Buildings));
         let cell = cell_of(&game, BuildTab::Buildings, Role::Barracks);
         click_hud(&mut game, Action::BuildCell(cell));
-        game.update(Role::Barracks.build_seconds() + 0.1);
+        game.update(Role::Barracks.build_seconds(Faction::Atreides) + 0.1);
         click_hud(&mut game, Action::BuildCell(cell));
         let (x, y) = buildable_spot_on_screen(&mut game);
         click_at(&mut game, x, y);
@@ -18022,17 +18047,25 @@ mod tests {
         let cell = cell_of(game, BuildTab::Buildings, role);
         click_hud(game, Action::BuildTab(BuildTab::Buildings));
         click_hud(game, Action::BuildCell(cell));
-        let ticks = ((role.build_seconds() + 1.0) * 10.0) as usize;
+        let ticks = ((role.build_seconds(Faction::Atreides) + 1.0) * 10.0) as usize;
         for _ in 0..ticks {
             game.update(0.1);
         }
         assert_eq!(game.site, Site::Ready(role));
+        // The menu may have changed meanwhile.
+        let cell = cell_of(game, BuildTab::Buildings, role);
         click_hud(game, Action::BuildCell(cell));
         let (x, y) = placeable_on_screen(game, role).unwrap_or_else(|| panic!("room for {role:?}"));
         game.handle(Event::MouseMove(x, y));
+        let had = |game: &Game| {
+            game.units
+                .iter()
+                .filter(|u| u.alive && u.owner == 0 && u.role == role)
+                .count()
+        };
+        let before = had(game);
         click_at(game, x, y);
-        let built = game.units.last().unwrap();
-        assert_eq!((built.role, built.owner), (role, 0));
+        assert_eq!(had(game), before + 1, "{role:?} put down");
         assert_eq!(game.site, Site::Idle);
     }
 
@@ -18174,7 +18207,7 @@ mod tests {
         click_here(&mut game);
         assert_eq!(
             game.site,
-            Site::Building(Role::Wall, Role::Wall.build_seconds())
+            Site::Building(Role::Wall, Role::Wall.build_seconds(Faction::Atreides))
         );
         assert_eq!(game.queue_badge(Role::Wall), Some(5));
         let walls = |game: &Game| -> Vec<Unit> {
@@ -18184,13 +18217,13 @@ mod tests {
                 .copied()
                 .collect()
         };
-        game.update(Role::Wall.build_seconds() * 0.5);
+        game.update(Role::Wall.build_seconds(Faction::Atreides) * 0.5);
         assert!(walls(&game).is_empty(), "the first still going up");
         assert!(
             game.making_progress(Role::Wall)
                 .is_some_and(|p| p > 0.4 && p < 0.6)
         );
-        game.update(Role::Wall.build_seconds() * 0.5 + 0.01);
+        game.update(Role::Wall.build_seconds(Faction::Atreides) * 0.5 + 0.01);
         assert_eq!(walls(&game).len(), 1, "one square at a time");
         for _ in 0..40 {
             game.update(0.25);
@@ -18198,7 +18231,10 @@ mod tests {
         let built = walls(&game);
         assert_eq!(built.len(), 5);
         assert_eq!(game.site, Site::Idle);
-        assert_eq!(game.player_money(), money - 5 * Role::Wall.cost());
+        assert_eq!(
+            game.player_money(),
+            money - 5 * Role::Wall.cost(Faction::Atreides)
+        );
         let pieces: Vec<_> = built
             .iter()
             .map(|w| units::WallPiece::of(w.wall_joins))
@@ -18298,9 +18334,9 @@ mod tests {
         let cell = cell_of(&game, BuildTab::Buildings, Role::Windtrap);
         click_hud(&mut game, Action::BuildTab(BuildTab::Buildings));
         click_hud(&mut game, Action::BuildCell(cell));
-        game.update(Role::Windtrap.build_seconds() + 0.1);
+        game.update(Role::Windtrap.build_seconds(Faction::Atreides) + 0.1);
         assert!(matches!(game.site, Site::Building(Role::Windtrap, _)));
-        game.update(Role::Windtrap.build_seconds());
+        game.update(Role::Windtrap.build_seconds(Faction::Atreides));
         assert_eq!(game.site, Site::Ready(Role::Windtrap));
 
         // With none at all, what needs a windtrap is not on offer.
@@ -18340,7 +18376,7 @@ mod tests {
         click_hud(&mut game, Action::HudWide(hud::UPGRADE_BUTTON));
         let money = game.player_money();
         click_hud(&mut game, Action::BuildCell(0));
-        game.update(Role::Barracks.upgrade_seconds() / 2.0);
+        game.update(Role::Barracks.upgrade_seconds(Faction::Atreides) / 2.0);
         let progress = game.upgrade_progress(Role::Barracks).unwrap();
         assert!(progress > 0.4 && progress < 0.6, "{progress}");
         assert!(!game.can_produce(Role::AtKindjal), "not yet");
@@ -18350,7 +18386,7 @@ mod tests {
         assert_eq!(game.player_money(), money);
 
         click_hud(&mut game, Action::BuildCell(0));
-        game.update(Role::Barracks.upgrade_seconds() + 0.1);
+        game.update(Role::Barracks.upgrade_seconds(Faction::Atreides) + 0.1);
         assert_eq!(
             game.player_money(),
             money - 800,
@@ -18402,7 +18438,7 @@ mod tests {
                 .position(|&entry| entry == Entry::Upgrade(Role::Refinery))
                 .expect("a pad on offer");
             click_hud(&mut game, Action::BuildCell(cell));
-            game.update(Role::Refinery.upgrade_seconds() + 0.1);
+            game.update(Role::Refinery.upgrade_seconds(Faction::Atreides) + 0.1);
             assert_eq!(game.units[at].working_pads().count(), pads);
             assert!(game.units[at].popped < 1.0, "its new pad sliding out");
             game.update(0.5);
@@ -18473,7 +18509,7 @@ mod tests {
         assert!(!game.units[barracks].repairing, "done");
         let cost = money - game.player_money();
         assert!(
-            (cost - Role::Barracks.cost() / 4).abs() <= 2,
+            (cost - Role::Barracks.cost(Faction::Atreides) / 4).abs() <= 2,
             "half of half its price: {cost}"
         );
         click_hud(&mut game, Action::HudSmall(hud::REPAIR_BUTTON));
@@ -18594,7 +18630,7 @@ mod tests {
         );
         assert!(!menu.contains(&Entry::Order(Role::HkDevastator)));
         for offer in &game.market().offers {
-            let cost = offer.role.cost() as f32;
+            let cost = offer.role.cost(game.faction_of(0)) as f32;
             let (low, high) = (cost * 0.6 - 10.0, cost * 1.4 + 10.0);
             assert!((low..=high).contains(&(offer.price as f32)), "{offer:?}");
             assert!(offer.stock <= STARPORT_STARTING_STOCK);
@@ -18728,7 +18764,7 @@ mod tests {
             "a machine is not trained"
         );
         click_hud(&mut game, Action::BuildTab(BuildTab::Infantry));
-        game.update(Role::AtInfantry.build_seconds() + 0.5);
+        game.update(Role::AtInfantry.build_seconds(Faction::Atreides) + 0.5);
         game.take_speeches();
 
         // A building hit by the enemy: the base is under attack, once in a while.

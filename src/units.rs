@@ -2029,62 +2029,12 @@ impl Role {
         }
     }
 
-    /// How much it takes to destroy one: the original's `Health`. Where
-    /// the original's houses differ, the most of them have: its Harkonnen engineer has 600, and
-    /// its Atreides outpost 100.
-    fn max_health(self) -> f32 {
+    /// How much it takes to destroy one of this house's: its rules' `Health`.
+    fn max_health(self, house: Faction) -> f32 {
         match self {
             Role::Extra(extra) => extra.kind().health,
-            Role::Scout => 200.0,
-            Role::Engineer => 400.0,
-            Role::AtInfantry
-            | Role::AtSniper
-            | Role::AtKindjal
-            | Role::HkLightInf
-            | Role::OrSaboteur => 600.0,
-            Role::HkTrooper | Role::OrAaTrooper => 300.0,
-            Role::OrMortar => 700.0,
-            Role::HkFlamer | Role::FrFremen | Role::IxInfiltrator | Role::OrLaserTank => 800.0,
-            Role::FrAdvFremen => 1000.0,
-            Role::Civilian(_) => 400.0,
-            Role::HkGeneral => 700.0,
-            Role::OrChemical => 575.0,
-            Role::ImSardaukar => 900.0,
-            Role::ImAdvSardaukar => 1800.0,
-            Role::TlContaminator | Role::GuMaker | Role::Wall => 1000.0,
-            Role::GuNiabTank => 3000.0,
-            Role::OrDeviator => 1300.0,
-            Role::AtSonicTank => 2000.0,
-            Role::TlLeech => 1000.0,
-            Role::WormRider => 10000.0,
-            Role::SurfaceWorm => SURFACE_WORM_HEALTH,
-            Role::IxProjector => 1000.0,
             Role::Prop(prop) => prop.health(),
-            Role::Windtrap => 1500.0,
-            Role::LaWindtrap => 4000.0,
-            Role::Smelter => 3000.0,
-            Role::HkAssault => 2400.0,
-            Role::AtRepairUnit | Role::HkMissile | Role::OrAdp | Role::OrDustScout => 1100.0,
-            Role::Mcv => 4500.0,
-            Role::Harvester => 3500.0,
-            Role::HkInkVine | Role::Helipad | Role::FrCamp => 2000.0,
-            Role::AtMongoose | Role::Carryall | Role::AtOrni => 1600.0,
-            Role::AtMinotaurus | Role::Barracks | Role::Starport => 2500.0,
-            Role::AdvCarryall => 900.0,
-            Role::HkAdp | Role::AtAdp | Role::AtTrike | Role::AtApc => 1200.0,
-            Role::HkGunship => 2600.0,
-            Role::OrEits => 1750.0,
-            Role::HkBuzzsaw => 1300.0,
-            Role::HkFlame => 1800.0,
-            Role::HkDevastator | Role::GuPalace => 5000.0,
-            Role::OrKobra | Role::HkGunTurret | Role::OrPopUpTurret | Role::Refinery => 3000.0,
-            Role::Palace(_) => 3000.0,
-            Role::OrApc => 500.0,
-            Role::AtRocketTurret | Role::Factory | Role::TlFleshVat | Role::IxResCentre => 4000.0,
-            Role::HkFlameTurret | Role::AtPillbox | Role::OrGasTurret => 2700.0,
-            Role::Hanger => 3500.0,
-            Role::Outpost => 2500.0,
-            Role::ImBarracks => 3200.0,
+            _ => self.figures(house).health.unwrap_or(1.0),
         }
     }
 
@@ -2333,136 +2283,65 @@ impl Role {
         per_update * UPDATES_PER_SECOND
     }
 
-    /// How long it takes its building to make it, in seconds.
-    pub fn build_seconds(self) -> f32 {
+    /// How long it takes its building to make one of this house's, in seconds: its rules'
+    /// `BuildTime` in updates. A smelter's rules give it none: it takes a refinery's, which
+    /// costs the same. What nobody makes takes none.
+    pub fn build_seconds(self, house: Faction) -> f32 {
+        let updates = match self {
+            Role::Extra(_) | Role::Prop(_) | Role::WormRider | Role::SurfaceWorm => None,
+            Role::Smelter => Role::Refinery.figures(house).build_time,
+            _ => self.figures(house).build_time,
+        };
+        updates.map_or(0.0, |updates| updates as f32 / UPDATES_PER_SECOND)
+    }
+
+    /// What one of this house's costs to make, in credits, paid bit by bit while it is being
+    /// made: its rules' `Cost`.
+    pub fn cost(self, house: Faction) -> i32 {
         match self {
-            // Nobody makes one.
-            Role::Extra(_) | Role::WormRider | Role::SurfaceWorm => 0.0,
-            Role::Scout => 3.0,
-            Role::AtInfantry | Role::Engineer => 4.0,
-            Role::HkFlamer | Role::OrChemical | Role::HkLightInf | Role::OrSaboteur => 5.0,
-            Role::HkTrooper | Role::OrMortar | Role::OrAaTrooper => 6.0,
-            Role::AtTrike => 6.0,
-            Role::HkBuzzsaw | Role::HkFlame => 10.0,
-            Role::HkDevastator => 45.0,
-            Role::OrDustScout => 6.0,
-            Role::OrLaserTank => 11.0,
-            Role::OrKobra => 16.0,
-            Role::OrApc | Role::AtApc => 12.0,
-            Role::AtSniper | Role::AtKindjal => 6.0,
-            Role::AtRepairUnit => 7.0,
-            Role::HkAssault | Role::HkInkVine | Role::AtMongoose | Role::AtAdp => 9.0,
-            Role::HkMissile | Role::AtOrni | Role::HkAdp => 11.0,
-            Role::AdvCarryall | Role::Carryall => 12.0,
-            Role::AtMinotaurus | Role::HkGunship => 15.0,
-            Role::OrAdp => 5.0,
-            Role::OrEits => 18.0,
-            Role::Mcv => 25.0,
-            Role::Harvester => 12.0,
-            Role::Helipad => 10.0,
-            Role::Refinery => 18.0,
-            Role::Palace(_) | Role::GuPalace => 30.0,
-            Role::TlFleshVat | Role::IxResCentre | Role::ImBarracks | Role::FrCamp => 20.0,
-            Role::FrFremen | Role::ImSardaukar | Role::TlContaminator | Role::IxInfiltrator => 11.0,
-            // Brought by missions, never made.
-            Role::Civilian(_) | Role::HkGeneral => 11.0,
-            // Its 589 against a contaminator's 432.
-            Role::TlLeech => 15.0,
-            // Its 689 against a Sardaukar's 432.
-            Role::ImAdvSardaukar => 18.0,
-            // Its 589 against a Fremen warrior's 432.
-            Role::FrAdvFremen => 15.0,
-            Role::GuMaker => 15.0,
-            // The original's 720, against a Devastator's 648.
-            Role::GuNiabTank => 50.0,
-            // Their 648, as a Devastator's, and 589.
-            Role::OrDeviator | Role::AtSonicTank => 45.0,
-            Role::IxProjector => 41.0,
-            Role::Outpost => 20.0,
-            Role::Barracks => 15.0,
-            Role::Factory | Role::Hanger => 20.0,
-            // A square at a time: the original's 60 against a pillbox's 309.
-            Role::Wall => 1.5,
-            Role::Prop(_) => 0.0,
-            // The original's 240 against a pillbox's 309.
-            Role::Windtrap => 6.0,
-            // The original's 309, as a pillbox's.
-            Role::LaWindtrap => 8.0,
-            // The rules give it no `BuildTime`; as long as a refinery, which costs the same.
-            Role::Smelter => 18.0,
-            // The original's 720, as the refinery's.
-            Role::Starport => 18.0,
-            Role::AtRocketTurret | Role::HkGunTurret | Role::OrPopUpTurret => 12.0,
-            Role::AtPillbox | Role::HkFlameTurret | Role::OrGasTurret => 8.0,
+            Role::Extra(_) | Role::Prop(_) | Role::SurfaceWorm => 0,
+            _ => self.figures(house).cost.unwrap_or(0),
         }
     }
 
-    /// What it costs to make, in credits, paid bit by bit while it is being made.
-    pub fn cost(self) -> i32 {
-        match self {
-            Role::Extra(_) | Role::SurfaceWorm => 0,
-            Role::Scout => 40,
-            Role::AtInfantry | Role::HkLightInf => 50,
-            Role::HkFlamer | Role::OrChemical => 80,
-            Role::AtKindjal | Role::HkTrooper => 90,
-            Role::OrSaboteur | Role::OrMortar | Role::OrAaTrooper => 100,
-            Role::AtSniper => 120,
-            Role::Engineer => 400,
-            Role::AtTrike => 250,
-            Role::OrDustScout => 300,
-            Role::AtRepairUnit | Role::AtMongoose => 600,
-            Role::HkAssault => 700,
-            Role::HkInkVine | Role::HkBuzzsaw | Role::HkFlame => 800,
-            Role::HkMissile | Role::OrLaserTank => 900,
-            Role::AtMinotaurus | Role::OrKobra | Role::AtApc => 1000,
-            Role::OrApc => 900,
-            Role::Harvester => 1200,
-            Role::HkDevastator => 1750,
-            Role::Mcv => 2000,
-            Role::AtAdp => 600,
-            Role::Carryall => 800,
-            Role::HkAdp => 900,
-            Role::AtOrni => 1000,
-            Role::AdvCarryall => 1100,
-            Role::HkGunship => 1400,
-            Role::OrAdp => 200,
-            Role::OrEits => 1500,
-            Role::AtPillbox => 300,
-            Role::HkFlameTurret | Role::OrGasTurret => 400,
-            Role::AtRocketTurret => 500,
-            Role::HkGunTurret | Role::OrPopUpTurret => 600,
-            Role::Barracks => 300,
-            Role::Helipad => 500,
-            Role::Outpost => 750,
-            Role::Factory => 1000,
-            Role::Hanger => 1100,
-            Role::Refinery => 1500,
-            Role::Palace(_) => 1600,
-            Role::TlFleshVat | Role::IxResCentre => 1000,
-            Role::GuPalace => 2000,
-            Role::ImBarracks => 700,
-            Role::FrCamp => 600,
-            Role::Wall => 20,
-            Role::Prop(_) => 0,
-            Role::Windtrap => 225,
-            // The Atreides' and Harkonnen's; the Ordos' is 350.
-            Role::LaWindtrap => 300,
-            Role::Smelter => 1500,
-            Role::Starport => 1500,
-            Role::FrFremen | Role::Civilian(_) => 150,
-            Role::FrAdvFremen => 250,
-            Role::HkGeneral => 40,
-            Role::ImSardaukar | Role::TlContaminator => 300,
-            Role::ImAdvSardaukar => 350,
-            Role::IxInfiltrator => 500,
-            Role::GuMaker => 1000,
-            Role::GuNiabTank => 2000,
-            Role::OrDeviator => 950,
-            Role::AtSonicTank => 1400,
-            Role::TlLeech => 800,
-            Role::WormRider => 150,
-            Role::IxProjector => 1500,
+    /// Its rules' `Cost`, `Health` and `BuildTime` for one of this house's, from `FIGURES`:
+    /// by its own section, the MCV by its own and not its yard's, the windtrap by the small
+    /// one's, a civilian by its gender's, and the harvester and carryall, which every house
+    /// shares, by their names without a house's letters.
+    fn figures(self, house: Faction) -> Figures {
+        // Asked for each unit many times an update, so each answer is looked up once only.
+        thread_local! {
+            static FOUND: std::cell::RefCell<Vec<((Role, Faction), Figures)>> =
+                const { std::cell::RefCell::new(Vec::new()) };
         }
+        FOUND.with_borrow_mut(|found| {
+            if let Some(&(_, figures)) = found.iter().find(|(of, _)| *of == (self, house)) {
+                return figures;
+            }
+            let section = match self {
+                Role::Mcv => "MCV".to_string(),
+                Role::Windtrap => house_letters(house).to_string() + "SmWindtrap",
+                Role::Civilian(Gender::Male) => "INMaleCiv".to_string(),
+                Role::Civilian(Gender::Female) => "INFemaleCiv".to_string(),
+                _ => self.rules_section(house),
+            };
+            let bare = section.get(2..).unwrap_or_default();
+            let named = |name: &str| {
+                FIGURES
+                    .iter()
+                    .find(|(section, ..)| section.eq_ignore_ascii_case(name))
+            };
+            let figures = named(&section).or_else(|| named(bare)).map_or(
+                Figures::default(),
+                |&(_, cost, health, build_time)| Figures {
+                    cost,
+                    health: health.map(|health| health as f32),
+                    build_time,
+                },
+            );
+            found.push(((self, house), figures));
+            figures
+        })
     }
 
     /// What else its builder must have standing besides a construction yard, as the original's
@@ -2600,9 +2479,12 @@ impl Role {
         }
     }
 
-    /// What one upgrade of it costs, and how long it takes.
-    fn upgrade_price(self) -> (i32, f32) {
-        (self.upgrade_cost().unwrap_or(0), self.upgrade_seconds())
+    /// What one upgrade of one of this house's costs, and how long it takes.
+    fn upgrade_price(self, house: Faction) -> (i32, f32) {
+        (
+            self.upgrade_cost().unwrap_or(0),
+            self.upgrade_seconds(house),
+        )
     }
 
     /// How many times it can be upgraded: a refinery to its third pad, anything else once.
@@ -2614,13 +2496,13 @@ impl Role {
         }
     }
 
-    /// How long one upgrade of it takes, in seconds: a refinery pad's `UpgradeBuildTime` of
-    /// 720, scaled as build times are. The original gives no other building one: they take as
-    /// long as building them does.
-    pub fn upgrade_seconds(self) -> f32 {
+    /// How long one upgrade of one of this house's takes, in seconds: a refinery pad's
+    /// `UpgradeBuildTime` of 720 updates. The original gives no other building one: they take
+    /// as long as building them does.
+    pub fn upgrade_seconds(self, house: Faction) -> f32 {
         match self {
-            Role::Refinery => 18.0,
-            _ => self.build_seconds(),
+            Role::Refinery => 720.0 / UPDATES_PER_SECOND,
+            _ => self.build_seconds(house),
         }
     }
 
@@ -3581,6 +3463,128 @@ pub enum Debris {
     Small,
 }
 
+/// A kind's rules' `Cost`, `Health` and `BuildTime`, those it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Figures {
+    cost: Option<i32>,
+    health: Option<f32>,
+    build_time: Option<u32>,
+}
+
+/// The rules' `Cost`, `Health` and `BuildTime` (in updates) of every kind of ours, by the
+/// name of its section: the last of a key a section gives twice before its first
+/// `VeterancyLevel`, as GAME.EXE reads the file line by line, and the commented-out large
+/// windtraps' and smelters'. What follows a `VeterancyLevel` is that level's.
+#[rustfmt::skip]
+const FIGURES: [(&str, Option<i32>, Option<u32>, Option<u32>); 106] = [
+    ("ATADP", Some(800), Some(1200), Some(499)),
+    ("ATADVCarryall", Some(1800), Some(900), Some(648)),
+    ("ATAPC", Some(600), Some(1200), Some(499)),
+    ("ATBarracks", Some(225), Some(2500), Some(309)),
+    ("ATEngineer", Some(400), Some(400), Some(350)),
+    ("ATFactory", Some(1000), Some(4000), Some(864)),
+    ("ATHanger", Some(1300), Some(3500), Some(540)),
+    ("ATHelipad", Some(800), Some(2000), Some(240)),
+    ("ATInfantry", Some(60), Some(600), Some(87)),
+    ("ATKindjal", Some(150), Some(600), Some(144)),
+    ("ATLaWindtrap", Some(300), Some(4000), Some(309)),
+    ("ATMinotaurus", Some(1300), Some(2500), Some(589)),
+    ("ATMongoose", Some(800), Some(1600), Some(460)),
+    ("ATOrni", Some(1000), Some(1600), Some(499)),
+    ("ATOutpost", Some(400), Some(2500), Some(240)),
+    ("ATPalace", Some(1600), Some(3000), Some(1080)),
+    ("ATPillBox", Some(550), Some(2700), Some(240)),
+    ("ATRefinery", Some(1500), Some(3000), Some(720)),
+    ("ATRepairUnit", Some(650), Some(1100), Some(589)),
+    ("ATRocketTurret", Some(1200), Some(4000), Some(309)),
+    ("ATScout", Some(30), Some(200), Some(65)),
+    ("ATSmelter", Some(1500), Some(3000), None),
+    ("ATSmWindtrap", Some(225), Some(1500), Some(240)),
+    ("ATSniper", Some(150), Some(600), Some(99)),
+    ("ATSonicTank", Some(1400), Some(2000), Some(648)),
+    ("ATStarport", Some(1500), Some(2500), Some(720)),
+    ("ATTrike", Some(300), Some(1200), Some(150)),
+    ("ATWall", Some(20), Some(1000), Some(60)),
+    ("Carryall", Some(1100), Some(1600), Some(450)),
+    ("FRADVFremen", Some(250), Some(1000), Some(589)),
+    ("FRCamp", Some(600), Some(2000), Some(540)),
+    ("FRFremen", Some(150), Some(800), Some(432)),
+    ("GUMaker", Some(1000), Some(1000), Some(589)),
+    ("GUNIABTank", Some(2000), Some(3000), Some(720)),
+    ("GUPalace", Some(2000), Some(5000), Some(1080)),
+    ("Harvester", Some(1000), Some(3500), Some(504)),
+    ("HKADP", Some(1500), Some(1200), Some(750)),
+    ("HKADVCarryall", Some(1800), Some(900), Some(648)),
+    ("HKAssault", Some(900), Some(2400), Some(492)),
+    ("HKBarracks", Some(225), Some(2500), Some(309)),
+    ("HKBuzzsaw", Some(350), Some(1300), Some(180)),
+    ("HKDevastator", Some(1750), Some(5000), Some(648)),
+    ("HKEngineer", Some(400), Some(600), Some(350)),
+    ("HKFactory", Some(1000), Some(4000), Some(864)),
+    ("HKFlame", Some(900), Some(1800), Some(499)),
+    ("HKFlamer", Some(150), Some(800), Some(144)),
+    ("HKFlameTurret", Some(550), Some(2700), Some(240)),
+    ("HKGeneral", Some(40), Some(700), None),
+    ("HKGunship", Some(1000), Some(2600), Some(499)),
+    ("HKGunTurret", Some(1200), Some(3000), Some(309)),
+    ("HKHanger", Some(1300), Some(3500), Some(540)),
+    ("HKHelipad", Some(800), Some(2000), Some(240)),
+    ("HKInkVine", Some(1000), Some(2000), Some(589)),
+    ("HKLaWindtrap", Some(300), Some(4000), Some(309)),
+    ("HKLightInf", Some(50), Some(600), Some(87)),
+    ("HKMissile", Some(1200), Some(1100), Some(589)),
+    ("HKOutpost", Some(400), Some(2500), Some(240)),
+    ("HKPalace", Some(1600), Some(3000), Some(1080)),
+    ("HKRefinery", Some(1500), Some(3000), Some(720)),
+    ("HKScout", Some(30), Some(200), Some(86)),
+    ("HKSmelter", Some(1500), Some(3000), None),
+    ("HKSmWindtrap", Some(225), Some(1500), Some(240)),
+    ("HKStarport", Some(1500), Some(2500), Some(720)),
+    ("HKTrooper", Some(90), Some(300), Some(99)),
+    ("HKWall", Some(20), Some(1000), Some(60)),
+    ("IMADVSardaukar", Some(350), Some(1800), Some(689)),
+    ("IMBarracks", Some(700), Some(3200), Some(540)),
+    ("IMSardaukar", Some(300), Some(900), Some(432)),
+    ("INFemaleCiv", Some(150), Some(400), None),
+    ("INMaleCiv", Some(150), Some(400), None),
+    ("IXInfiltrator", Some(500), Some(800), Some(432)),
+    ("IXProjector", Some(1500), Some(1000), Some(589)),
+    ("IXResCentre", Some(1000), Some(4000), Some(864)),
+    ("MCV", Some(2000), Some(4500), Some(864)),
+    ("ORAATrooper", Some(100), Some(300), Some(99)),
+    ("ORADP", Some(600), Some(1100), Some(499)),
+    ("ORADVCarryall", Some(1800), Some(900), Some(648)),
+    ("ORAPC", Some(900), Some(500), Some(499)),
+    ("ORBarracks", Some(225), Some(2500), Some(309)),
+    ("ORChemical", Some(50), Some(575), Some(87)),
+    ("ORDeviator", Some(950), Some(1300), Some(648)),
+    ("ORDustScout", Some(350), Some(1100), Some(150)),
+    ("OREITS", Some(2000), Some(1750), Some(499)),
+    ("OREngineer", Some(400), Some(400), Some(350)),
+    ("ORFactory", Some(1000), Some(4000), Some(864)),
+    ("ORGasTurret", Some(550), Some(2700), Some(240)),
+    ("ORHanger", Some(1300), Some(3500), Some(540)),
+    ("ORKobra", Some(1200), Some(3000), Some(589)),
+    ("ORLaserTank", Some(700), Some(800), Some(432)),
+    ("ORLaWindtrap", Some(350), Some(4000), Some(309)),
+    ("ORMortar", Some(100), Some(700), Some(144)),
+    ("OROutpost", Some(400), Some(2500), Some(240)),
+    ("ORPalace", Some(1600), Some(3000), Some(1080)),
+    ("ORPopUpTurret", Some(1200), Some(3000), Some(309)),
+    ("ORRefinery", Some(1500), Some(3000), Some(720)),
+    ("ORSaboteur", Some(150), Some(600), Some(260)),
+    ("ORScout", Some(30), Some(200), Some(65)),
+    ("ORSmelter", Some(1500), Some(3000), None),
+    ("ORSmWindtrap", Some(225), Some(1500), Some(240)),
+    ("ORStarport", Some(1500), Some(2500), Some(720)),
+    ("ORWall", Some(20), Some(1000), Some(60)),
+    ("SurfaceWorm", None, Some(5000), None),
+    ("TLContaminator", Some(300), Some(1000), Some(432)),
+    ("TLFleshVat", Some(1000), Some(4000), Some(864)),
+    ("TLLeech", Some(800), Some(1000), Some(589)),
+    ("WormRider", Some(150), Some(10000), None),
+];
+
 /// The rules' `Debris` of every kind of ours that has one, by the rules' name for it.
 const DEBRIS: [(&str, Debris); 167] = [
     ("AKINDrKynes", Debris::Small),
@@ -3959,7 +3963,7 @@ impl Passenger {
         Passenger {
             role,
             id: u32::MAX,
-            health: role.max_health(),
+            health: role.max_health(Faction::Atreides),
             experience: 0,
             house: Faction::Atreides,
         }
@@ -4066,7 +4070,7 @@ impl Unit {
 
     /// Moves on to the next unit waiting, if there is one.
     fn start_next(&mut self) {
-        self.making = self.queue[0].map(|role| (role, role.build_seconds()));
+        self.making = self.queue[0].map(|role| (role, role.build_seconds(self.house)));
         self.queue.rotate_left(1);
         self.queue[QUEUE_ROOM - 1] = None;
     }
@@ -4532,7 +4536,16 @@ impl Unit {
 
     pub fn max_health(&self) -> f32 {
         self.from_levels(|level| level.health)
-            .unwrap_or(self.role.max_health())
+            .unwrap_or(self.role.max_health(self.house))
+    }
+
+    /// Makes it one of this house's: whole as one of that house's is, if it was whole.
+    pub fn join_house(&mut self, house: Faction) {
+        let whole = self.health >= self.max_health();
+        self.house = house;
+        if whole {
+            self.health = self.max_health();
+        }
     }
 
     /// What harm done to it is multiplied by: less with its levels' extra armour.
@@ -5711,7 +5724,8 @@ fn place_unit(
         experience: 0,
         deployed: false,
         id,
-        health: role.max_health(),
+        // Its house's until it is given one: see `Unit::join_house`.
+        health: role.max_health(Faction::Atreides),
         weapon,
         cooldown: 0.0,
         rocket_reload: 0.0,
@@ -5892,7 +5906,7 @@ pub fn start_making(units: &mut [Unit], role: Role, owner: usize, house: Option<
     };
     let building = &mut units[at];
     if building.making.is_none() {
-        building.making = Some((role, role.build_seconds()));
+        building.making = Some((role, role.build_seconds(building.house)));
         return true;
     }
     let Some(place) = building.queue.iter_mut().find(|place| place.is_none()) else {
@@ -5930,7 +5944,7 @@ pub fn cancel_making(
         }
         None => {
             if let Some((making, left)) = building.making {
-                *money += paid_for(making, left, BuildTerms::NORMAL);
+                *money += paid_for(making, building.house, left, BuildTerms::NORMAL);
             }
             building.start_next();
         }
@@ -5969,31 +5983,37 @@ impl BuildTerms {
         }
     }
 
-    /// What making this costs on these terms, and its own build time.
-    fn price(self, role: Role) -> (i32, f32) {
+    /// What making one of this house's costs on these terms, and its own build time.
+    fn price(self, role: Role, house: Faction) -> (i32, f32) {
         (
-            (role.cost() as f32 * self.cost).round() as i32,
-            role.build_seconds(),
+            (role.cost(house) as f32 * self.cost).round() as i32,
+            role.build_seconds(house),
         )
     }
 
-    /// What making this costs on these terms.
-    pub fn cost_of(self, role: Role) -> i32 {
-        self.price(role).0
+    /// What making one of this house's costs on these terms.
+    pub fn cost_of(self, role: Role, house: Faction) -> i32 {
+        self.price(role, house).0
     }
 }
 
 /// How much of what it costs to make this has been paid with these seconds of it left: the
 /// share of the work done.
-pub fn paid_for(role: Role, left: f32, terms: BuildTerms) -> i32 {
-    paid_of(terms.price(role), left)
+pub fn paid_for(role: Role, house: Faction, left: f32, terms: BuildTerms) -> i32 {
+    paid_of(terms.price(role, house), left)
 }
 
 /// Works `dt` seconds more on making this, which needed `left` seconds more, paying for each
 /// bit of it out of `money` as it goes: the work stops where the money runs out. Returns the
 /// seconds still left. The work goes at the pace its side's terms give.
-pub fn work_and_pay(role: Role, left: f32, dt: f32, money: &mut i32, terms: BuildTerms) -> f32 {
-    pay_as_it_goes(terms.price(role), left, dt / terms.time, money)
+pub fn work_and_pay(
+    (role, house): (Role, Faction),
+    left: f32,
+    dt: f32,
+    money: &mut i32,
+    terms: BuildTerms,
+) -> f32 {
+    pay_as_it_goes(terms.price(role, house), left, dt / terms.time, money)
 }
 
 /// What has been paid so far of something costing this much over this many seconds, with
@@ -6070,7 +6090,7 @@ pub fn work_on_repairs(units: &mut [Unit], money: &mut [i32], dt: f32) {
         };
         let (whole, price) = (
             unit.max_health(),
-            unit.role.cost() as f32 * REPAIR_SHARE_OF_COST,
+            unit.role.cost(unit.house) as f32 * REPAIR_SHARE_OF_COST,
         );
         let wanted = (REPAIR_PER_SECOND * dt).min(whole - unit.health);
         // What each credit mends; a whole credit at a time.
@@ -6150,7 +6170,7 @@ pub fn start_upgrade(units: &mut [Unit], owner: usize, role: Role) -> bool {
         .iter_mut()
         .find(|u| u.owner == owner && u.role == role && u.can_be_upgraded());
     building.is_some_and(|building| {
-        building.upgrading = Some(role.upgrade_seconds());
+        building.upgrading = Some(role.upgrade_seconds(building.house));
         true
     })
 }
@@ -6163,7 +6183,7 @@ pub fn cancel_upgrade(units: &mut [Unit], owner: usize, role: Role, money: &mut 
         .find(|u| u.alive && u.owner == owner && u.role == role && u.upgrading.is_some());
     building.is_some_and(|building| {
         let left = building.upgrading.take().unwrap_or(0.0);
-        *money += paid_of(role.upgrade_price(), left);
+        *money += paid_of(role.upgrade_price(building.house), left);
         true
     })
 }
@@ -6178,7 +6198,7 @@ pub fn work_on_upgrades(units: &mut [Unit], money: &mut [i32], dt: f32) -> Vec<u
             continue;
         };
         let dt = dt * paces[unit.owner];
-        let left = pay_as_it_goes(unit.role.upgrade_price(), left, dt, money);
+        let left = pay_as_it_goes(unit.role.upgrade_price(unit.house), left, dt, money);
         unit.upgrading = Some(left);
         if left <= 0.0 {
             unit.upgrading = None;
@@ -6209,7 +6229,7 @@ pub fn work_on_making(
         let dt = dt * paces[unit.owner];
         if let Some((role, left)) = &mut unit.making {
             let terms = terms.get(unit.owner).copied().unwrap_or(BuildTerms::NORMAL);
-            *left = work_and_pay(*role, *left, dt, money, terms);
+            *left = work_and_pay((*role, unit.house), *left, dt, money, terms);
             if *left <= 0.0 {
                 done.push(i);
             }
@@ -6225,13 +6245,13 @@ pub fn still_owed(units: &[Unit], owner: usize, terms: BuildTerms) -> i32 {
         .filter(|u| u.alive && u.owner == owner)
         .map(|u| {
             let making = u.making.map_or(0, |(role, left)| {
-                terms.cost_of(role) - paid_for(role, left, terms)
+                terms.cost_of(role, u.house) - paid_for(role, u.house, left, terms)
             });
             let waiting: i32 = u
                 .queue
                 .iter()
                 .flatten()
-                .map(|&role| terms.cost_of(role))
+                .map(|&role| terms.cost_of(role, u.house))
                 .sum();
             making + waiting
         })
@@ -6325,7 +6345,7 @@ fn produce_at(units: &mut Vec<Unit>, terrain: &Terrain, role: Role, maker: &Unit
     };
     place_unit(units, terrain, appears_at, role, role.weapon(), side, id);
     if let Some(new) = units.last_mut() {
-        new.house = maker.house;
+        new.join_house(maker.house);
         if vehicle {
             new.heading = out_z.atan2(out_x);
         }
@@ -6434,7 +6454,7 @@ pub fn put(
     };
     place_unit(units, terrain, spot, role, role.weapon(), side, id);
     let unit = units.last_mut()?;
-    unit.house = house;
+    unit.join_house(house);
     if let Some(facing) = facing {
         unit.facing = facing;
         let (x, z) = facing.way_out();
@@ -7519,7 +7539,7 @@ pub fn turn_into(unit: &mut Unit, role: Role) {
     unit.role = role;
     unit.kind = role.kind();
     unit.weapon = role.weapon();
-    unit.health = role.max_health();
+    unit.health = role.max_health(unit.house);
     unit.heavy = unit.kind == UnitKind::Vehicle;
     unit.target = None;
     unit.destination = (unit.x, unit.z);
@@ -9790,14 +9810,14 @@ pub fn deliver_by_carryall(
     let [.., carrier, carried] = &mut units[..] else {
         return drop;
     };
-    carrier.house = house;
+    carrier.join_house(house);
     carrier.heading = (drop.1 - from.1).atan2(drop.0 - from.0);
     (carrier.carrying, carrier.unloading) = (true, true);
     carrier.destination = drop;
     carrier.lift = Some(Lift::Deliver {
         then_leaves: !stays,
     });
-    carried.house = house;
+    carried.join_house(house);
     carried.heading = carrier.heading;
     carried.altitude = hang_height(carried);
     carried.theft = Some(Theft {
@@ -13803,7 +13823,7 @@ mod tests {
         assert_eq!(units.len(), known, "nothing appears yet");
         assert_eq!(units[barracks].making.unwrap().0, Role::Scout);
 
-        let seconds = Role::Scout.build_seconds();
+        let seconds = Role::Scout.build_seconds(Faction::Atreides);
         assert!(work_on_making(&mut units, &mut [100_000; 8], seconds / 2.0, &[]).is_empty());
         assert_eq!(
             work_on_making(&mut units, &mut [100_000; 8], seconds / 2.0, &[]),
@@ -13822,7 +13842,7 @@ mod tests {
         work_on_making(
             &mut units,
             &mut [100_000; 8],
-            Role::AtSniper.build_seconds(),
+            Role::AtSniper.build_seconds(Faction::Atreides),
             &[],
         );
         finish_making(&mut units, open_ground(), barracks, 51).unwrap();
@@ -13847,7 +13867,12 @@ mod tests {
         let mut made = Vec::new();
         for id in 0..order.len() as u32 {
             let role = units[barracks].making.unwrap().0;
-            work_on_making(&mut units, &mut [100_000; 8], role.build_seconds(), &[]);
+            work_on_making(
+                &mut units,
+                &mut [100_000; 8],
+                role.build_seconds(Faction::Atreides),
+                &[],
+            );
             let new = finish_making(&mut units, open_ground(), barracks, 50 + id).unwrap();
             made.push(units[new].role);
         }
@@ -13898,7 +13923,10 @@ mod tests {
         assert!(cancel_making(&mut units, Role::Scout, (0, None), &mut 0));
         assert_eq!(
             units[barracks].making,
-            Some((Role::AtSniper, Role::AtSniper.build_seconds()))
+            Some((
+                Role::AtSniper,
+                Role::AtSniper.build_seconds(Faction::Atreides)
+            ))
         );
         assert_eq!(units[barracks].orders_for(Role::Scout), 0);
 
@@ -13976,10 +14004,16 @@ mod tests {
             Role::AtAdp,
             Role::AdvCarryall,
         ] {
-            assert!(role.build_seconds() > 0.0, "{role:?}");
+            assert!(role.build_seconds(Faction::Atreides) > 0.0, "{role:?}");
         }
-        assert!(Role::AtMinotaurus.build_seconds() > Role::HkAssault.build_seconds());
-        assert!(Role::HkAssault.build_seconds() > Role::Scout.build_seconds());
+        assert!(
+            Role::AtMinotaurus.build_seconds(Faction::Atreides)
+                > Role::HkAssault.build_seconds(Faction::Atreides)
+        );
+        assert!(
+            Role::HkAssault.build_seconds(Faction::Atreides)
+                > Role::Scout.build_seconds(Faction::Atreides)
+        );
     }
 
     #[test]
@@ -15639,7 +15673,7 @@ mod tests {
     #[test]
     fn a_gunship_is_heavier_and_slower_and_carries_fewer_rockets_than_an_ornithopter() {
         let (d, o) = (Role::HkGunship, Role::AtOrni);
-        assert!(d.max_health() > o.max_health());
+        assert!(d.max_health(Faction::Atreides) > o.max_health(Faction::Atreides));
         assert!(d.speed(Faction::Atreides) < o.speed(Faction::Atreides));
         assert!(d.rocket_load() < o.rocket_load());
         assert!(d.lands());
@@ -16285,7 +16319,10 @@ mod tests {
     fn making_pays_bit_by_bit_and_waits_while_the_money_runs_short() {
         let mut units = base_of(0);
         let barracks = units.iter().position(|u| u.role == Role::Barracks).unwrap();
-        let (cost, seconds) = (Role::Engineer.cost(), Role::Engineer.build_seconds());
+        let (cost, seconds) = (
+            Role::Engineer.cost(Faction::Atreides),
+            Role::Engineer.build_seconds(Faction::Atreides),
+        );
         start_making(&mut units, Role::Engineer, 0, None);
         let mut money = [cost / 4];
         work_on_making(&mut units, &mut money, seconds / 2.0, &[]);
@@ -16319,12 +16356,13 @@ mod tests {
         work_on_making(
             &mut units,
             &mut money,
-            Role::Engineer.build_seconds() / 2.0,
+            Role::Engineer.build_seconds(Faction::Atreides) / 2.0,
             &[],
         );
         let paid = 10_000 - money[0];
-        assert_eq!(paid, Role::Engineer.cost() / 2);
-        let owed = Role::Engineer.cost() - paid + Role::Scout.cost();
+        assert_eq!(paid, Role::Engineer.cost(Faction::Atreides) / 2);
+        let owed =
+            Role::Engineer.cost(Faction::Atreides) - paid + Role::Scout.cost(Faction::Atreides);
         assert_eq!(still_owed(&units, 0, BuildTerms::NORMAL), owed);
         assert!(cancel_making(
             &mut units,
@@ -16361,9 +16399,32 @@ mod tests {
             Role::Barracks,
         ];
         for role in roles.into_iter().chain(house_roles) {
-            assert!(role.cost() > 0, "{role:?}");
+            assert!(role.cost(Faction::Atreides) > 0, "{role:?}");
         }
-        assert!(Role::Carryall.cost() < Role::AdvCarryall.cost());
+        assert!(Role::Carryall.cost(Faction::Atreides) < Role::AdvCarryall.cost(Faction::Atreides));
+    }
+
+    #[test]
+    fn cost_health_and_build_time_are_each_houses_own_in_the_rules() {
+        use Faction::{Atreides, Harkonnen, Ordos};
+        assert_eq!(Role::LaWindtrap.cost(Atreides), 300);
+        assert_eq!(Role::LaWindtrap.cost(Ordos), 350);
+        assert_eq!(Role::Engineer.max_health(Atreides), 400.0);
+        assert_eq!(Role::Engineer.max_health(Harkonnen), 600.0);
+        // `BuildTime` in updates: the Atreides scout's 65, the Harkonnen one's 86.
+        assert_eq!(Role::Scout.build_seconds(Atreides), 2.6);
+        assert_eq!(Role::Scout.build_seconds(Harkonnen), 3.44);
+        // The small windtrap's section, and the shared harvester's and the MCV's own.
+        assert_eq!(Role::Windtrap.build_seconds(Ordos), 9.6);
+        assert_eq!(Role::Harvester.cost(Harkonnen), 1000);
+        assert_eq!(Role::Mcv.max_health(Ordos), 4500.0);
+        // Not its first level's 800.
+        assert_eq!(Role::AtInfantry.max_health(Atreides), 600.0);
+        // A smelter's rules give it no `BuildTime`: it takes a refinery's.
+        assert_eq!(
+            Role::Smelter.build_seconds(Ordos),
+            Role::Refinery.build_seconds(Ordos)
+        );
     }
 
     #[test]
@@ -16756,8 +16817,8 @@ mod tests {
         assert!(matches!(role, Role::Prop(Prop::Scenery(_))));
         assert_eq!(role.plot_size(house), (3, 3));
         assert_eq!(
-            role.max_health(),
-            Role::Prop(Prop::HungFigure).max_health(),
+            role.max_health(Faction::Atreides),
+            Role::Prop(Prop::HungFigure).max_health(Faction::Atreides),
             "a Health of 1000 in the rules, as the hanged figure's"
         );
         let (role, house) = Role::named("ATFactoryFrigate").unwrap();
@@ -16793,7 +16854,10 @@ mod tests {
             (prisoner.role, prisoner.weapon),
             (Role::FrFremen, WeaponKind::Sniper)
         );
-        assert_eq!(prisoner.health, Role::FrFremen.max_health());
+        assert_eq!(
+            prisoner.health,
+            Role::FrFremen.max_health(Faction::Atreides)
+        );
     }
 
     #[test]
@@ -16967,7 +17031,7 @@ mod tests {
         assert_eq!(yak.name(), "Yak");
         assert_eq!(yak.kind(), UnitKind::Vehicle);
         assert!(yak.is_incidental() && !yak.counts_for_losing());
-        assert_eq!(yak.max_health(), 500.0);
+        assert_eq!(yak.max_health(Faction::Atreides), 500.0);
         assert_eq!(yak.speed(Faction::Harkonnen), 2.0 * UPDATES_PER_SECOND);
         assert_eq!(yak.armour(), Armour::Medium);
         assert_eq!(yak.weapon(), WeaponKind::Unarmed);
@@ -16976,7 +17040,7 @@ mod tests {
         let sonic = role("ATSonicTank");
         assert_eq!(Role::named("ATSonicTank").unwrap().1, Faction::Atreides);
         assert!(sonic.crushes() && !sonic.is_incidental() && sonic.counts_for_losing());
-        assert_eq!(sonic.max_health(), 2000.0);
+        assert_eq!(sonic.max_health(Faction::Atreides), 2000.0);
         assert_eq!(role("ORAATrooper").kind(), UnitKind::Infantry);
         assert_eq!(role("GUNIAP").kind(), UnitKind::Aircraft);
         assert_eq!(role("TLTurret").kind(), UnitKind::Tower);
@@ -16988,7 +17052,11 @@ mod tests {
         assert_eq!(refinery.plot_size(Faction::Harkonnen), (11, 10));
         assert!(!refinery.is_incidental(), "the Ix's");
         assert_eq!(role("INTLWindtrap").roof_height(Faction::Harkonnen), 70.0);
-        assert_eq!(role("INFRBiker").max_health(), 1500.0, "none in the rules");
+        assert_eq!(
+            role("INFRBiker").max_health(Faction::Atreides),
+            1500.0,
+            "none in the rules"
+        );
         assert_eq!(
             Role::named("INMaleCiv").unwrap().0,
             Role::Civilian(Gender::Male)
@@ -17915,21 +17983,43 @@ mod tests {
     fn a_computer_side_builds_by_the_rules_figures_for_the_difficulty_the_player_picked() {
         use crate::game::Difficulty;
         let role = Role::AtTrike;
-        let (cost, seconds) = (role.cost(), role.build_seconds());
+        let (cost, seconds) = (
+            role.cost(Faction::Atreides),
+            role.build_seconds(Faction::Atreides),
+        );
         for (difficulty, time, price) in [
             (Difficulty::Easy, 1.25, 1.25),
             (Difficulty::Normal, 1.0, 1.0),
             (Difficulty::Hard, 0.75, 0.5),
         ] {
             let terms = BuildTerms::for_computer(difficulty);
-            assert_eq!(terms.cost_of(role), (cost as f32 * price).round() as i32);
+            assert_eq!(
+                terms.cost_of(role, Faction::Atreides),
+                (cost as f32 * price).round() as i32
+            );
             let mut money = 100_000;
             // Done just as its share of the build time goes by, and paid its share of the cost.
-            let left = work_and_pay(role, seconds, seconds * time * 0.999, &mut money, terms);
+            let left = work_and_pay(
+                (role, Faction::Atreides),
+                seconds,
+                seconds * time * 0.999,
+                &mut money,
+                terms,
+            );
             assert!(left > 0.0 && left < 0.01 * seconds, "{difficulty:?} {left}");
-            let left = work_and_pay(role, left, seconds * time * 0.002, &mut money, terms);
+            let left = work_and_pay(
+                (role, Faction::Atreides),
+                left,
+                seconds * time * 0.002,
+                &mut money,
+                terms,
+            );
             assert_eq!(left, 0.0);
-            assert_eq!(100_000 - money, terms.cost_of(role), "{difficulty:?}");
+            assert_eq!(
+                100_000 - money,
+                terms.cost_of(role, Faction::Atreides),
+                "{difficulty:?}"
+            );
         }
     }
 

@@ -424,9 +424,15 @@ straight on without the disc, then starts its first battle on the original's map
   builds them, its reinforcements and attack waves when it brings them, the Mentat's lines,
   and its victory once the palace, outpost and hangar are destroyed. Its barrels blow up
   when shot (the original's `BarrelBomb`). Not yet: what its unknown functions do (the camera
-  pointing at a wave, the attack orders of the waves, the veterancy it gives units), its sides
-  as sides of their own (they all fight as one enemy), and how long an update is (taken as
-  0.1 s).
+  pointing at a wave, the attack orders of the waves, the veterancy it gives units), and how
+  long an update is (taken as 0.1 s).
+- **A script's sides** are sides of their own, each standing one way towards the others as
+  the script says. Not yet: what a side a script makes starts with but money (none here),
+  the point a headless chicken keeps to (the computer's `Holding Point`, taken as where the
+  side's units stand round when told), how often its units run off again (taken as once a
+  second), and a side's threats beyond whether it has any: the original's computer swaps a
+  defender of its base of 30 or less for one of more out of its reserve (0x45e104), and it
+  keeps no defence or reserve here.
 - **What a map has standing on it**, listed in part `0xa0000007` of its `test.xbf` (name,
   square, facing), is put down for a scripted battle: walls, buildings and units of the
   sides by house, money crates, and of the rest the barrels, wrecks, spotlights, green smoke,

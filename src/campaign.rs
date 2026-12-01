@@ -1215,8 +1215,10 @@ pub(crate) mod tests {
                     F(3),
                     text("(),0,0,1)"),
                 ],
-                // Their side the player's enemy, as the original's scripts make theirs.
+                // Their side and the player each the other's enemy, as the original's scripts
+                // make theirs.
                 vec![F(60), text("("), V(1), text(","), F(14), text("())")],
+                vec![F(60), text("("), F(14), text("(),"), V(1), text(")")],
                 vec![F(62), text("("), F(14), text("(),10000)")],
                 vec![F(45), text("("), Speech(642), text(")")],
                 vec![K(167)],

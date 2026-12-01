@@ -593,6 +593,89 @@ const GU_NIAB_TANK: [Level; 3] = harder_then_armoured([18, 20, 40]);
 const SELF_REPAIR: f32 = 1.0;
 const SM_QUAD: [Level; 3] = harder_then_armoured([6, 14, 28]);
 
+/// How much a computer's side makes of each kind as a threat, the rules' `AIThreat`, the last
+/// a kind's entry gives as GAME.EXE reads them (0x528110).
+const AI_THREATS: [(&str, u8); 78] = [
+    ("HKFlameTurret", 80),
+    ("HKGunTurret", 100),
+    ("ATPillBox", 80),
+    ("ATRocketTurret", 100),
+    ("ORPopUpTurret", 100),
+    ("ORGasTurret", 80),
+    ("IXMegaCannon", 100),
+    ("GUMegaCannon", 100),
+    ("Harvester", 5),
+    ("MCV", 5),
+    ("ATKindjal", 50),
+    ("ATInfantry", 20),
+    ("ATScout", 0),
+    ("ATSniper", 30),
+    ("ATEngineer", 100),
+    ("HKLightInf", 20),
+    ("HKFlamer", 40),
+    ("HKTrooper", 40),
+    ("HKScout", 0),
+    ("HKEngineer", 100),
+    ("ORMortar", 40),
+    ("ORChemical", 20),
+    ("ORScout", 0),
+    ("ORAATrooper", 40),
+    ("ORSaboteur", 50),
+    ("OREngineer", 100),
+    ("ORGeneral", 60),
+    ("ATGeneral", 60),
+    ("DukeAchillus", 60),
+    ("HKGeneral", 60),
+    ("IMGeneral", 60),
+    ("IXScientist", 60),
+    ("GUAdvisor", 60),
+    ("TLScientist", 60),
+    ("IXSlave", 40),
+    ("CubScout", 40),
+    ("ATMilitia", 40),
+    ("HKDevastator", 100),
+    ("HKFlame", 80),
+    ("HKMissile", 85),
+    ("HKAssault", 70),
+    ("HKBuzzsaw", 50),
+    ("HKGunship", 80),
+    ("HKADP", 80),
+    ("HKInkVine", 70),
+    ("HKADVCarryall", 70),
+    ("ATTrike", 50),
+    ("ATAPC", 70),
+    ("ATRepairUnit", 10),
+    ("ATMongoose", 80),
+    ("ATOrni", 80),
+    ("ATADP", 60),
+    ("ATSonicTank", 100),
+    ("ATMinotaurus", 90),
+    ("ATADVCarryall", 70),
+    ("ORLaserTank", 60),
+    ("ORDustScout", 50),
+    ("ORAPC", 70),
+    ("ORKobra", 90),
+    ("OREITS", 80),
+    ("ORADP", 70),
+    ("ORDeviator", 100),
+    ("ORADVCarryall", 70),
+    ("TLLeech", 90),
+    ("TLContaminator", 70),
+    ("IXProjector", 50),
+    ("IXInfiltrator", 80),
+    ("IMSardaukar", 70),
+    ("IMTank", 60),
+    ("IMADVSardaukar", 70),
+    ("FRFremen", 70),
+    ("FRADVFremen", 70),
+    ("StoryFRFremen", 70),
+    ("StoryFRADVFremen", 70),
+    ("GUNIABTank", 100),
+    ("GUMaker", 70),
+    ("GUNIAP", 70),
+    ("SMQuad", 60),
+];
+
 /// What killing one of these earns, the rules' `Score`, for those the rules name and that are
 /// no part of ours.
 const SCORES: [(&str, u32); 32] = [
@@ -2835,6 +2918,23 @@ impl Role {
         }
     }
 
+    /// How much a computer's side makes of one as a threat, the rules' `AIThreat`, its house's
+    /// own where the houses' differ. What the rules give none is none (0x439e12).
+    pub fn ai_threat(self, house: Faction) -> u8 {
+        let ours = AI_THREATS
+            .iter()
+            .filter_map(|&(name, threat)| Some((Role::named(name)?, threat)))
+            .filter(|&((role, _), _)| role == self);
+        let (mut first, mut own) = (None, None);
+        for ((_, of), threat) in ours {
+            first = first.or(Some(threat));
+            if of == house {
+                own = own.or(Some(threat));
+            }
+        }
+        own.or(first).unwrap_or(0)
+    }
+
     /// The rules' `Debris` it throws when it is destroyed, its house's own if the houses' differ.
     pub fn debris(self, house: Faction) -> Option<Debris> {
         let ours = DEBRIS
@@ -4799,7 +4899,7 @@ impl Unit {
 
     /// Whether this owner cannot see it at all: an invisible unit is hidden from its enemies,
     /// though it can still be caught in a blast or driven over.
-    pub fn hidden_from(&self, owner: usize, teams: &[usize]) -> bool {
+    pub fn hidden_from(&self, owner: usize, teams: &Relations) -> bool {
         self.is_cloaked() && are_enemies(teams, owner, self.owner)
     }
 
@@ -4869,7 +4969,7 @@ impl Unit {
     }
 
     /// Whether it can look after another unit: a repair vehicle fixes friendly vehicles.
-    pub fn can_fix(&self, other: &Unit, teams: &[usize]) -> bool {
+    pub fn can_fix(&self, other: &Unit, teams: &Relations) -> bool {
         self.weapon == WeaponKind::Repair
             && self.alive
             && other.alive
@@ -4880,7 +4980,7 @@ impl Unit {
 
     /// Whether it could pick this vehicle up: a carryall with nothing in hand can take
     /// friendly vehicles.
-    pub fn can_lift(&self, other: &Unit, teams: &[usize]) -> bool {
+    pub fn can_lift(&self, other: &Unit, teams: &Relations) -> bool {
         self.role == Role::AdvCarryall
             && !self.carrying
             && self.alive
@@ -4893,7 +4993,7 @@ impl Unit {
     }
 
     /// Whether it would go to another unit to fix it, pick it up or blow itself up beside it.
-    pub fn can_tend(&self, other: &Unit, teams: &[usize]) -> bool {
+    pub fn can_tend(&self, other: &Unit, teams: &Relations) -> bool {
         !self.is_replica()
             && !other.is_replica()
             && (self.can_fix(other, teams)
@@ -4904,7 +5004,7 @@ impl Unit {
 
     /// Whether it could go up to this enemy and blow itself up beside it: a saboteur or an
     /// Ixian infiltrator, at what stands on the ground.
-    pub fn can_bomb(&self, other: &Unit, teams: &[usize]) -> bool {
+    pub fn can_bomb(&self, other: &Unit, teams: &Relations) -> bool {
         matches!(self.role, Role::OrSaboteur | Role::IxInfiltrator)
             && self.alive
             && !self.deployed
@@ -4915,7 +5015,7 @@ impl Unit {
     }
 
     /// Whether it could take hold of this enemy vehicle and carry it off.
-    pub fn can_steal(&self, other: &Unit, teams: &[usize]) -> bool {
+    pub fn can_steal(&self, other: &Unit, teams: &Relations) -> bool {
         self.role == Role::AdvCarryall
             && !self.carrying
             && self.alive
@@ -4928,7 +5028,7 @@ impl Unit {
     }
 
     /// Whether it could take this building over.
-    pub fn can_capture(&self, other: &Unit, teams: &[usize]) -> bool {
+    pub fn can_capture(&self, other: &Unit, teams: &Relations) -> bool {
         self.role == Role::Engineer
             && !self.is_replica()
             && self.alive
@@ -4939,7 +5039,7 @@ impl Unit {
 
     /// Whether its weapon can be turned on another unit of its own accord: an enemy's.
     /// What a palace's superweapon has in its power goes after nobody of its own accord.
-    pub fn can_attack(&self, other: &Unit, teams: &[usize]) -> bool {
+    pub fn can_attack(&self, other: &Unit, teams: &Relations) -> bool {
         // A sandworm on the surface eats anyone's, and anyone's fire on it.
         (other.owner != NEUTRAL || other.role == Role::SurfaceWorm)
             && !self.is_stricken()
@@ -4948,7 +5048,7 @@ impl Unit {
 
     /// Whether it can be told to attack another unit: an enemy's, or one that is nobody's,
     /// as a barrel or a prisoner.
-    pub fn can_attack_when_told(&self, other: &Unit, teams: &[usize]) -> bool {
+    pub fn can_attack_when_told(&self, other: &Unit, teams: &Relations) -> bool {
         self.alive
             && other.alive
             && other.caught.is_none()
@@ -4961,7 +5061,7 @@ impl Unit {
 
     /// Whether it opens fire on another unit in range unprompted: what it can attack, and an
     /// enemy scout too, which nobody can point out to it but which does not get past its guns.
-    pub fn fires_on_sight(&self, other: &Unit, teams: &[usize]) -> bool {
+    pub fn fires_on_sight(&self, other: &Unit, teams: &Relations) -> bool {
         self.can_attack(other, teams)
             || (other.role == Role::Scout
                 && !self.is_stricken()
@@ -5420,13 +5520,77 @@ fn infantry_weapon(owner: usize, column: usize) -> WeaponKind {
     }
 }
 
-/// Whether two owners fight each other. Everyone is on their own team unless `teams` puts
-/// them together, which is how allies will work. An unknown owner fights nobody.
-pub fn are_enemies(teams: &[usize], a: usize, b: usize) -> bool {
-    match (teams.get(a), teams.get(b)) {
-        (Some(team_a), Some(team_b)) => team_a != team_b,
-        _ => false,
+/// How one side stands towards another. GAME.EXE keeps it one way for each pair of its
+/// sides, so that one may count another its enemy while that one counts it nothing (0x53b480).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stance {
+    Friend,
+    Enemy,
+    Neutral,
+}
+
+/// How each owner stands towards each other, one way. An owner not in it stands neutral
+/// towards all, and all towards it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Relations(Vec<Vec<Stance>>);
+
+impl Relations {
+    /// Each owner on the team its place holds: friends with those on its own, and the
+    /// enemy of the rest.
+    pub fn of_teams(teams: &[usize]) -> Self {
+        let towards = |a| {
+            let stance = |b| {
+                if a == b {
+                    Stance::Friend
+                } else {
+                    Stance::Enemy
+                }
+            };
+            teams.iter().map(stance).collect()
+        };
+        Self(teams.iter().map(towards).collect())
     }
+
+    /// How many owners it holds.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// How `a` stands towards `b`.
+    pub fn stance(&self, a: usize, b: usize) -> Stance {
+        self.0
+            .get(a)
+            .and_then(|towards| towards.get(b))
+            .copied()
+            .unwrap_or(Stance::Neutral)
+    }
+
+    /// `a` stands so towards `b` from now on; an owner stays its own friend.
+    pub fn set(&mut self, a: usize, b: usize, stance: Stance) {
+        if let Some(held) = self.0.get_mut(a).and_then(|towards| towards.get_mut(b))
+            && a != b
+        {
+            *held = stance;
+        }
+    }
+
+    /// Adds an owner, as GAME.EXE makes a side (0x53b220): its own friend, neutral towards
+    /// all the others, as they are towards it. Gives the new owner's number.
+    pub fn add(&mut self) -> usize {
+        let added = self.0.len();
+        for towards in &mut self.0 {
+            towards.push(Stance::Neutral);
+        }
+        let mut towards = vec![Stance::Neutral; added + 1];
+        towards[added] = Stance::Friend;
+        self.0.push(towards);
+        added
+    }
+}
+
+/// Whether owner `a` fights `b`: counts it its enemy.
+pub fn are_enemies(teams: &Relations, a: usize, b: usize) -> bool {
+    teams.stance(a, b) == Stance::Enemy
 }
 
 /// Who stands where in a block. Only the player has vehicles, in the block's last row, so
@@ -5445,12 +5609,9 @@ fn kind_in_block(owner: usize, row: usize, rows: usize) -> UnitKind {
     }
 }
 
-/// Whether two owners are the same or allied. An unknown owner is nobody's friend.
-pub fn are_friends(teams: &[usize], a: usize, b: usize) -> bool {
-    match (teams.get(a), teams.get(b)) {
-        (Some(team_a), Some(team_b)) => team_a == team_b,
-        _ => false,
-    }
+/// Whether owner `a` is `b` or counts it a friend. An unknown owner is nobody's friend.
+pub fn are_friends(teams: &Relations, a: usize, b: usize) -> bool {
+    teams.stance(a, b) == Stance::Friend
 }
 
 /// Places a block of units centered on a world point, its rows along the screen.
@@ -5900,7 +6061,7 @@ pub fn toggle_guard(units: &mut [Unit]) {
 /// Sends each unit in guard mode with nothing to go after at the nearest enemy it can attack
 /// within its guard range of its post, and back to its post once that one is gone or has
 /// drawn it too far off.
-fn keep_guard(units: &mut [Unit], teams: &[usize]) {
+fn keep_guard(units: &mut [Unit], teams: &Relations) {
     for i in 0..units.len() {
         let unit = units[i];
         let Some(post) = unit.guard.filter(|_| unit.alive) else {
@@ -7119,7 +7280,7 @@ fn find_slots(
 /// reserved. Enemies' only do if nobody heavy was sent: heavy units may aim right at them.
 /// The air and the ground reserve their spots separately, since they cannot get in each
 /// other's way. What lands needs a spot on the ground.
-pub fn order_move(units: &mut [Unit], target: (f32, f32), terrain: &Terrain, teams: &[usize]) {
+pub fn order_move(units: &mut [Unit], target: (f32, f32), terrain: &Terrain, teams: &Relations) {
     teleport_selected(units, target);
     for flying in [false, true] {
         order_layer(units, target, terrain, teams, flying);
@@ -7137,7 +7298,7 @@ fn order_layer(
     units: &mut [Unit],
     target: (f32, f32),
     terrain: &Terrain,
-    teams: &[usize],
+    teams: &Relations,
     flying: bool,
 ) {
     let in_layer = |u: &Unit| u.keeps_to_the_air() == flying;
@@ -7205,7 +7366,7 @@ pub fn keep_hold(units: &mut [Unit]) {
 /// Marches the selected on the ground there together. Each keeps its place in the group, or
 /// the nearest free spot to it, the one in the middle going first so that it gets its own, and
 /// all go at the pace of the slowest. What flies is sent there as by `order_move`.
-pub fn order_march(units: &mut [Unit], target: (f32, f32), terrain: &Terrain, teams: &[usize]) {
+pub fn order_march(units: &mut [Unit], target: (f32, f32), terrain: &Terrain, teams: &Relations) {
     order_move(units, target, terrain, teams);
     let marching: Vec<usize> = (0..units.len())
         .filter(|&i| {
@@ -7441,7 +7602,7 @@ pub fn release_eyes(units: &mut Vec<Unit>, terrain: &Terrain, next_id: &mut u32)
 }
 
 /// Sends the selected there, and the harvesters among them to harvest the sand there.
-pub fn order_harvest(units: &mut [Unit], target: (f32, f32), terrain: &Terrain, teams: &[usize]) {
+pub fn order_harvest(units: &mut [Unit], target: (f32, f32), terrain: &Terrain, teams: &Relations) {
     order_move(units, target, terrain, teams);
     for unit in units
         .iter_mut()
@@ -7484,7 +7645,7 @@ pub fn order_dump(units: &mut [Unit], refinery: usize) {
 /// Sends the selected home: each to its own spot about the base, as `order_move` does; but a
 /// harvester goes on with its work, back to a refinery to unload what it carries, and then
 /// out to its sand again.
-pub fn order_home(units: &mut [Unit], home: (f32, f32), terrain: &Terrain, teams: &[usize]) {
+pub fn order_home(units: &mut [Unit], home: (f32, f32), terrain: &Terrain, teams: &Relations) {
     let harvesters: Vec<usize> = (0..units.len())
         .filter(|&i| units[i].selected && units[i].role == Role::Harvester)
         .collect();
@@ -7520,7 +7681,7 @@ fn set_target(unit: &mut Unit, target: Target) {
 
 /// Tells every selected unit able to fight this enemy, or fix this friend, to go after it.
 /// The others carry on with what they were doing.
-pub fn order_attack(units: &mut [Unit], chosen: usize, teams: &[usize]) {
+pub fn order_attack(units: &mut [Unit], chosen: usize, teams: &Relations) {
     let chosen = units[chosen];
     for unit in units.iter_mut().filter(|u| u.selected) {
         if unit.can_project(&chosen) {
@@ -7533,7 +7694,7 @@ pub fn order_attack(units: &mut [Unit], chosen: usize, teams: &[usize]) {
 
 /// Like `order_attack`, but those able to fire on it do so even if it is a friend, and a
 /// projector projects it whoever's it is.
-pub fn order_force_attack(units: &mut [Unit], chosen: usize, teams: &[usize]) {
+pub fn order_force_attack(units: &mut [Unit], chosen: usize, teams: &Relations) {
     let chosen = units[chosen];
     for unit in units.iter_mut().filter(|u| u.selected) {
         if unit.can_project(&chosen) {
@@ -7559,7 +7720,7 @@ pub fn order_attack_place(units: &mut [Unit], (x, z): (f32, f32)) {
 /// Points everyone with a target at it, or stops them once it is within reach. A unit whose
 /// target unit is gone, or no longer fit for its order, is free and stays where it is. An
 /// engineer that reaches its target building takes it over.
-fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &[usize]) {
+fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
     for i in 0..units.len() {
         let Some(target) = units[i].target else {
             continue;
@@ -7636,7 +7797,7 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &[usize]) {
 
 /// Whether it could go after this one to drive over it: a heavy unit the rules have crush,
 /// enemy infantry.
-pub fn can_run_over(squasher: &Unit, victim: &Unit, teams: &[usize]) -> bool {
+pub fn can_run_over(squasher: &Unit, victim: &Unit, teams: &Relations) -> bool {
     squasher.heavy
         && squasher.role.crushes()
         && squasher.alive
@@ -7654,7 +7815,7 @@ pub const RUN_DOWN_REACH: f32 = 4.0 * CELL_SIDE;
 /// Sends machines that crush, standing with nothing to do, to drive over the nearest enemy
 /// soldier close by: quicker than shooting a few of them down one by one. Harvesters and
 /// MCVs keep to their work.
-fn run_down_the_near(units: &mut [Unit], teams: &[usize]) {
+fn run_down_the_near(units: &mut [Unit], teams: &Relations) {
     for i in 0..units.len() {
         let unit = units[i];
         if !unit.alive
@@ -7680,7 +7841,7 @@ fn run_down_the_near(units: &mut [Unit], teams: &[usize]) {
 }
 
 /// Sends repair vehicles with nothing to do to the nearest hurt friend close by.
-fn rush_to_the_hurt(units: &mut [Unit], teams: &[usize]) {
+fn rush_to_the_hurt(units: &mut [Unit], teams: &Relations) {
     /// How far off a repair vehicle notices a friend that is hurt: the rules'
     /// `RepairTileRange` of 10 tiles, as GAME.EXE's looks for the nearest within it (0x5706f0).
     const NOTICES: f32 = 10.0 * CELL_SIDE;
@@ -7706,7 +7867,7 @@ fn rush_to_the_hurt(units: &mut [Unit], teams: &[usize]) {
 }
 
 /// Whether a moving unit would squash another by touching it.
-fn can_squash(squasher: &Unit, victim: &Unit, teams: &[usize]) -> bool {
+fn can_squash(squasher: &Unit, victim: &Unit, teams: &Relations) -> bool {
     squasher.heavy
         && squasher.role.crushes()
         && squasher.is_moving()
@@ -7719,7 +7880,7 @@ fn can_squash(squasher: &Unit, victim: &Unit, teams: &[usize]) -> bool {
 fn prey_direction(
     units: &[Unit],
     index: usize,
-    teams: &[usize],
+    teams: &Relations,
     ahead: (f32, f32),
 ) -> Option<(f32, f32)> {
     let unit = &units[index];
@@ -7744,7 +7905,7 @@ fn prey_direction(
 /// close ahead. Everyone keeps right, so two units meeting head-on pass each other. Heavy
 /// units go out of their way for infantry they can squash, then carry on. The air and the
 /// ground ignore each other.
-fn steering(units: &[Unit], index: usize, teams: &[usize]) -> (f32, f32) {
+fn steering(units: &[Unit], index: usize, teams: &Relations) -> (f32, f32) {
     let unit = &units[index];
     let goal = unit.way.map_or(unit.destination, |way| way.through);
     let (to_x, to_z) = (goal.0 - unit.x, goal.1 - unit.z);
@@ -7872,7 +8033,7 @@ struct Way {
 }
 
 /// Heavy units on the move kill enemy infantry whose spheres they touch.
-fn squash(units: &mut [Unit], teams: &[usize]) {
+fn squash(units: &mut [Unit], teams: &Relations) {
     for a in 0..units.len() {
         for b in 0..units.len() {
             if a == b
@@ -8192,7 +8353,7 @@ fn find_new_way(units: &mut [Unit], i: usize, terrain: &Terrain) {
     units[i].stall.rethink = false;
 }
 
-fn step(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) {
+fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
     /// Routes looked for per step, so that a big order is spread over a few frames.
     const SEARCHES: usize = 6;
     let mut searches = SEARCHES;
@@ -8499,7 +8660,7 @@ pub fn carry(
     units: &mut Vec<Unit>,
     carried: &mut Vec<Carried>,
     terrain: &Terrain,
-    teams: &[usize],
+    teams: &Relations,
     dt: f32,
 ) {
     for i in 0..units.len() {
@@ -8655,7 +8816,7 @@ fn work_on_thefts(units: &mut [Unit], terrain: &Terrain, dt: f32) {
 
 /// Tells whatever lands whether an enemy is within reach of where it would fire from, up at its
 /// cruising height. It goes up for one and comes back down once none is left.
-fn alert_landers(units: &mut [Unit], teams: &[usize]) {
+fn alert_landers(units: &mut [Unit], teams: &Relations) {
     for i in 0..units.len() {
         if !units[i].role.lands() {
             continue;
@@ -9845,7 +10006,7 @@ const KNIFE_REACH: f32 = 5.0 * CELL_SIDE;
 /// it sees within `KNIFE_REACH` if it is after nobody, and go up to him; and take up its laser
 /// otherwise. GAME.EXE's own class for it (0x5664b0) has its knife used, and its gun held, on
 /// a soldier that near.
-fn draw_knives(units: &mut [Unit], teams: &[usize]) {
+fn draw_knives(units: &mut [Unit], teams: &Relations) {
     for i in 0..units.len() {
         let unit = units[i];
         if unit.role != Role::ImAdvSardaukar || !unit.alive || unit.is_stricken() {
@@ -9956,7 +10117,7 @@ pub fn project_replicas(units: &mut Vec<Unit>, terrain: &Terrain, next_id: &mut 
 }
 
 /// Advances every unit by `dt` seconds. Units killed meanwhile are left marked as not alive.
-pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) {
+pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
     age_replicas(units, dt);
     draw_knives(units, teams);
     feed_leeches(units, dt);
@@ -10014,7 +10175,7 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &[usize], dt: f32) 
 /// What a palace's superweapon has in its power does as that has it do, whatever it was told:
 /// what the hawk struck makes for the nearest edge of the map, and what the lightning struck
 /// goes after the nearest of its own side's units and buildings it can see and fire on.
-fn drive_the_stricken(units: &mut [Unit], terrain: &Terrain, teams: &[usize]) {
+fn drive_the_stricken(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
     for i in 0..units.len() {
         let unit = units[i];
         if !unit.alive {
@@ -11176,6 +11337,8 @@ impl Worms {
 
 // What of this goes into a saved game: see `crate::save`.
 crate::save::saved! {
+    enum Stance { Friend, Enemy, Neutral }
+    struct Relations(a)
     enum UnitKind { Infantry, Vehicle, Aircraft, Tower, Building }
     enum Gender { Male, Female }
     enum Prop { Barrel, Drum, FactoryFrigate, Spotlight, GreenSmoke, CrawlerWreck, HarvesterWreck, BuggyWreck, HungFigure, Scenery(a) }
@@ -11300,7 +11463,12 @@ mod tests {
         let mut tank = unit_at(1400.0, 1000.0, UnitKind::Vehicle);
         (tank.id, tank.selected) = (3, true);
         let mut units = [full, empty, tank];
-        order_home(&mut units, (3000.0, 3000.0), terrain, &[0]);
+        order_home(
+            &mut units,
+            (3000.0, 3000.0),
+            terrain,
+            &Relations::of_teams(&[0]),
+        );
         assert_eq!(
             units[0].harvest,
             Harvest::Returning,
@@ -11371,7 +11539,12 @@ mod tests {
         units[0].heading = 0.0;
         units[0].destination = (MAP_MIDDLE_X + 135.8, 2715.0);
         for _ in 0..100 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert!(!units[1].alive, "run over");
         assert_eq!(units[1].wound, Wound::RunOver);
@@ -11390,7 +11563,7 @@ mod tests {
 
     #[test]
     fn only_heavy_moving_units_squash_and_only_enemy_infantry_dies() {
-        let run_into = |driver: Unit, target: Unit, teams: &[usize]| {
+        let run_into = |driver: Unit, target: Unit, teams: &Relations| {
             let mut units = [driver, target];
             units[0].heading = 0.0;
             units[0].destination = (MAP_MIDDLE_X + 135.8, 2715.0);
@@ -11408,11 +11581,11 @@ mod tests {
         let target = enemy_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry);
 
         assert!(
-            run_into(infantry, target, &TWO_SIDES),
+            run_into(infantry, target, &Relations::of_teams(&TWO_SIDES)),
             "infantry cannot squash"
         );
         assert!(
-            run_into(light, target, &TWO_SIDES),
+            run_into(light, target, &Relations::of_teams(&TWO_SIDES)),
             "nor a vehicle that is not heavy"
         );
         let bike = Unit {
@@ -11420,14 +11593,14 @@ mod tests {
             ..vehicle
         };
         assert!(
-            run_into(bike, target, &TWO_SIDES),
+            run_into(bike, target, &Relations::of_teams(&TWO_SIDES)),
             "nor a sand bike, which the rules do not have crush"
         );
         assert!(
             run_into(
                 vehicle,
                 enemy_at(MAP_MIDDLE_X, 2715.0, UnitKind::Vehicle),
-                &TWO_SIDES
+                &Relations::of_teams(&TWO_SIDES)
             ),
             "nor crush vehicles"
         );
@@ -11435,11 +11608,14 @@ mod tests {
             run_into(
                 vehicle,
                 unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry),
-                &TWO_SIDES
+                &Relations::of_teams(&TWO_SIDES)
             ),
             "own infantry lives"
         );
-        assert!(run_into(vehicle, target, &[0, 0]), "and so do allies");
+        assert!(
+            run_into(vehicle, target, &Relations::of_teams(&[0, 0])),
+            "and so do allies"
+        );
     }
 
     #[test]
@@ -11451,7 +11627,12 @@ mod tests {
         units[0].heading = 0.0;
         units[0].destination = (MAP_MIDDLE_X + 362.0, 2715.0);
         for _ in 0..400 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert!(
             !units[1].alive,
@@ -11489,7 +11670,12 @@ mod tests {
             units[0].heading = 0.0;
             units[0].destination = (MAP_MIDDLE_X + 362.0, 2715.0);
             for _ in 0..400 {
-                advance(&mut units, open_ground(), &teams, 0.05);
+                advance(
+                    &mut units,
+                    open_ground(),
+                    &Relations::of_teams(&teams),
+                    0.05,
+                );
             }
             assert!(units[1].alive, "{target:?}");
         }
@@ -11502,7 +11688,7 @@ mod tests {
             unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Vehicle),
             enemy_at(MAP_MIDDLE_X - 9.05, 2715.0, UnitKind::Infantry),
         ];
-        squash(&mut units, &TWO_SIDES);
+        squash(&mut units, &Relations::of_teams(&TWO_SIDES));
         assert!(units[1].alive);
     }
 
@@ -11514,7 +11700,12 @@ mod tests {
             let soldier = enemy_at(MAP_MIDDLE_X + away, 2715.0, UnitKind::Infantry);
             let mut units = [tank, soldier];
             for _ in 0..100 {
-                advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+                advance(
+                    &mut units,
+                    open_ground(),
+                    &Relations::of_teams(&TWO_SIDES),
+                    0.05,
+                );
             }
             units[1].alive
         };
@@ -11537,7 +11728,7 @@ mod tests {
         plane.destination = (water_x, water_z);
         let mut units = [plane];
         for _ in 0..400 {
-            advance(&mut units, terrain, &[0], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
         }
         assert_eq!(
             units[0].destination,
@@ -11559,7 +11750,7 @@ mod tests {
         units[0].heading = 0.0;
         units[0].destination = (MAP_MIDDLE_X + 226.3, 2715.0);
         for _ in 0..40 {
-            advance(&mut units, &walled, &[0], 0.05);
+            advance(&mut units, &walled, &Relations::of_teams(&[0]), 0.05);
             assert_eq!(units[0].z, 2715.0, "never strays: {:?}", units[0]);
             assert_eq!(
                 (units[1].x, units[1].z),
@@ -11579,7 +11770,7 @@ mod tests {
         units[0].destination = (MAP_MIDDLE_X + 226.3, 2715.0);
         units[1].destination = (MAP_MIDDLE_X - 226.3, 2715.0);
         for _ in 0..200 {
-            advance(&mut units, open_ground(), &[], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[]), 0.05);
             assert!(largest_overlap(&units) < 2.263);
         }
         assert!(!units[0].is_moving() && !units[1].is_moving(), "{units:?}");
@@ -11594,7 +11785,12 @@ mod tests {
         units[0].heading = 0.0;
         units[0].destination = (MAP_MIDDLE_X + 135.8, 2715.0);
         for _ in 0..100 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert!(units[1].alive);
         assert_eq!(
@@ -11612,7 +11808,12 @@ mod tests {
         ];
         units[0].selected = true;
         units[1].selected = true;
-        order_move(&mut units, (MAP_MIDDLE_X, 2263.0), open_ground(), &[]);
+        order_move(
+            &mut units,
+            (MAP_MIDDLE_X, 2263.0),
+            open_ground(),
+            &Relations::of_teams(&[]),
+        );
         assert_eq!(units[0].destination, (MAP_MIDDLE_X, 2263.0));
         assert_eq!(units[1].destination, (MAP_MIDDLE_X, 2263.0));
     }
@@ -11622,7 +11823,12 @@ mod tests {
         let walled = walled(&[(MAP_MIDDLE_X, 2715.0, 45.25, 45.25)]);
         let mut units = [unit_at(MAP_MIDDLE_X - 362.0, 2715.0, UnitKind::Aircraft)];
         units[0].selected = true;
-        order_move(&mut units, (MAP_MIDDLE_X, 2715.0), &walled, &[0]);
+        order_move(
+            &mut units,
+            (MAP_MIDDLE_X, 2715.0),
+            &walled,
+            &Relations::of_teams(&[0]),
+        );
         assert_eq!(
             units[0].destination,
             (MAP_MIDDLE_X, 2715.0),
@@ -11634,10 +11840,15 @@ mod tests {
             .flat_map(|x| (30..=100).map(move |z| (x as f32, z as f32)))
             .find(|&(x, z)| terrain.on_map(x, z) && !terrain.can_walk(x, z))
             .expect("this map has water");
-        order_move(&mut units, water, terrain, &[0]);
+        order_move(&mut units, water, terrain, &Relations::of_teams(&[0]));
         assert_eq!(units[0].destination, water, "right over the water");
 
-        order_move(&mut units, (0.0, -1358.0), terrain, &[0]);
+        order_move(
+            &mut units,
+            (0.0, -1358.0),
+            terrain,
+            &Relations::of_teams(&[0]),
+        );
         assert!(
             terrain.on_map(units[0].destination.0, units[0].destination.1),
             "{:?}",
@@ -11686,10 +11897,15 @@ mod tests {
     #[test]
     fn a_unit_told_to_attack_closes_to_within_range_and_stops_there() {
         let mut units = attacker_and_enemy(905.1);
-        order_attack(&mut units, 1, &TWO_SIDES);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         assert_eq!(units[0].target, Some(Target::Unit(7)));
         for _ in 0..400 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert!(!units[0].is_moving());
         let away = units[1].x - units[0].x;
@@ -11704,13 +11920,23 @@ mod tests {
     #[test]
     fn a_unit_follows_a_target_that_moves_away() {
         let mut units = attacker_and_enemy(135.8);
-        order_attack(&mut units, 1, &TWO_SIDES);
-        advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
+        advance(
+            &mut units,
+            open_ground(),
+            &Relations::of_teams(&TWO_SIDES),
+            0.05,
+        );
         assert!(!units[0].is_moving(), "already in range");
         units[1].x = MAP_MIDDLE_X + 1131.0;
         units[1].destination = (MAP_MIDDLE_X + 1131.0, 2715.0);
         for _ in 0..400 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert!(
             units[0].x > MAP_MIDDLE_X + 678.8,
@@ -11722,13 +11948,23 @@ mod tests {
     #[test]
     fn a_unit_stops_where_it_is_when_its_target_dies() {
         let mut units = attacker_and_enemy(905.1);
-        order_attack(&mut units, 1, &TWO_SIDES);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         for _ in 0..10 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         units[1].alive = false;
         let at = units[0].x;
-        advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+        advance(
+            &mut units,
+            open_ground(),
+            &Relations::of_teams(&TWO_SIDES),
+            0.05,
+        );
         assert_eq!(units[0].target, None);
         assert!(!units[0].is_moving());
         assert_eq!(units[0].x, at);
@@ -11737,16 +11973,21 @@ mod tests {
     #[test]
     fn a_move_order_replaces_the_target() {
         let mut units = attacker_and_enemy(905.1);
-        order_attack(&mut units, 1, &TWO_SIDES);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         order_move(
             &mut units,
             (MAP_MIDDLE_X - 226.3, 2715.0),
             open_ground(),
-            &TWO_SIDES,
+            &Relations::of_teams(&TWO_SIDES),
         );
         assert_eq!(units[0].target, None);
         for _ in 0..100 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert!(units[0].x < MAP_MIDDLE_X - 181.0, "{:?}", units[0]);
     }
@@ -11766,7 +12007,7 @@ mod tests {
         gunner.selected = true;
         gunner.weapon = WeaponKind::Missile;
         let mut units = [mortar, idle, gunner, plane];
-        order_attack(&mut units, 3, &TWO_SIDES);
+        order_attack(&mut units, 3, &Relations::of_teams(&TWO_SIDES));
         assert_eq!(units[0].target, None, "mortars cannot aim up");
         assert_eq!(units[1].target, None, "not selected");
         assert_eq!(units[2].target, Some(Target::Unit(7)));
@@ -11781,9 +12022,9 @@ mod tests {
             (MAP_MIDDLE_X + 181.0, 2715.0, 9.051, 181.0),
         ]);
         let mut units = attacker_and_enemy(905.1);
-        order_attack(&mut units, 1, &TWO_SIDES);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         for _ in 0..1200 {
-            advance(&mut units, &terrain, &TWO_SIDES, 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&TWO_SIDES), 0.05);
         }
         assert_eq!(units[0].target, None);
         assert!(!units[0].is_moving(), "{:?}", units[0]);
@@ -11806,9 +12047,14 @@ mod tests {
                 UnitKind::Vehicle,
             ));
         }
-        order_attack(&mut units, 1, &TWO_SIDES);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         for _ in 0..1200 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert!(!units[0].is_moving(), "{:?}", units[0]);
     }
@@ -11853,7 +12099,12 @@ mod tests {
         units[0].heading = 0.0;
         units[0].destination = (MAP_MIDDLE_X + 181.0, 2715.0);
         for _ in 0..400 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert!(units[1].alive, "not squashed");
         assert_eq!(
@@ -11879,7 +12130,7 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X, 2715.0),
             open_ground(),
-            &TWO_SIDES,
+            &Relations::of_teams(&TWO_SIDES),
         );
         assert_ne!(units[0].destination, (MAP_MIDDLE_X, 2715.0));
     }
@@ -11949,7 +12200,7 @@ mod tests {
         }
         // Those already by the door step aside for each new one.
         for _ in 0..200 {
-            advance(&mut units, open_ground(), &[0], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         }
         assert!(
             largest_overlap(&units) <= 1.0,
@@ -11981,7 +12232,7 @@ mod tests {
                 100 + id
             ));
             for _ in 0..100 {
-                advance(&mut units, open_ground(), &[0], 0.05);
+                advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
             }
         }
         let stood = soldiers(&units);
@@ -12018,7 +12269,7 @@ mod tests {
         // Out between the real shapes of a crowded base, packed a machine's width apart, a
         // dozen at once take three quarters of a minute.
         for _ in 0..900 {
-            advance(&mut units, open_ground(), &[0], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         }
         // Packed a machine's width apart, those pressed between others rest touching.
         assert!(
@@ -12044,10 +12295,10 @@ mod tests {
             enemy_at(MAP_MIDDLE_X + 45.25, 2715.0, UnitKind::Vehicle),
         );
         let (drone, platform) = (produced(Role::AtAdp), produced(Role::HkAdp));
-        assert!(drone.can_attack(&plane, &TWO_SIDES));
-        assert!(!drone.can_attack(&tank, &TWO_SIDES));
-        assert!(platform.can_attack(&plane, &TWO_SIDES));
-        assert!(platform.can_attack(&tank, &TWO_SIDES));
+        assert!(drone.can_attack(&plane, &Relations::of_teams(&TWO_SIDES)));
+        assert!(!drone.can_attack(&tank, &Relations::of_teams(&TWO_SIDES)));
+        assert!(platform.can_attack(&plane, &Relations::of_teams(&TWO_SIDES)));
+        assert!(platform.can_attack(&tank, &Relations::of_teams(&TWO_SIDES)));
     }
 
     #[test]
@@ -12059,8 +12310,14 @@ mod tests {
         );
         for role in [Role::HkFlamer, Role::OrChemical] {
             let unit = produced(role);
-            assert!(unit.can_attack(&tank, &TWO_SIDES), "{role:?}");
-            assert!(!unit.can_attack(&plane, &TWO_SIDES), "{role:?}");
+            assert!(
+                unit.can_attack(&tank, &Relations::of_teams(&TWO_SIDES)),
+                "{role:?}"
+            );
+            assert!(
+                !unit.can_attack(&plane, &Relations::of_teams(&TWO_SIDES)),
+                "{role:?}"
+            );
         }
     }
 
@@ -12069,7 +12326,7 @@ mod tests {
         let scout = produced(Role::Scout);
         assert!(scout.speed() > Role::AtInfantry.speed(scout.house));
         let enemy = enemy_at(MAP_MIDDLE_X + 45.25, 2715.0, UnitKind::Infantry);
-        assert!(!scout.can_attack(&enemy, &TWO_SIDES));
+        assert!(!scout.can_attack(&enemy, &Relations::of_teams(&TWO_SIDES)));
     }
 
     #[test]
@@ -12085,10 +12342,10 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X + 452.5, 2715.0),
             open_ground(),
-            &[0],
+            &Relations::of_teams(&[0]),
         );
         for _ in 0..40 {
-            advance(&mut units, open_ground(), &[0], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         }
         assert_eq!((units[0].x, units[0].z), at, "dug in");
 
@@ -12098,13 +12355,13 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X + 452.5, 2715.0),
             open_ground(),
-            &[0],
+            &Relations::of_teams(&[0]),
         );
-        advance(&mut units, open_ground(), &[0], 0.05);
+        advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         assert_eq!((units[0].x, units[0].z), at, "packing its gun up first");
         assert!(units[0].is_setting_up_or_packing());
         for _ in 0..60 {
-            advance(&mut units, open_ground(), &[0], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         }
         assert_ne!((units[0].x, units[0].z), at, "on the move again");
     }
@@ -12134,9 +12391,14 @@ mod tests {
         units[1].id = 7;
         units[0].selected = true;
         toggle_deploy(&mut units, open_ground());
-        order_attack(&mut units, 1, &TWO_SIDES);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         for _ in 0..40 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert_eq!(units[0].target, Some(Target::Unit(7)));
         assert!(!units[0].is_moving());
@@ -12155,9 +12417,14 @@ mod tests {
     #[test]
     fn an_engineer_that_reaches_an_enemy_building_takes_it_over_in_its_own_color() {
         let mut units = engineer_and_tower();
-        order_attack(&mut units, 1, &TWO_SIDES);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         for _ in 0..200 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert_eq!(units[1].owner, 0);
         assert_eq!(units[1].color, units[0].color);
@@ -12169,19 +12436,29 @@ mod tests {
     #[test]
     fn a_dead_engineer_captures_nothing_and_only_engineers_capture() {
         let mut units = engineer_and_tower();
-        order_attack(&mut units, 1, &TWO_SIDES);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         units[0].alive = false;
         for _ in 0..200 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert_eq!(units[1].owner, 1);
 
         let mut units = engineer_and_tower();
         units[0].role = Role::AtInfantry;
         units[0].weapon = WeaponKind::Bullet;
-        order_attack(&mut units, 1, &TWO_SIDES);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         for _ in 0..200 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert_eq!(units[1].owner, 1);
     }
@@ -12194,11 +12471,21 @@ mod tests {
         let mut tower = enemy_at(0.0, gunner.z, UnitKind::Tower);
         tower.id = 7;
         let mut units = [gunner, tower];
-        order_attack(&mut units, 1, &TWO_SIDES);
-        advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
+        advance(
+            &mut units,
+            open_ground(),
+            &Relations::of_teams(&TWO_SIDES),
+            0.05,
+        );
         assert!(units[0].is_moving());
         (units[1].owner, units[1].color) = (0, TeamColor::Blue);
-        advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+        advance(
+            &mut units,
+            open_ground(),
+            &Relations::of_teams(&TWO_SIDES),
+            0.05,
+        );
         assert_eq!(units[0].target, None);
         assert!(!units[0].is_moving());
     }
@@ -12213,7 +12500,7 @@ mod tests {
             Some(Target::Place(MAP_MIDDLE_X + 905.1, 2715.0))
         );
         for _ in 0..400 {
-            advance(&mut units, open_ground(), &[0], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         }
         assert!(!units[0].is_moving());
         let away = MAP_MIDDLE_X + 905.1 - units[0].x;
@@ -12227,7 +12514,12 @@ mod tests {
             "the order stands"
         );
 
-        order_move(&mut units, (MAP_MIDDLE_X, 2715.0), open_ground(), &[0]);
+        order_move(
+            &mut units,
+            (MAP_MIDDLE_X, 2715.0),
+            open_ground(),
+            &Relations::of_teams(&[0]),
+        );
         assert_eq!(units[0].target, None, "until a move order replaces it");
     }
 
@@ -12236,7 +12528,7 @@ mod tests {
         let mut units = [unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry)];
         units[0].selected = true;
         order_attack_place(&mut units, (MAP_MIDDLE_X + 135.8, 2715.0));
-        advance(&mut units, open_ground(), &[0], 0.05);
+        advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         assert_eq!(units[0].x, MAP_MIDDLE_X);
     }
 
@@ -12271,10 +12563,10 @@ mod tests {
             gunner,
             unit_at(MAP_MIDDLE_X + 905.1, 2715.0, UnitKind::Infantry),
         ]);
-        order_force_attack(&mut units, 1, &[0]);
+        order_force_attack(&mut units, 1, &Relations::of_teams(&[0]));
         assert_eq!(units[0].target, Some(Target::Forced(2)));
         for _ in 0..400 {
-            advance(&mut units, open_ground(), &[0], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         }
         assert!(
             units[0].x > MAP_MIDDLE_X + 452.5,
@@ -12284,7 +12576,7 @@ mod tests {
         assert_eq!(units[0].target, Some(Target::Forced(2)));
 
         units[1].alive = false;
-        advance(&mut units, open_ground(), &[0], 0.05);
+        advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         assert_eq!(units[0].target, None, "free");
         assert!(!units[0].is_moving());
     }
@@ -12294,7 +12586,7 @@ mod tests {
         let mut gunner = unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry);
         gunner.selected = true;
         let mut units = with_ids([gunner]);
-        order_force_attack(&mut units, 0, &[0]);
+        order_force_attack(&mut units, 0, &Relations::of_teams(&[0]));
         assert_eq!(units[0].target, None);
     }
 
@@ -12306,7 +12598,7 @@ mod tests {
             gunner,
             enemy_at(MAP_MIDDLE_X + 226.3, 2715.0, UnitKind::Infantry),
         ]);
-        order_force_attack(&mut units, 1, &TWO_SIDES);
+        order_force_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         assert_eq!(units[0].target, Some(Target::Unit(2)));
     }
 
@@ -12324,17 +12616,17 @@ mod tests {
             fixer_at(MAP_MIDDLE_X, 2715.0),
             unit_at(MAP_MIDDLE_X + 905.1, 2715.0, UnitKind::Vehicle),
         ]);
-        order_attack(&mut units, 1, &[0]);
+        order_attack(&mut units, 1, &Relations::of_teams(&[0]));
         assert_eq!(units[0].target, Some(Target::Unit(2)));
         for _ in 0..400 {
-            advance(&mut units, open_ground(), &[0], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         }
         let away = units[1].x - units[0].x;
         assert!(away <= WeaponKind::Repair.range(), "within reach: {away}");
         assert!(!units[0].is_moving());
 
         units[1].alive = false;
-        advance(&mut units, open_ground(), &[0], 0.05);
+        advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         assert_eq!(units[0].target, None);
     }
 
@@ -12351,18 +12643,24 @@ mod tests {
         };
         assert!(fixer.can_fix(
             &id(unit_at(MAP_MIDDLE_X + 226.3, 2715.0, UnitKind::Vehicle)),
-            &[0]
+            &Relations::of_teams(&[0])
         ));
-        assert!(fixer.can_fix(&id(ally), &[0, 0]), "an ally");
-        assert!(!fixer.can_fix(&id(ally), &TWO_SIDES), "an enemy");
+        assert!(
+            fixer.can_fix(&id(ally), &Relations::of_teams(&[0, 0])),
+            "an ally"
+        );
+        assert!(
+            !fixer.can_fix(&id(ally), &Relations::of_teams(&TWO_SIDES)),
+            "an enemy"
+        );
         assert!(
             !fixer.can_fix(
                 &id(unit_at(MAP_MIDDLE_X + 226.3, 2715.0, UnitKind::Infantry)),
-                &[0]
+                &Relations::of_teams(&[0])
             ),
             "infantry"
         );
-        assert!(!fixer.can_fix(&fixer, &[0]), "itself");
+        assert!(!fixer.can_fix(&fixer, &Relations::of_teams(&[0])), "itself");
     }
 
     #[test]
@@ -12370,9 +12668,15 @@ mod tests {
         let fixer = fixer_at(MAP_MIDDLE_X, 2715.0);
         let mut plane = unit_at(MAP_MIDDLE_X + 226.3, 2715.0, UnitKind::Aircraft);
         plane.id = 9;
-        assert!(!fixer.can_fix(&plane, &[0]), "in the air");
+        assert!(
+            !fixer.can_fix(&plane, &Relations::of_teams(&[0])),
+            "in the air"
+        );
         plane.altitude = 0.0;
-        assert!(fixer.can_fix(&plane, &[0]), "on the ground");
+        assert!(
+            fixer.can_fix(&plane, &Relations::of_teams(&[0])),
+            "on the ground"
+        );
     }
 
     #[test]
@@ -12425,6 +12729,38 @@ mod tests {
         assert_eq!(Role::HkAssault.score(), 4);
         assert_eq!(Role::Refinery.score(), 4);
         assert_eq!(Role::Wall.score(), 0, "the rules give walls none");
+    }
+
+    #[test]
+    fn a_kind_is_as_much_of_a_threat_to_the_computer_as_the_rules_last_say() {
+        use Faction::{Atreides, Harkonnen, Ordos};
+        assert_eq!(Role::AtTrike.ai_threat(Atreides), 50);
+        assert_eq!(Role::AtAdp.ai_threat(Atreides), 60, "the last of its two");
+        assert_eq!(Role::Mcv.ai_threat(Ordos), 5);
+        assert_eq!(Role::Scout.ai_threat(Harkonnen), 0, "given none");
+        let scientist = Role::named("IXScientist").unwrap().0;
+        assert_eq!(scientist.ai_threat(Atreides), 60);
+        let civilian = Role::Civilian(Gender::Male);
+        assert_eq!(civilian.ai_threat(Atreides), 0, "the rules give none");
+        assert_eq!(Role::Wall.ai_threat(Atreides), 0);
+    }
+
+    #[test]
+    fn a_side_stands_one_way_towards_another_and_a_new_one_is_nothing_to_anyone() {
+        let mut teams = Relations::of_teams(&[0, 1, 0]);
+        assert!(are_enemies(&teams, 0, 1) && are_enemies(&teams, 1, 0));
+        assert!(are_friends(&teams, 0, 2) && are_friends(&teams, 2, 0));
+        let added = teams.add();
+        assert_eq!((added, teams.len()), (3, 4));
+        assert_eq!(teams.stance(3, 0), Stance::Neutral);
+        assert_eq!(teams.stance(1, 3), Stance::Neutral);
+        assert!(are_friends(&teams, 3, 3));
+        teams.set(0, 3, Stance::Enemy);
+        assert!(are_enemies(&teams, 0, 3));
+        assert!(!are_enemies(&teams, 3, 0), "one way");
+        teams.set(3, 3, Stance::Enemy);
+        assert!(are_friends(&teams, 3, 3), "always its own friend");
+        assert_eq!(teams.stance(NEUTRAL, 0), Stance::Neutral, "nobody's");
     }
 
     #[test]
@@ -12495,7 +12831,7 @@ mod tests {
             units[0].heading = 0.0;
             units[0].destination = (MAP_MIDDLE_X + 905.1, 2715.0);
             for _ in 0..40 {
-                advance(&mut units, open_ground(), &[], 0.05);
+                advance(&mut units, open_ground(), &Relations::of_teams(&[]), 0.05);
             }
             units[0].x
         };
@@ -12511,7 +12847,12 @@ mod tests {
         units[0].heading = 0.0;
         units[0].destination = (MAP_MIDDLE_X + 135.8, 2715.0);
         for _ in 0..100 {
-            advance(&mut units, open_ground(), &TWO_SIDES, 0.05);
+            advance(
+                &mut units,
+                open_ground(),
+                &Relations::of_teams(&TWO_SIDES),
+                0.05,
+            );
         }
         assert!(!units[1].alive);
         assert_eq!(units[0].experience, Role::AtInfantry.score());
@@ -12548,7 +12889,7 @@ mod tests {
         let mut units = [drone_at(start.0 + 678.8, start.1)];
         units[0].destination = start;
         for _ in 0..200 {
-            advance(&mut units, terrain, &[0], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
         }
         let drone = units[0];
         assert_eq!(drone.altitude, CRUISE_ALTITUDE, "it cannot land");
@@ -12557,7 +12898,7 @@ mod tests {
         let mut headings = 0.0;
         for _ in 0..200 {
             let before = (units[0].x, units[0].z, units[0].heading);
-            advance(&mut units, terrain, &[0], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
             let moved = (units[0].x - before.0).hypot(units[0].z - before.1);
             assert!(moved > 13.58, "always on the move: {moved}");
             headings += turn_between(before.2, units[0].heading);
@@ -12588,7 +12929,7 @@ mod tests {
             units[0].destination = edge;
             for _ in 0..800 {
                 let before = (units[0].x, units[0].z);
-                advance(&mut units, terrain, &[0], 0.05);
+                advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
                 let moved = (units[0].x - before.0).hypot(units[0].z - before.1);
                 assert!(moved > 13.58, "stuck at {before:?} going to {edge:?}");
                 assert!(terrain.on_map(units[0].x, units[0].z));
@@ -12612,7 +12953,7 @@ mod tests {
         drone.target = Some(Target::Unit(7));
         let mut units = [drone, enemy];
         for _ in 0..200 {
-            advance(&mut units, terrain, &[0, 1], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.05);
         }
         assert_eq!(units[0].destination, (MAP_MIDDLE_X, MAP_MIDDLE_Z));
         let circle = units[0].circle_radius();
@@ -12635,30 +12976,30 @@ mod tests {
         let goal = (MAP_MIDDLE_X + 362.0, MAP_MIDDLE_Z);
         let mut units = [ornithopter_at(MAP_MIDDLE_X, MAP_MIDDLE_Z)];
         assert!(units[0].can_be_repaired(), "while it sits");
-        order_move(&mut units, goal, terrain, &[0]);
+        order_move(&mut units, goal, terrain, &Relations::of_teams(&[0]));
         let heading = units[0].heading;
         let at_goal = units[0].destination;
         // First only up.
-        advance(&mut units, terrain, &[0], 0.5);
+        advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.5);
         assert!(units[0].altitude > 0.0);
         assert!(!units[0].can_be_repaired());
         assert_eq!((units[0].x, units[0].heading), (MAP_MIDDLE_X, heading));
         while units[0].altitude < CRUISE_ALTITUDE {
             assert_eq!(units[0].x, MAP_MIDDLE_X, "not off yet");
-            advance(&mut units, terrain, &[0], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
         }
         // Then it turns on the spot.
         let (mut turned, mut ticks) = (false, 0);
         while units[0].x == MAP_MIDDLE_X && ticks < 100 {
             turned |= units[0].heading != heading;
-            advance(&mut units, terrain, &[0], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
             ticks += 1;
         }
         assert!(turned, "before it sets off");
         assert_eq!(units[0].altitude, CRUISE_ALTITUDE);
         // Then there, and down.
         for _ in 0..200 {
-            advance(&mut units, terrain, &[0], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
         }
         assert!((units[0].x - at_goal.0).hypot(units[0].z - at_goal.1) <= ARRIVED);
         assert_eq!(units[0].altitude, 0.0, "it sits");
@@ -12674,17 +13015,17 @@ mod tests {
         let mut sitting = ornithopter_at(MAP_MIDDLE_X, MAP_MIDDLE_Z);
         sitting.id = 1;
         let mut units = [sitting, enemy];
-        order_attack(&mut units, 1, &[0, 1]);
+        order_attack(&mut units, 1, &Relations::of_teams(&[0, 1]));
         assert!(!units[0].can_launch());
         for _ in 0..60 {
-            advance(&mut units, terrain, &[0, 1], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.05);
         }
         assert_eq!(units[0].altitude, CRUISE_ALTITUDE, "the target is in reach");
         assert_eq!(units[0].x, MAP_MIDDLE_X, "so it stays where it is");
         assert!(units[0].can_launch());
         units[1].alive = false;
         for _ in 0..60 {
-            advance(&mut units, terrain, &[0, 1], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.05);
         }
         assert_eq!(units[0].altitude, 0.0);
     }
@@ -12700,7 +13041,7 @@ mod tests {
         sitting.id = 1;
         let mut units = [sitting, enemy];
         for _ in 0..60 {
-            advance(&mut units, terrain, &teams, 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&teams), 0.05);
         }
         assert_eq!(units[0].altitude, CRUISE_ALTITUDE, "up to fight");
         assert!(units[0].can_launch());
@@ -12709,7 +13050,7 @@ mod tests {
 
         units[1].alive = false;
         for _ in 0..60 {
-            advance(&mut units, terrain, &teams, 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&teams), 0.05);
         }
         assert_eq!(units[0].altitude, 0.0, "safe, so it sits back");
     }
@@ -12721,7 +13062,7 @@ mod tests {
         barracks.owner = 1;
         let mut units = [ornithopter_at(MAP_MIDDLE_X, MAP_MIDDLE_Z), barracks];
         for _ in 0..40 {
-            advance(&mut units, terrain, &[0, 1], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.05);
         }
         assert_eq!(units[0].altitude, 0.0);
     }
@@ -12735,7 +13076,7 @@ mod tests {
         friend.owner = 2;
         let mut units = [ornithopter_at(MAP_MIDDLE_X, MAP_MIDDLE_Z), far, friend];
         for _ in 0..40 {
-            advance(&mut units, terrain, &[0, 1, 0], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0, 1, 0]), 0.05);
         }
         assert_eq!(units[0].altitude, 0.0);
     }
@@ -12758,7 +13099,7 @@ mod tests {
             unit.y = terrain.height_at(unit.x, unit.z);
         }
         for _ in 0..60 {
-            advance(&mut units, terrain, &[0, 1], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.05);
         }
         let up_there = distance(units[0].center(), units[1].center());
         assert_eq!(units[0].altitude, CRUISE_ALTITUDE, "{up_there}");
@@ -12773,7 +13114,7 @@ mod tests {
         tank.destination = (MAP_MIDDLE_X + 226.3, MAP_MIDDLE_Z);
         let mut units = [ornithopter_at(MAP_MIDDLE_X, MAP_MIDDLE_Z), tank];
         units[0].selected = false;
-        advance(&mut units, terrain, &[0], 0.05);
+        advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
         assert_eq!(units[0].x, MAP_MIDDLE_X);
     }
 
@@ -12805,8 +13146,8 @@ mod tests {
     fn run_carry(units: &mut Vec<Unit>, carried: &mut Vec<Carried>, seconds: f32) {
         let terrain = crate::battlefield::terrain(0);
         for _ in 0..(seconds / 0.05) as usize {
-            advance(units, terrain, &[0], 0.05);
-            carry(units, carried, terrain, &[0], 0.05);
+            advance(units, terrain, &Relations::of_teams(&[0]), 0.05);
+            carry(units, carried, terrain, &Relations::of_teams(&[0]), 0.05);
         }
     }
 
@@ -12814,15 +13155,21 @@ mod tests {
     fn theft_scene() -> Vec<Unit> {
         let (mut units, _) = carry_scene();
         units[1].owner = 1;
-        order_attack(&mut units, 1, &[0, 1]);
+        order_attack(&mut units, 1, &Relations::of_teams(&[0, 1]));
         units
     }
 
     fn run_theft(units: &mut Vec<Unit>, terrain: &Terrain, seconds: f32) {
         let mut carried = Vec::new();
         for _ in 0..(seconds / 0.05) as usize {
-            advance(units, terrain, &[0, 1], 0.05);
-            carry(units, &mut carried, terrain, &[0, 1], 0.05);
+            advance(units, terrain, &Relations::of_teams(&[0, 1]), 0.05);
+            carry(
+                units,
+                &mut carried,
+                terrain,
+                &Relations::of_teams(&[0, 1]),
+                0.05,
+            );
         }
         assert!(carried.is_empty(), "a stolen vehicle stays in the battle");
     }
@@ -12852,7 +13199,7 @@ mod tests {
         let (west, east) = (MAP_MIDDLE_X - 600.0, MAP_MIDDLE_X + 600.0);
         let mut units = [flier(1, west, 0.0, east), flier(2, east, PI, west)];
         for _ in 0..200 {
-            advance(&mut units, terrain, &TWO_SIDES, 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&TWO_SIDES), 0.05);
         }
         assert!(
             units[0].x > MAP_MIDDLE_X + 300.0,
@@ -12890,11 +13237,11 @@ mod tests {
         (carryall.role, carryall.id) = (Role::AdvCarryall, 1);
         let mut kobra = Unit::for_test(0.0, 0.0, UnitKind::Vehicle);
         (kobra.role, kobra.id, kobra.deployed) = (Role::OrKobra, 2, true);
-        assert!(!carryall.can_lift(&kobra, &teams));
+        assert!(!carryall.can_lift(&kobra, &Relations::of_teams(&teams)));
         kobra.owner = 1;
-        assert!(!carryall.can_steal(&kobra, &teams));
+        assert!(!carryall.can_steal(&kobra, &Relations::of_teams(&teams)));
         kobra.deployed = false;
-        assert!(carryall.can_steal(&kobra, &teams));
+        assert!(carryall.can_steal(&kobra, &Relations::of_teams(&teams)));
     }
 
     #[test]
@@ -12907,7 +13254,7 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X - 452.5, MAP_MIDDLE_Z),
             &terrain,
-            &[0, 1],
+            &Relations::of_teams(&[0, 1]),
         );
         keep_hold(&mut units);
         run_theft(&mut units, &terrain, 9.0);
@@ -12931,7 +13278,7 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X - 452.5, MAP_MIDDLE_Z),
             &terrain,
-            &[0, 1],
+            &Relations::of_teams(&[0, 1]),
         );
         run_theft(&mut units, &terrain, 1.0);
         assert_eq!((units[1].x, units[1].z), spot);
@@ -12949,7 +13296,7 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X - 452.5, MAP_MIDDLE_Z),
             &terrain,
-            &[0, 1],
+            &Relations::of_teams(&[0, 1]),
         );
         run_theft(&mut units, &terrain, 1.0);
         assert!(units[1].altitude > 0.0, "it hangs on the way");
@@ -12997,28 +13344,28 @@ mod tests {
             ..units[1]
         };
         let teams = [0, 1];
-        assert!(carryall.can_steal(&enemy_tank, &teams));
+        assert!(carryall.can_steal(&enemy_tank, &Relations::of_teams(&teams)));
         assert!(
-            !carryall.can_steal(&units[1], &teams),
+            !carryall.can_steal(&units[1], &Relations::of_teams(&teams)),
             "a friend is lifted, not stolen"
         );
         let soldier = Unit {
             kind: UnitKind::Infantry,
             ..enemy_tank
         };
-        assert!(!carryall.can_steal(&soldier, &teams));
+        assert!(!carryall.can_steal(&soldier, &Relations::of_teams(&teams)));
         let plane = Unit {
             kind: UnitKind::Aircraft,
             ..enemy_tank
         };
-        assert!(!carryall.can_steal(&plane, &teams));
+        assert!(!carryall.can_steal(&plane, &Relations::of_teams(&teams)));
         let busy = Unit {
             carrying: true,
             ..carryall
         };
-        assert!(!busy.can_steal(&enemy_tank, &teams));
+        assert!(!busy.can_steal(&enemy_tank, &Relations::of_teams(&teams)));
         let tank_of_ours = units[1];
-        assert!(!tank_of_ours.can_steal(&enemy_tank, &teams));
+        assert!(!tank_of_ours.can_steal(&enemy_tank, &Relations::of_teams(&teams)));
     }
 
     #[test]
@@ -13026,7 +13373,7 @@ mod tests {
         let terrain = crate::battlefield::terrain(0);
         let (mut units, mut carried) = carry_scene();
         assert_eq!(units[0].weapon, Role::AdvCarryall.weapon());
-        order_attack(&mut units, 1, &[0]);
+        order_attack(&mut units, 1, &Relations::of_teams(&[0]));
         assert_eq!(units[0].target, Some(Target::Unit(2)));
         run_carry(&mut units, &mut carried, 2.0);
         assert_eq!(units.len(), 1, "out of the battle");
@@ -13043,7 +13390,7 @@ mod tests {
         assert_eq!(carried.len(), 1);
 
         let goal = (MAP_MIDDLE_X + 407.3, MAP_MIDDLE_Z + 90.51);
-        order_move(&mut units, goal, terrain, &[0]);
+        order_move(&mut units, goal, terrain, &Relations::of_teams(&[0]));
         run_carry(&mut units, &mut carried, 4.0);
         assert!(carried.is_empty());
         assert!(!units[0].carrying);
@@ -13058,14 +13405,19 @@ mod tests {
         assert!(!tank.is_moving(), "it stays where it was put");
 
         // And flying on with nothing, it does not try to put anything down.
-        order_move(&mut units, (MAP_MIDDLE_X, MAP_MIDDLE_Z), terrain, &[0]);
+        order_move(
+            &mut units,
+            (MAP_MIDDLE_X, MAP_MIDDLE_Z),
+            terrain,
+            &Relations::of_teams(&[0]),
+        );
         assert!(!units.iter().any(|u| u.unloading));
     }
 
     #[test]
     fn a_vehicle_dies_with_the_carryall_carrying_it() {
         let (mut units, mut carried) = carry_scene();
-        order_attack(&mut units, 1, &[0]);
+        order_attack(&mut units, 1, &Relations::of_teams(&[0]));
         run_carry(&mut units, &mut carried, 2.0);
         units[0].alive = false;
         run_carry(&mut units, &mut carried, 0.05);
@@ -13081,24 +13433,24 @@ mod tests {
     fn a_carryall_only_lifts_friendly_vehicles_one_at_a_time() {
         let (units, _) = carry_scene();
         let (carryall, tank) = (units[0], units[1]);
-        assert!(carryall.can_lift(&tank, &[0]));
+        assert!(carryall.can_lift(&tank, &Relations::of_teams(&[0])));
         assert!(
-            carryall.can_lift(&Unit { owner: 1, ..tank }, &[0, 0]),
+            carryall.can_lift(&Unit { owner: 1, ..tank }, &Relations::of_teams(&[0, 0])),
             "an ally"
         );
         assert!(
-            !carryall.can_lift(&Unit { owner: 1, ..tank }, &[0, 1]),
+            !carryall.can_lift(&Unit { owner: 1, ..tank }, &Relations::of_teams(&[0, 1])),
             "an enemy"
         );
         let soldier = Unit::for_test(MAP_MIDDLE_X + 45.25, 2715.0, UnitKind::Infantry);
-        assert!(!carryall.can_lift(&soldier, &[0]));
-        assert!(!carryall.can_lift(&carryall, &[0]));
+        assert!(!carryall.can_lift(&soldier, &Relations::of_teams(&[0])));
+        assert!(!carryall.can_lift(&carryall, &Relations::of_teams(&[0])));
         let full = Unit {
             carrying: true,
             ..carryall
         };
-        assert!(!full.can_lift(&tank, &[0]));
-        assert!(!tank.can_lift(&carryall, &[0]));
+        assert!(!full.can_lift(&tank, &Relations::of_teams(&[0])));
+        assert!(!tank.can_lift(&carryall, &Relations::of_teams(&[0])));
         assert!(!full.keeps_to_the_air(), "it wants a spot on the ground");
     }
 
@@ -13207,7 +13559,7 @@ mod tests {
         assert!(tank.is_moving(), "on its way out");
         assert!(tank.destination.1 > tank.z);
         for _ in 0..100 {
-            advance(&mut units, open_ground(), &[0], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         }
         assert!(!units.last().unwrap().is_moving(), "it gets there");
     }
@@ -13234,7 +13586,12 @@ mod tests {
         let mut tank = unit_at(barracks.x + 362.0, barracks.z, UnitKind::Vehicle);
         tank.selected = true;
         units.push(tank);
-        order_move(&mut units, (barracks.x, barracks.z), open_ground(), &[0, 1]);
+        order_move(
+            &mut units,
+            (barracks.x, barracks.z),
+            open_ground(),
+            &Relations::of_teams(&[0, 1]),
+        );
         let sent = units.last().unwrap().destination;
         let away = (sent.0 - barracks.x).hypot(sent.1 - barracks.z);
         assert!(
@@ -13262,7 +13619,7 @@ mod tests {
         let enemy = units
             .iter()
             .find(|u| u.owner == 1 && u.role == Role::Factory);
-        assert!(engineer.can_capture(enemy.unwrap(), &[0, 1]));
+        assert!(engineer.can_capture(enemy.unwrap(), &Relations::of_teams(&[0, 1])));
     }
 
     #[test]
@@ -13274,7 +13631,7 @@ mod tests {
             unit.destination = (unit.x + 226.3, unit.z);
             unit.heading = 0.0;
             let mut units = [unit];
-            advance(&mut units, open_ground(), &[0], 0.5);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.5);
             assert!(units[0].stride > 22.63, "{role:?} {}", units[0].stride);
             assert!(
                 units[0].pick_height() > HEIGHT / 2.0,
@@ -13329,12 +13686,17 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X + 226.3, 2715.0),
             open_ground(),
-            &TWO_SIDES,
+            &Relations::of_teams(&TWO_SIDES),
         );
         assert_eq!(units[0].destination, (MAP_MIDDLE_X, 2715.0));
-        order_attack(&mut units, 1, &TWO_SIDES);
+        order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         assert_eq!(units[0].target, Some(Target::Unit(2)));
-        advance(&mut units, open_ground(), &TWO_SIDES, 0.5);
+        advance(
+            &mut units,
+            open_ground(),
+            &Relations::of_teams(&TWO_SIDES),
+            0.5,
+        );
         assert_eq!(
             units[0].destination,
             (MAP_MIDDLE_X, 2715.0),
@@ -13347,7 +13709,7 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X + 226.3, 2715.0),
             open_ground(),
-            &TWO_SIDES,
+            &Relations::of_teams(&TWO_SIDES),
         );
         assert_eq!(units[0].target, None, "a plain click calls it off");
     }
@@ -13365,7 +13727,12 @@ mod tests {
         let mut tank = unit_at(barracks.x + 362.0, barracks.z, UnitKind::Vehicle);
         tank.selected = true;
         units.push(tank);
-        order_move(&mut units, (barracks.x, barracks.z), open_ground(), &[0]);
+        order_move(
+            &mut units,
+            (barracks.x, barracks.z),
+            open_ground(),
+            &Relations::of_teams(&[0]),
+        );
         let sent = units.last().unwrap().destination;
         let away = (sent.0 - barracks.x).hypot(sent.1 - barracks.z);
         assert!(
@@ -13703,10 +14070,16 @@ mod tests {
 
     #[test]
     fn enemies_are_told_apart_by_team() {
-        assert!(are_enemies(&[0, 1, 2], 0, 1));
-        assert!(!are_enemies(&[0, 1, 0], 0, 2), "the same team is allied");
-        assert!(!are_enemies(&[0, 1], 1, 1));
-        assert!(!are_enemies(&[], 0, 1), "no teams, no fights");
+        assert!(are_enemies(&Relations::of_teams(&[0, 1, 2]), 0, 1));
+        assert!(
+            !are_enemies(&Relations::of_teams(&[0, 1, 0]), 0, 2),
+            "the same team is allied"
+        );
+        assert!(!are_enemies(&Relations::of_teams(&[0, 1]), 1, 1));
+        assert!(
+            !are_enemies(&Relations::of_teams(&[]), 0, 1),
+            "no teams, no fights"
+        );
     }
 
     #[test]
@@ -13741,7 +14114,7 @@ mod tests {
         let mut units = [unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry)];
         units[0].destination = (MAP_MIDDLE_X + 543.1, 2715.0);
         for _ in 0..1200 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
             assert!(
                 units[0].x < MAP_MIDDLE_X + 181.0 && units[0].x > MAP_MIDDLE_X - 181.0,
                 "stays inside: {:?}",
@@ -13762,7 +14135,7 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X, 2715.0),
             open_ground(),
-            &TWO_SIDES,
+            &Relations::of_teams(&TWO_SIDES),
         );
         assert_eq!(units[0].destination, (MAP_MIDDLE_X, 2715.0));
 
@@ -13775,7 +14148,7 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X, 2715.0),
             open_ground(),
-            &TWO_SIDES,
+            &Relations::of_teams(&TWO_SIDES),
         );
         assert_ne!(
             units[0].destination,
@@ -13818,14 +14191,14 @@ mod tests {
         );
         let mut units = [tank];
         units[0].destination = (0.0, 2715.0);
-        advance(&mut units, terrain, &TWO_SIDES, 0.05);
+        advance(&mut units, terrain, &Relations::of_teams(&TWO_SIDES), 0.05);
         assert!(
             units[0].destination.0 > width - CELL_SIDE,
             "{:?}",
             units[0].destination
         );
         for _ in 0..200 {
-            advance(&mut units, terrain, &TWO_SIDES, 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&TWO_SIDES), 0.05);
             if !fled_off_the_map(&units, terrain).is_empty() {
                 break;
             }
@@ -13838,7 +14211,7 @@ mod tests {
         // Not there by the end of HawkStrikeDuration, it is its own again.
         units[0].x = width / 2.0;
         units[0].fleeing = 0.04;
-        advance(&mut units, terrain, &TWO_SIDES, 0.05);
+        advance(&mut units, terrain, &Relations::of_teams(&TWO_SIDES), 0.05);
         assert!(units[0].is_selectable());
         assert!(fled_off_the_map(&units, terrain).is_empty());
     }
@@ -13855,18 +14228,18 @@ mod tests {
         tank.strike_with_chaos();
         assert!(tank.berserk > 0.0 && !tank.is_selectable());
         assert!(
-            !tank.can_attack(&enemy, &TWO_SIDES),
+            !tank.can_attack(&enemy, &Relations::of_teams(&TWO_SIDES)),
             "the enemy is left alone"
         );
         let mut units = [tank, friend, enemy];
-        advance(&mut units, terrain, &TWO_SIDES, 0.05);
+        advance(&mut units, terrain, &Relations::of_teams(&TWO_SIDES), 0.05);
         assert_eq!(
             units[0].target,
             Some(Target::Forced(2)),
             "it turns on its friend"
         );
         units[0].berserk = 0.04;
-        advance(&mut units, terrain, &TWO_SIDES, 0.05);
+        advance(&mut units, terrain, &Relations::of_teams(&TWO_SIDES), 0.05);
         assert_eq!(units[0].target, None, "and lets it be once it wears off");
         assert!(units[0].is_selectable());
     }
@@ -13900,7 +14273,7 @@ mod tests {
         tank.heading = 0.0;
         tank.destination = (MAP_MIDDLE_X + 452.5, 2987.0);
         let mut units = [glider, tank];
-        advance(&mut units, open_ground(), &[0], 0.25);
+        advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.25);
         assert!(units[0].z > 2738.0, "off at once: {}", units[0].z);
         assert!(units[1].z < 2720.0, "a tank turns first");
         assert!(
@@ -13928,7 +14301,7 @@ mod tests {
 
     fn ride_for(units: &mut Vec<Unit>, seconds: f32) {
         for _ in 0..(seconds / 0.05) as usize {
-            advance(units, open_ground(), &[0], 0.05);
+            advance(units, open_ground(), &Relations::of_teams(&[0]), 0.05);
             board_apcs(units);
         }
     }
@@ -13954,7 +14327,7 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X + 905.1, 3168.0),
             open_ground(),
-            &[0],
+            &Relations::of_teams(&[0]),
         );
         ride_for(&mut units, 1.0);
         assert!(units[1..].iter().all(|u| u.boarding.is_none()));
@@ -13990,21 +14363,21 @@ mod tests {
         scout.destination = (MAP_MIDDLE_X + 600.0, 2715.0);
         let mut units = vec![scout];
         assert!(units[0].is_cloaked(), "standing");
-        advance(&mut units, terrain, &[0], 0.1);
+        advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.1);
         assert!(
             units[0].is_moving() && !units[0].is_cloaked(),
             "on the move"
         );
         units[0].destination = (units[0].x, units[0].z);
         for _ in 0..10 {
-            advance(&mut units, terrain, &[0], 0.1);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.1);
         }
         assert!(
             !units[0].is_moving() && !units[0].is_cloaked(),
             "just stopped"
         );
         for _ in 0..3 {
-            advance(&mut units, terrain, &[0], 0.1);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.1);
         }
         assert!(units[0].is_cloaked(), "still for 30 updates");
     }
@@ -14047,11 +14420,11 @@ mod tests {
         );
         assert!(jumper.selected && jumper.is_parachuting());
         units[1].destination = (MAP_MIDDLE_X + 226.3, 2715.0);
-        advance(&mut units, open_ground(), &[0], 1.0);
+        advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 1.0);
         assert!(units[1].altitude > 0.0 && units[1].altitude < 181.0);
         assert_eq!(units[1].x, MAP_MIDDLE_X, "it cannot go anywhere yet");
         for _ in 0..40 {
-            advance(&mut units, open_ground(), &[0], 0.1);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.1);
         }
         assert!(!units[1].is_parachuting());
         assert!(
@@ -14068,7 +14441,7 @@ mod tests {
         dust_scout.heading = 0.0;
         dust_scout.destination = (MAP_MIDDLE_X - 271.5, 2715.0);
         let mut units = [dust_scout];
-        advance(&mut units, open_ground(), &[0], 0.2);
+        advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.2);
         assert!(units[0].x > MAP_MIDDLE_X - 0.4525, "still turning around");
         assert!(units[0].stride > 4.525, "{}", units[0].stride);
     }
@@ -14081,7 +14454,7 @@ mod tests {
         ];
         units[1].destination = (MAP_MIDDLE_X + 135.8, 2715.0);
         for _ in 0..200 {
-            advance(&mut units, open_ground(), &[0], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         }
         assert_eq!(
             (units[0].x, units[0].z),
@@ -14097,7 +14470,7 @@ mod tests {
 
     fn run(units: &mut [Unit], seconds: f32) {
         for _ in 0..(seconds / 0.05) as usize {
-            advance(units, open_ground(), &[], 0.05);
+            advance(units, open_ground(), &Relations::of_teams(&[]), 0.05);
         }
     }
 
@@ -14132,7 +14505,7 @@ mod tests {
         ] {
             let mut units = [unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry)];
             units[0].destination = destination;
-            advance(&mut units, open_ground(), &[], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[]), 0.05);
             let moved = (units[0].x - (MAP_MIDDLE_X)).hypot(units[0].z - 2715.0);
             assert!(
                 (moved - units[0].speed() * 0.05).abs() < 0.04525,
@@ -14147,7 +14520,7 @@ mod tests {
         let mut units = [unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Vehicle)];
         units[0].destination = (MAP_MIDDLE_X, 2987.0);
         let start_heading = units[0].heading;
-        advance(&mut units, open_ground(), &[], 0.2);
+        advance(&mut units, open_ground(), &Relations::of_teams(&[]), 0.2);
         assert_eq!(
             (units[0].x, units[0].z),
             (MAP_MIDDLE_X, 2715.0),
@@ -14168,7 +14541,7 @@ mod tests {
     fn a_vehicle_facing_its_way_needs_no_turn() {
         let mut units = [unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Vehicle)];
         units[0].destination = (MAP_MIDDLE_X, 2263.0);
-        advance(&mut units, open_ground(), &[], 0.05);
+        advance(&mut units, open_ground(), &Relations::of_teams(&[]), 0.05);
         assert!(units[0].z < 2715.0);
     }
 
@@ -14197,7 +14570,7 @@ mod tests {
         let mut units = [unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry)];
         units[0].destination = (MAP_MIDDLE_X + 905.1, 2036.0);
         for _ in 0..100 {
-            advance(&mut units, open_ground(), &[], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[]), 0.05);
             assert_eq!(units[0].y, open_ground().height_at(units[0].x, units[0].z));
         }
     }
@@ -14212,7 +14585,12 @@ mod tests {
                 unit
             })
             .collect();
-        order_move(&mut units, (MAP_MIDDLE_X, 2263.0), open_ground(), &[]);
+        order_move(
+            &mut units,
+            (MAP_MIDDLE_X, 2263.0),
+            open_ground(),
+            &Relations::of_teams(&[]),
+        );
         for (i, a) in units.iter().enumerate() {
             let from_click = (a.destination.0 - MAP_MIDDLE_X).hypot(a.destination.1 - 2263.0);
             assert!(from_click < CELL_SIDE * 3.0, "near the click: {from_click}");
@@ -14233,7 +14611,12 @@ mod tests {
         ];
         units[0].destination = (MAP_MIDDLE_X, 2263.0);
         units[1].selected = true;
-        order_move(&mut units, (MAP_MIDDLE_X, 2263.0), open_ground(), &[]);
+        order_move(
+            &mut units,
+            (MAP_MIDDLE_X, 2263.0),
+            open_ground(),
+            &Relations::of_teams(&[]),
+        );
         assert_ne!(units[1].destination, units[0].destination);
         let apart = (units[1].destination.0 - MAP_MIDDLE_X).hypot(units[1].destination.1 - 2263.0);
         assert!(apart >= CELL_SIDE - 0.4525);
@@ -14248,9 +14631,19 @@ mod tests {
     fn a_group_ordered_again_may_reuse_its_own_spots() {
         let mut units = vec![unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry)];
         units[0].selected = true;
-        order_move(&mut units, (MAP_MIDDLE_X, 2263.0), open_ground(), &[]);
+        order_move(
+            &mut units,
+            (MAP_MIDDLE_X, 2263.0),
+            open_ground(),
+            &Relations::of_teams(&[]),
+        );
         let first = units[0].destination;
-        order_move(&mut units, (MAP_MIDDLE_X, 2263.0), open_ground(), &[]);
+        order_move(
+            &mut units,
+            (MAP_MIDDLE_X, 2263.0),
+            open_ground(),
+            &Relations::of_teams(&[]),
+        );
         assert_eq!(units[0].destination, first);
     }
 
@@ -14264,7 +14657,7 @@ mod tests {
             units[0].destination = (MAP_MIDDLE_X + 226.3, 2715.0);
             units[1].destination = (MAP_MIDDLE_X - 226.3, 2715.0);
             for _ in 0..400 {
-                advance(&mut units, open_ground(), &[], 0.05);
+                advance(&mut units, open_ground(), &Relations::of_teams(&[]), 0.05);
                 assert!(largest_overlap(&units) < 2.263, "{kind:?} overlap");
             }
             assert!(
@@ -14285,7 +14678,7 @@ mod tests {
             }
         }
         for _ in 0..1600 {
-            advance(&mut units, open_ground(), &[], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[]), 0.05);
             assert!(
                 largest_overlap(&units) < 5.431,
                 "overlap {}",
@@ -14308,7 +14701,7 @@ mod tests {
         units[1].destination = (MAP_MIDDLE_X + 271.5, 2715.0);
         let mut displaced = 0.0_f32;
         for _ in 0..400 {
-            advance(&mut units, open_ground(), &[], 0.05);
+            advance(&mut units, open_ground(), &Relations::of_teams(&[]), 0.05);
             displaced = displaced.max((units[0].x - home.0).hypot(units[0].z - home.1));
         }
         assert!(displaced > 2.263, "it really was pushed: {displaced}");
@@ -14363,7 +14756,7 @@ mod tests {
         let mut unit = unit_at(MAP_MIDDLE_X, 2896.0, UnitKind::Infantry);
         unit.selected = true;
         let mut units = [unit];
-        order_move(&mut units, water, terrain, &[]);
+        order_move(&mut units, water, terrain, &Relations::of_teams(&[]));
         assert!(terrain.can_walk(units[0].destination.0, units[0].destination.1));
     }
 
@@ -14377,7 +14770,7 @@ mod tests {
         soldier.owner = 1;
         let plain = soldier;
         let mut units = [soldier];
-        advance(&mut units, terrain, &[0, 1], 0.02);
+        advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.02);
         let soldier = units[0];
         assert!(soldier.on_inf_rock);
         assert_eq!(soldier.harm_taken(), plain.harm_taken() * 0.5);
@@ -14385,11 +14778,15 @@ mod tests {
         let mut tank = unit_at(x + 40.0, z, UnitKind::Vehicle);
         tank.role = Role::HkAssault;
         tank.heavy = true;
-        assert!(can_run_over(&tank, &plain, &[0, 1]));
-        assert!(!can_run_over(&tank, &soldier, &[0, 1]));
+        assert!(can_run_over(&tank, &plain, &Relations::of_teams(&[0, 1])));
+        assert!(!can_run_over(
+            &tank,
+            &soldier,
+            &Relations::of_teams(&[0, 1])
+        ));
         tank.destination = (x - 400.0, z);
-        assert!(!can_squash(&tank, &soldier, &[0, 1]));
-        assert!(can_squash(&tank, &plain, &[0, 1]));
+        assert!(!can_squash(&tank, &soldier, &Relations::of_teams(&[0, 1])));
+        assert!(can_squash(&tank, &plain, &Relations::of_teams(&[0, 1])));
     }
 
     #[test]
@@ -14416,7 +14813,7 @@ mod tests {
         tank.destination = (MAP_MIDDLE_X + 90.51, 2000.0);
         let mut units = [soldier, tank];
         for _ in 0..4000 {
-            advance(&mut units, terrain, &[0], 0.02);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.02);
             assert!(terrain.can_walk(units[1].x, units[1].z), "{:?}", units[1]);
         }
         assert!(
@@ -14442,7 +14839,7 @@ mod tests {
         let mut units = [tank, plane];
         let mut plane_crossed = false;
         for _ in 0..4000 {
-            advance(&mut units, terrain, &[0], 0.02);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.02);
             assert!(terrain.can_walk(units[0].x, units[0].z), "{:?}", units[0]);
             plane_crossed |=
                 (units[1].z - 1810.0).abs() < 22.63 && (units[1].x - MAP_MIDDLE_X).abs() < 67.88;
@@ -14475,7 +14872,7 @@ mod tests {
         units[0].rockets_fired = 0;
         units[0].target = Some(Target::Unit(999));
         for _ in 0..600 {
-            advance(units, terrain, &[0], 0.05);
+            advance(units, terrain, &Relations::of_teams(&[0]), 0.05);
         }
     }
 
@@ -14535,12 +14932,12 @@ mod tests {
         units[0].selected = true;
         units[0].rockets_fired = 0;
         units[0].target = Some(Target::Unit(999));
-        advance(&mut units, &terrain, &[0], 0.05);
+        advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         let far = (MAP_MIDDLE_X - 1500.0, 2263.0);
-        order_move(&mut units, far, &terrain, &[0]);
+        order_move(&mut units, far, &terrain, &Relations::of_teams(&[0]));
         let mut got_there = false;
         for _ in 0..2000 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
             got_there |= (units[0].x - far.0).hypot(units[0].z - far.1) < 67.88;
         }
         assert!(got_there, "it goes where it is sent");
@@ -14557,7 +14954,7 @@ mod tests {
         let mut units = machine_and_pad(Role::AtOrni);
         assert!(!units[0].has_rockets());
         for _ in 0..1000 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
             if units[0].rockets_fired == 0 {
                 break;
             }
@@ -14586,15 +14983,15 @@ mod tests {
         far.weapon = WeaponKind::Unarmed;
         let mut units = [fixer, hurt, far];
         let mut combat = crate::weapons::Combat::default();
-        advance(&mut units, &terrain, &[0], 0.05);
+        advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         assert_eq!(
             units[0].target,
             Some(Target::Rescue(2)),
             "not the one out of reach"
         );
         for _ in 0..400 {
-            advance(&mut units, &terrain, &[0], 0.05);
-            combat.advance(&mut units, &[0], &terrain, 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
+            combat.advance(&mut units, &Relations::of_teams(&[0]), &terrain, 0.05);
         }
         assert_eq!(units[1].health, units[1].max_health(), "mended");
         assert_eq!(units[0].target, None, "and free again");
@@ -14618,11 +15015,11 @@ mod tests {
         enemy.owner = 1;
         enemy.z = 2489.0;
         let mut units = [fixer, hurt, enemy];
-        advance(&mut units, &terrain, &[0, 1], 0.05);
+        advance(&mut units, &terrain, &Relations::of_teams(&[0, 1]), 0.05);
         assert_eq!(units[0].target, None, "told to go");
         units[0].destination = (units[0].x, units[0].z);
         units[1].alive = false;
-        advance(&mut units, &terrain, &[0, 1], 0.05);
+        advance(&mut units, &terrain, &Relations::of_teams(&[0, 1]), 0.05);
         assert_eq!(units[0].target, None, "no help for an enemy");
     }
 
@@ -14665,8 +15062,8 @@ mod tests {
         let mut units = [machine, pad, fixer];
         let mut combat = crate::weapons::Combat::default();
         for _ in 0..600 {
-            advance(&mut units, &terrain, &[0], 0.05);
-            combat.advance(&mut units, &[0], &terrain, 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
+            combat.advance(&mut units, &Relations::of_teams(&[0]), &terrain, 0.05);
         }
         assert_eq!(units[0].health, units[0].max_health(), "{:?}", units[2]);
         assert!(units[0].is_on_pad(), "it stayed put");
@@ -14675,7 +15072,7 @@ mod tests {
     /// Runs units until the first has got where it was going, or for a minute at most.
     fn go(units: &mut [Unit], terrain: &Terrain) {
         for _ in 0..1200 {
-            advance(units, terrain, &[0], 0.05);
+            advance(units, terrain, &Relations::of_teams(&[0]), 0.05);
             if !units[0].is_moving() {
                 break;
             }
@@ -14747,7 +15144,7 @@ mod tests {
             units.push(wall);
         }
         for _ in 0..1200 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         }
         assert!(!units[0].is_moving(), "{:?}", units[0]);
     }
@@ -14759,7 +15156,7 @@ mod tests {
         tank.destination = (MAP_MIDDLE_X, 4073.0);
         let mut units = [tank];
         for _ in 0..200 {
-            advance(&mut units, &terrain, &[], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[]), 0.05);
             assert_eq!(units[0].way, None);
             assert!(!units[0].stall.rethink);
             assert_eq!(units[0].stall.looks.min(1), units[0].stall.looks);
@@ -14785,8 +15182,8 @@ mod tests {
             let mut combat = crate::weapons::Combat::default();
             let (mut ran_out, mut landed) = (false, false);
             for _ in 0..6000 {
-                advance(&mut units, &terrain, &[0, 1], 0.05);
-                combat.advance(&mut units, &[0, 1], &terrain, 0.05);
+                advance(&mut units, &terrain, &Relations::of_teams(&[0, 1]), 0.05);
+                combat.advance(&mut units, &Relations::of_teams(&[0, 1]), &terrain, 0.05);
                 assert_eq!((units[1].x, units[1].z), spot, "the pad stays put");
                 ran_out |= !units[0].has_rockets();
                 let over = (units[0].x - spot.0).hypot(units[0].z - spot.1);
@@ -14820,7 +15217,7 @@ mod tests {
         machine.destination = (MAP_MIDDLE_X + 90.51, 2353.0);
         let mut units = [hangar, pad, machine];
         for _ in 0..40 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         }
         assert_eq!((units[0].x, units[0].z), (MAP_MIDDLE_X, 2263.0));
         assert_eq!((units[1].x, units[1].z), (MAP_MIDDLE_X + 45.25, 2263.0));
@@ -14837,7 +15234,7 @@ mod tests {
             crossing.destination = (MAP_MIDDLE_X + 181.0, 2263.0);
             let mut units = [pad, crossing];
             for _ in 0..400 {
-                advance(&mut units, &terrain, &[0], 0.05);
+                advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
                 let unit = units[1];
                 let from_shaft = (unit.x - MAP_MIDDLE_X).hypot(unit.z - 2263.0);
                 assert!(from_shaft > PAD_DECK.1, "around it: {unit:?}");
@@ -14868,7 +15265,7 @@ mod tests {
             let mut units = [machine, pad];
             order_land(&mut units, 1);
             for _ in 0..1000 {
-                advance(&mut units, &terrain, &[0], 0.05);
+                advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
             }
             assert!(units[0].is_grounded(), "{:?}", units[0]);
             let off = (units[0].heading - units[1].deck_heading()).sin().abs();
@@ -14917,7 +15314,7 @@ mod tests {
             "the other waits beside"
         );
         for _ in 0..1000 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
             if units[0].rockets_fired == 0 {
                 break;
             }
@@ -14934,7 +15331,7 @@ mod tests {
         second.z = 2399.0;
         second.destination = (MAP_MIDDLE_X, 2399.0);
         let mut units = [first, pad, second];
-        advance(&mut units, &terrain, &[0], 0.05);
+        advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         let using = units.iter().filter(|u| u.pad.is_some()).count();
         assert_eq!(using, 1, "only one goes for it");
         let waiting = units
@@ -14969,7 +15366,7 @@ mod tests {
         loading.rockets_fired = 11;
         let mut units = [loading, pad, empty];
         for _ in 0..200 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         }
         assert!(units[0].is_on_pad(), "still loading");
         let waits = (units[2].x - spot.0).hypot(units[2].z - spot.1);
@@ -14977,7 +15374,7 @@ mod tests {
         assert!(units[2].rockets_fired > 0);
         // The one on the pad finishes loading first, then gives way, and the other gets it.
         for _ in 0..700 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         }
         assert_eq!(units[0].rockets_fired, 0);
         assert_eq!(units[0].pad, None, "it made way");
@@ -15019,7 +15416,7 @@ mod tests {
         short_far.destination = (short_far.x, short_far.z);
         let mut units = [sitting, pad, full, short_far];
         for _ in 0..40 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         }
         assert!(units[0].is_on_pad(), "{:?}", units[0]);
     }
@@ -15033,7 +15430,7 @@ mod tests {
         machine.destination = (machine.x, machine.z);
         let mut units = [machine, pad];
         for _ in 0..400 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
             if units[0].rockets_fired == 0 {
                 break;
             }
@@ -15064,20 +15461,20 @@ mod tests {
         kobra.role = Role::OrKobra;
         switch_deployed(&mut kobra);
         let mut units = [kobra];
-        advance(&mut units, &open_map(), &[0], 0.5);
+        advance(&mut units, &open_map(), &Relations::of_teams(&[0]), 0.5);
         let partway = units[0].popped;
         assert!(partway > 0.0 && partway < 1.0, "{partway}");
         assert!(units[0].is_setting_up_or_packing());
         let tip = or_kobra_tip(partway);
         assert!(tip[1] > OR_KOBRA_TIP[1] && tip[1] < OR_KOBRA_RAISED_TIP[1]);
         for _ in 0..40 {
-            advance(&mut units, &open_map(), &[0], 0.1);
+            advance(&mut units, &open_map(), &Relations::of_teams(&[0]), 0.1);
         }
         assert_eq!(units[0].popped, 1.0);
         assert!(!units[0].is_setting_up_or_packing());
         units[0].gun_turn = 2.0;
         switch_deployed(&mut units[0]);
-        advance(&mut units, &open_map(), &[0], 0.5);
+        advance(&mut units, &open_map(), &Relations::of_teams(&[0]), 0.5);
         assert!(units[0].popped < 1.0, "on its way down");
         let swung = units[0].gun_turn;
         assert!(
@@ -15085,7 +15482,7 @@ mod tests {
             "swinging back over its nose: {swung}"
         );
         for _ in 0..40 {
-            advance(&mut units, &open_map(), &[0], 0.1);
+            advance(&mut units, &open_map(), &Relations::of_teams(&[0]), 0.1);
         }
         assert_eq!(units[0].gun_turn, 0.0, "down on its tracks, facing ahead");
     }
@@ -15099,7 +15496,7 @@ mod tests {
             machine.destination = (machine.x, machine.z);
             let mut units = [machine, pad];
             for _ in 0..400 {
-                advance(&mut units, &terrain, &[0], 0.05);
+                advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
             }
             assert!(units[0].is_on_pad(), "{role:?} {:?}", units[0]);
         }
@@ -15114,10 +15511,10 @@ mod tests {
         enemy.id = 9;
         let mut units = [machine, enemy];
         units[0].selected = true;
-        order_attack(&mut units, 1, &[0, 1]);
+        order_attack(&mut units, 1, &Relations::of_teams(&[0, 1]));
         assert_eq!(units[0].target, None);
         for _ in 0..200 {
-            advance(&mut units, &terrain, &[0, 1], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0, 1]), 0.05);
         }
         assert_eq!(units[0].altitude, 0.0, "it sat down");
     }
@@ -15127,14 +15524,14 @@ mod tests {
         let terrain = open_map();
         let mut units = machine_and_pad(Role::AtOrni);
         units[1].owner = 1;
-        advance(&mut units, &terrain, &[0, 1], 0.05);
+        advance(&mut units, &terrain, &Relations::of_teams(&[0, 1]), 0.05);
         assert_eq!(units[0].pad, None);
 
         let mut units = machine_and_pad(Role::AtOrni);
-        advance(&mut units, &terrain, &[0], 0.05);
+        advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         assert!(units[0].pad.is_some());
         units[1].alive = false;
-        advance(&mut units, &terrain, &[0], 0.05);
+        advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         assert_eq!(units[0].pad, None);
     }
 
@@ -15142,16 +15539,16 @@ mod tests {
     fn a_machine_ordered_elsewhere_while_out_of_rockets_obeys_then_goes_back_for_more() {
         let terrain = open_map();
         let mut units = machine_and_pad(Role::AtOrni);
-        advance(&mut units, &terrain, &[0], 0.05);
+        advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         units[0].destination = (MAP_MIDDLE_X - 452.5, 2263.0);
         let mut went_there = false;
         for _ in 0..200 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
             went_there |= units[0].x < MAP_MIDDLE_X - 407.3;
         }
         assert!(went_there, "it went where it was told first");
         for _ in 0..1000 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
         }
         assert_eq!(units[0].rockets_fired, 0, "then loaded up: {:?}", units[0]);
     }
@@ -15161,7 +15558,7 @@ mod tests {
         let terrain = open_map();
         let mut units = machine_and_pad(Role::AtOrni);
         for _ in 0..400 {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
             if units[0].is_on_pad() {
                 break;
             }
@@ -15172,14 +15569,24 @@ mod tests {
         enemy.id = 9;
         let mut with_enemy = [units[0], units[1], enemy];
         for _ in 0..5 {
-            advance(&mut with_enemy, &terrain, &[0, 1], 0.05);
+            advance(
+                &mut with_enemy,
+                &terrain,
+                &Relations::of_teams(&[0, 1]),
+                0.05,
+            );
         }
         assert!(with_enemy[0].is_on_pad(), "it stays to load");
         with_enemy[0].rockets_fired = 1;
         with_enemy[0].destination = (MAP_MIDDLE_X - 452.5, 2263.0);
         let mut given_up = false;
         for _ in 0..200 {
-            advance(&mut with_enemy, &terrain, &[0, 1], 0.05);
+            advance(
+                &mut with_enemy,
+                &terrain,
+                &Relations::of_teams(&[0, 1]),
+                0.05,
+            );
             given_up |= with_enemy[0].pad.is_none();
         }
         assert!(given_up, "it gives its pad up once away");
@@ -15219,7 +15626,7 @@ mod tests {
         assert!(!units[0].deployed, "not at once");
         assert_eq!(units[0].deployment, Deployment::Turning);
         for _ in 0..200 {
-            advance(&mut units, &terrain, &[0], 0.02);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.02);
             if units[0].deployment == Deployment::Drilling {
                 break;
             }
@@ -15229,7 +15636,7 @@ mod tests {
         assert_eq!(units[0].raised(), 1.0, "whole, not rising from the ground");
         let mut seconds = 0.0;
         while !units[0].deployed {
-            advance(&mut units, &terrain, &[0], 0.02);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.02);
             seconds += 0.02;
             assert!(seconds < 2.0);
             // Orders make no difference to it meanwhile.
@@ -15394,7 +15801,12 @@ mod tests {
         let mut tank = unit_at(MAP_MIDDLE_X, 1358.0, UnitKind::Vehicle);
         tank.selected = true;
         let mut units = [tank];
-        order_move(&mut units, (MAP_MIDDLE_X, 1810.0), terrain, &[]);
+        order_move(
+            &mut units,
+            (MAP_MIDDLE_X, 1810.0),
+            terrain,
+            &Relations::of_teams(&[]),
+        );
         let spot = units[0].destination;
         assert!(terrain.can_walk(spot.0, spot.1), "{spot:?}");
     }
@@ -15406,7 +15818,7 @@ mod tests {
         // Straight across whatever lies to the far north, past the land ring.
         units[0].destination = (0.0, 90.51);
         for _ in 0..2000 {
-            advance(&mut units, terrain, &[], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[]), 0.05);
             assert!(terrain.can_walk(units[0].x, units[0].z), "{:?}", units[0]);
         }
         assert!(
@@ -15546,7 +15958,7 @@ mod tests {
     fn work(units: &mut [Unit], money: &mut [i32], seconds: f32) {
         const DT: f32 = 0.05;
         for _ in 0..(seconds / DT) as usize {
-            advance(units, open_ground(), &[0], DT);
+            advance(units, open_ground(), &Relations::of_teams(&[0]), DT);
             tend_harvesters(units, open_ground(), money, DT);
         }
     }
@@ -15779,7 +16191,7 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X + 905.1, 3168.0),
             open_ground(),
-            &[0],
+            &Relations::of_teams(&[0]),
         );
         assert_eq!(units[1].harvest, Harvest::Idle);
         let load = units[1].load;
@@ -15924,7 +16336,7 @@ mod tests {
         harvester.destination = harvester.field;
         let mut units = [harvester];
         for _ in 0..1200 {
-            advance(&mut units, terrain, &[0], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
             tend_harvesters(&mut units, terrain, &mut [0], 0.05);
         }
         let harvester = units[0];
@@ -15991,7 +16403,7 @@ mod tests {
         full.load = HARVESTER_LOAD;
         let mut units = [by_the_edge, full];
         for _ in 0..200 {
-            advance(&mut units, terrain, &[0], 0.05);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
             tend_harvesters(&mut units, terrain, &mut [0], 0.05);
         }
         assert!(units[0].load > 0.0, "{:?}", units[0]);
@@ -16026,7 +16438,7 @@ mod tests {
         let dt = 0.05;
         let mut spots = Vec::new();
         for _ in 0..(20.0 / dt) as usize {
-            advance(&mut units, terrain, &[0], dt);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), dt);
             tend_harvesters(&mut units, terrain, &mut money, dt);
             if spots.is_empty() && units.iter().all(|u| u.harvest == Harvest::Collecting) {
                 spots = units.iter().map(|u| (u.x, u.z)).collect();
@@ -16078,10 +16490,16 @@ mod tests {
         let mut carried = Vec::new();
         let mut lifted = Vec::new();
         for _ in 0..(seconds / DT) as usize {
-            advance(units, open_ground(), &[0], DT);
+            advance(units, open_ground(), &Relations::of_teams(&[0]), DT);
             tend_harvesters(units, open_ground(), &mut [0], DT);
             tend_carryalls(units, open_ground());
-            carry(units, &mut carried, open_ground(), &[0], DT);
+            carry(
+                units,
+                &mut carried,
+                open_ground(),
+                &Relations::of_teams(&[0]),
+                DT,
+            );
             for held in units.iter().filter(|u| u.theft.is_some()) {
                 if !lifted.contains(&held.id) {
                     lifted.push(held.id);
@@ -16123,9 +16541,15 @@ mod tests {
         let mut carried = Vec::new();
         let mut lifted = false;
         for _ in 0..(60.0 / 0.05) as usize {
-            advance(&mut units, &terrain, &[0], 0.05);
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
             tend_carryalls(&mut units, &terrain);
-            carry(&mut units, &mut carried, &terrain, &[0], 0.05);
+            carry(
+                &mut units,
+                &mut carried,
+                &terrain,
+                &Relations::of_teams(&[0]),
+                0.05,
+            );
             lifted |= units[1].theft.is_some();
         }
         assert!(lifted, "it was taken up");
@@ -16191,7 +16615,7 @@ mod tests {
             &mut units,
             (MAP_MIDDLE_X + 452.5, 3168.0),
             open_ground(),
-            &[0],
+            &Relations::of_teams(&[0]),
         );
         assert!(units[0].is_selectable());
         assert_eq!(units[0].destination, before);
@@ -16478,15 +16902,15 @@ mod tests {
         barrel.role = Role::Prop(Prop::Barrel);
         barrel.owner = NEUTRAL;
         assert!(
-            rifle.can_attack_when_told(&barrel, &teams),
+            rifle.can_attack_when_told(&barrel, &Relations::of_teams(&teams)),
             "when ordered to"
         );
         assert!(
-            !rifle.can_attack(&barrel, &teams),
+            !rifle.can_attack(&barrel, &Relations::of_teams(&teams)),
             "but not of its own accord"
         );
         assert!(
-            !are_enemies(&teams, rifle.owner, barrel.owner),
+            !are_enemies(&Relations::of_teams(&teams), rifle.owner, barrel.owner),
             "nobody's enemy"
         );
         assert!(!barrel.role.counts_for_losing());
@@ -16960,16 +17384,24 @@ mod tests {
         let at = (units[0].x, units[0].z);
         worms.strike(&mut units[..1], terrain, at, &mut Vec::new());
         units[0].selected = true;
-        order_move(&mut units, (at.0 + 800.0, at.1), terrain, &[0, 1]);
+        order_move(
+            &mut units,
+            (at.0 + 800.0, at.1),
+            terrain,
+            &Relations::of_teams(&[0, 1]),
+        );
         for _ in 0..20 {
-            advance(&mut units, terrain, &[0, 1], 0.04);
+            advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.04);
         }
         assert_eq!((units[0].x, units[0].z), at, "it stays put");
         assert!(
-            !units[1].can_attack(&units[0], &[0, 1]),
+            !units[1].can_attack(&units[0], &Relations::of_teams(&[0, 1])),
             "nobody fires on it"
         );
-        assert!(!units[0].can_attack(&units[1], &[0, 1]) || units[0].caught.is_some());
+        assert!(
+            !units[0].can_attack(&units[1], &Relations::of_teams(&[0, 1]))
+                || units[0].caught.is_some()
+        );
     }
 
     #[test]
@@ -17018,15 +17450,30 @@ mod tests {
         assert!(units[0].deployed);
         assert_eq!(units[0].weapon, WeaponKind::Unarmed, "its gun is off");
         let far = (4000.0, 3000.0);
-        order_move(&mut units, far, terrain, &[0]);
+        order_move(&mut units, far, terrain, &Relations::of_teams(&[0]));
         assert!(matches!(units[0].teleport, Teleport::Leaving { .. }));
-        advance(&mut units, terrain, &[0], PORTAL_IN_SECONDS / 2.0);
+        advance(
+            &mut units,
+            terrain,
+            &Relations::of_teams(&[0]),
+            PORTAL_IN_SECONDS / 2.0,
+        );
         assert_eq!((units[0].x, units[0].z), (1000.0, 1000.0), "still going in");
-        advance(&mut units, terrain, &[0], PORTAL_IN_SECONDS / 2.0 + 0.01);
+        advance(
+            &mut units,
+            terrain,
+            &Relations::of_teams(&[0]),
+            PORTAL_IN_SECONDS / 2.0 + 0.01,
+        );
         assert_eq!((units[0].x, units[0].z), far, "there at once");
         assert!(matches!(units[0].teleport, Teleport::Arriving(_)));
         assert!(units[0].deployed, "coming out of its portal");
-        advance(&mut units, terrain, &[0], PORTAL_OUT_SECONDS);
+        advance(
+            &mut units,
+            terrain,
+            &Relations::of_teams(&[0]),
+            PORTAL_OUT_SECONDS,
+        );
         assert!(matches!(units[0].teleport, Teleport::Asleep(_)));
         assert!(!units[0].deployed, "out, its portal is shut");
         assert_eq!(units[0].weapon, WeaponKind::Bullet, "and its gun back on");
@@ -17035,7 +17482,7 @@ mod tests {
         toggle_deploy(&mut all, terrain);
         assert!(!all[0].deployed);
         for _ in 0..3 {
-            advance(&mut units, terrain, &[0], 0.1);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.1);
         }
         assert_eq!((units[0].x, units[0].z), far);
         assert!(
@@ -17043,11 +17490,16 @@ mod tests {
             "93 updates in all"
         );
         for _ in 0..37 {
-            advance(&mut units, terrain, &[0], 0.1);
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.1);
         }
         assert_eq!(units[0].teleport, Teleport::Ready);
         start_deploying(&mut units[0]);
-        order_move(&mut units, (1000.0, 1000.0), terrain, &[0]);
+        order_move(
+            &mut units,
+            (1000.0, 1000.0),
+            terrain,
+            &Relations::of_teams(&[0]),
+        );
         assert!(
             matches!(units[0].teleport, Teleport::Leaving { .. }),
             "ready again"
@@ -17058,14 +17510,24 @@ mod tests {
     fn a_niab_tank_with_its_portal_shut_drives_and_one_sent_nowhere_it_can_stand_stays() {
         let terrain = &Terrain::open().with_ground(Ground::Cliff, (100, 100), (4, 4));
         let mut units = [niab_at(1000.0, 1000.0)];
-        order_move(&mut units, (2000.0, 1000.0), terrain, &[0]);
+        order_move(
+            &mut units,
+            (2000.0, 1000.0),
+            terrain,
+            &Relations::of_teams(&[0]),
+        );
         assert_eq!(units[0].teleport, Teleport::Ready);
         assert!(units[0].is_moving());
         let mut units = [niab_at(1000.0, 1000.0)];
         start_deploying(&mut units[0]);
         let cliff = (101.5 * CELL_SIDE, 101.5 * CELL_SIDE);
-        order_move(&mut units, cliff, terrain, &[0]);
-        advance(&mut units, terrain, &[0], PORTAL_IN_SECONDS + 0.01);
+        order_move(&mut units, cliff, terrain, &Relations::of_teams(&[0]));
+        advance(
+            &mut units,
+            terrain,
+            &Relations::of_teams(&[0]),
+            PORTAL_IN_SECONDS + 0.01,
+        );
         assert_eq!((units[0].x, units[0].z), (1000.0, 1000.0));
     }
 
@@ -17085,7 +17547,7 @@ mod tests {
         toggle_deploy(&mut units, terrain);
         assert!(!units[0].deployed, "it turns first");
         for _ in 0..100 {
-            advance(&mut units, terrain, &[0, 1], 0.04);
+            advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.04);
         }
         units
     }
@@ -17109,7 +17571,7 @@ mod tests {
     fn a_deployed_projector_sent_at_a_unit_projects_a_replica_of_it_four_tiles_ahead() {
         let terrain = open_ground();
         let mut units = projector_and_tank();
-        order_attack(&mut units, 1, &[0, 1]);
+        order_attack(&mut units, 1, &Relations::of_teams(&[0, 1]));
         assert_eq!(units[0].projecting, Some(2));
         assert_eq!(units[0].target, None, "it goes nowhere");
         let mut next_id = 3;
@@ -17149,7 +17611,7 @@ mod tests {
         let mut blocker = units[1];
         (blocker.id, blocker.x, blocker.z) = (9, units[0].x, units[0].z + 4.0 * CELL_SIDE);
         units.push(blocker);
-        order_attack(&mut units, 1, &[0, 1]);
+        order_attack(&mut units, 1, &Relations::of_teams(&[0, 1]));
         project_replicas(&mut units, terrain, &mut 10);
         assert_eq!(units.len(), 3);
     }
@@ -17158,13 +17620,13 @@ mod tests {
     fn a_replica_swells_into_sight_lasts_its_lifespan_and_fades_without_its_projector() {
         let terrain = open_ground();
         let mut units = projector_and_tank();
-        order_attack(&mut units, 1, &[0, 1]);
+        order_attack(&mut units, 1, &Relations::of_teams(&[0, 1]));
         project_replicas(&mut units, terrain, &mut 3);
         assert!(units[2].projection_scale() < 0.02, "it starts as a speck");
         advance(
             &mut units,
             terrain,
-            &[0, 1],
+            &Relations::of_teams(&[0, 1]),
             REPLICA_APPEARS_SECONDS * 2.0 / 3.0,
         );
         assert!(
@@ -17174,25 +17636,35 @@ mod tests {
         advance(
             &mut units,
             terrain,
-            &[0, 1],
+            &Relations::of_teams(&[0, 1]),
             REPLICA_APPEARS_SECONDS / 3.0 + 0.01,
         );
         assert_eq!(units[2].projection_scale(), 1.0);
         assert!(units[2].health_share() > 0.99);
-        advance(&mut units, terrain, &[0, 1], REPLICA_LIFESPAN_SECONDS / 2.0);
+        advance(
+            &mut units,
+            terrain,
+            &Relations::of_teams(&[0, 1]),
+            REPLICA_LIFESPAN_SECONDS / 2.0,
+        );
         assert!(
             (units[2].health_share() - 0.5).abs() < 0.01,
             "its life shown as its health"
         );
         // Its projector gone, it fades, and is gone once it has.
         units[0].alive = false;
-        advance(&mut units, terrain, &[0, 1], 0.04);
+        advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.04);
         assert!(matches!(
             units[2].replica.unwrap().phase,
             Projection::Fading(_)
         ));
         assert!(units[2].alive);
-        advance(&mut units, terrain, &[0, 1], REPLICA_FADES_SECONDS);
+        advance(
+            &mut units,
+            terrain,
+            &Relations::of_teams(&[0, 1]),
+            REPLICA_FADES_SECONDS,
+        );
         assert!(!units[2].alive);
     }
 
@@ -17201,7 +17673,7 @@ mod tests {
         let terrain = open_ground();
         let mut units = projector_and_tank();
         units[1].role = Role::Mcv;
-        order_attack(&mut units, 1, &[0, 1]);
+        order_attack(&mut units, 1, &Relations::of_teams(&[0, 1]));
         project_replicas(&mut units, terrain, &mut 3);
         units[2].selected = true;
         units[0].selected = false;
@@ -17230,9 +17702,9 @@ mod tests {
         deviator.shield.flipped = false;
         let mut units = vec![deviator];
         // ShieldHealth 800 at CanSelfRepairShield's 1 an update: 32 seconds.
-        advance(&mut units, terrain, &[0], 31.0);
+        advance(&mut units, terrain, &Relations::of_teams(&[0]), 31.0);
         assert!(units[0].shield.down, "still coming back");
-        advance(&mut units, terrain, &[0], 1.01);
+        advance(&mut units, terrain, &Relations::of_teams(&[0]), 1.01);
         assert_eq!(units[0].shield_share(), Some((1.0, true)));
         assert!(units[0].shield.flipped, "to be heard going up");
         assert_eq!(Role::OrLaserTank.shield_health(), Some(300.0));
@@ -17283,9 +17755,9 @@ mod tests {
         });
         let mut units = vec![tank];
         // 100 health at 50 a second.
-        advance(&mut units, terrain, &[0, 1], 1.9);
+        advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 1.9);
         assert!(units[0].alive);
-        advance(&mut units, terrain, &[0, 1], 0.2);
+        advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.2);
         assert!(!units[0].alive);
         let mut next_id = 5;
         hatch_leeches(&mut units, terrain, &mut next_id);
@@ -17354,7 +17826,7 @@ mod tests {
             left: 0.5,
             signed: true,
         };
-        advance(&mut units, terrain, &[0], 0.6);
+        advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.6);
         let rider = units[0];
         assert_eq!(
             (rider.role, rider.kind, rider.id),
@@ -17369,7 +17841,12 @@ mod tests {
         );
         assert!(!rider.can_be_deviated() && !rider.can_be_leeched());
         // Its ride over, he is a Fedaykin again where it sank.
-        advance(&mut units, terrain, &[0], RIDE_SECONDS);
+        advance(
+            &mut units,
+            terrain,
+            &Relations::of_teams(&[0]),
+            RIDE_SECONDS,
+        );
         assert_eq!(
             (units[0].role, units[0].kind),
             (Role::FrAdvFremen, UnitKind::Infantry)
@@ -17386,7 +17863,7 @@ mod tests {
         become_role(&mut units[0], Role::WormRider);
         units[0].worm_ride = WormRide::Riding(0.0);
         let start = (units[0].x, units[0].z);
-        advance(&mut units, terrain, &[0], 0.04);
+        advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.04);
         assert_ne!(units[0].destination, start, "off somewhere");
     }
 
@@ -17450,8 +17927,11 @@ mod tests {
         worms.embody(&mut units, terrain, &mut 1);
         let mut tank = unit_at(units[0].x + 150.0, units[0].z, UnitKind::Vehicle);
         (tank.role, tank.weapon, tank.owner) = (Role::HkAssault, WeaponKind::Cannon, 1);
-        assert!(tank.can_attack(&units[0], &[0, 1]), "by itself");
-        assert!(tank.can_attack_when_told(&units[0], &[0, 1]));
+        assert!(
+            tank.can_attack(&units[0], &Relations::of_teams(&[0, 1])),
+            "by itself"
+        );
+        assert!(tank.can_attack_when_told(&units[0], &Relations::of_teams(&[0, 1])));
         assert!(!units[0].can_be_deviated() && !units[0].can_be_leeched());
     }
 }

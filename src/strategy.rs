@@ -7,7 +7,7 @@
 
 use crate::battlefield::{Terrain, next_random};
 use crate::game::{Faction, OpponentKind};
-use crate::units::{self, BuildTerms, Role, Unit};
+use crate::units::{self, BuildTerms, Relations, Role, Unit};
 use crate::weapons::WeaponKind;
 
 /// Seconds between one look at the battle and the next.
@@ -249,7 +249,7 @@ impl Strategy {
     fn nearest_enemy_building(
         &self,
         units: &[Unit],
-        teams: &[usize],
+        teams: &Relations,
         (x, z): (f32, f32),
     ) -> Option<usize> {
         nearest(units, (x, z), |u| {
@@ -261,7 +261,7 @@ impl Strategy {
     }
 
     /// Where it gathers its army: a little out from its base towards the nearest enemy base.
-    pub fn rally(&self, units: &[Unit], teams: &[usize]) -> Option<(f32, f32)> {
+    pub fn rally(&self, units: &[Unit], teams: &Relations) -> Option<(f32, f32)> {
         let base = self.base(units)?;
         let Some(enemy) = self.nearest_enemy_building(units, teams, base) else {
             return Some(base);
@@ -278,7 +278,7 @@ impl Strategy {
         &mut self,
         units: &mut [Unit],
         terrain: &Terrain,
-        teams: &[usize],
+        teams: &Relations,
         held: &[u32],
         dt: f32,
     ) {
@@ -357,7 +357,7 @@ impl Strategy {
 
     /// Now and then deploys a Kobra that has an enemy in its deployed reach, and packs up
     /// one that has nobody left in it, so that it can move on.
-    fn work_or_kobras(&mut self, units: &mut [Unit], teams: &[usize]) {
+    fn work_or_kobras(&mut self, units: &mut [Unit], teams: &Relations) {
         for i in 0..units.len() {
             let unit = units[i];
             if !unit.alive || unit.owner != self.owner || unit.role != Role::OrKobra {
@@ -382,7 +382,7 @@ impl Strategy {
 
     /// Keeps an attacker going: it fights the nearest enemy it can see and catch, and otherwise
     /// heads for the nearest enemy building.
-    fn press_on(&self, units: &mut [Unit], i: usize, terrain: &Terrain, teams: &[usize]) {
+    fn press_on(&self, units: &mut [Unit], i: usize, terrain: &Terrain, teams: &Relations) {
         let unit = units[i];
         let current = match unit.target {
             Some(units::Target::Unit(id)) => units.iter().find(|u| u.alive && u.id == id),
@@ -489,7 +489,13 @@ mod tests {
     fn think_for(strategy: &mut Strategy, units: &mut [Unit], seconds: usize) {
         let terrain = crate::battlefield::terrain(0);
         for _ in 0..seconds {
-            strategy.think(units, terrain, &TEAMS, &[], THINK_SECONDS);
+            strategy.think(
+                units,
+                terrain,
+                &Relations::of_teams(&TEAMS),
+                &[],
+                THINK_SECONDS,
+            );
         }
     }
 
@@ -532,7 +538,13 @@ mod tests {
         let mut strategy = Strategy::new(1, OpponentKind::Competent);
         let terrain = crate::battlefield::terrain(0);
         for _ in 0..5 {
-            strategy.think(&mut units, terrain, &TEAMS, &[2], THINK_SECONDS);
+            strategy.think(
+                &mut units,
+                terrain,
+                &Relations::of_teams(&TEAMS),
+                &[2],
+                THINK_SECONDS,
+            );
         }
         assert_eq!(units[1].target, None);
         assert_eq!(units[1].destination, sent, "it was at {at:?}");
@@ -556,7 +568,7 @@ mod tests {
         strategy.think(
             &mut units,
             crate::battlefield::terrain(0),
-            &TEAMS,
+            &Relations::of_teams(&TEAMS),
             &[],
             THINK_SECONDS,
         );

@@ -100,7 +100,7 @@ the points of its area `Entrance`, at its edges, in the order of its file:
 | `F34(side, place)` | Whether any unit or building of a side stands within 5 squares of a place (the original's code: distance squared under 160²) | |
 | `F35(side)` | How many units a side has left | `F35(v2) K168 0` |
 | `F45(line)` | Plays a line of speech | |
-| `F60(a, b)` | Makes side `a` an enemy of `b` | given both ways |
+| `F60(a, b)` | Side `a` counts `b` its enemy, one way: `b` stands towards `a` as it did (the original's code: relation 1) | given both ways, or one way, as Bled al-Hazrad's slaves the player fights before they turn on them |
 | `F62(side, n)` | Gives a side money, on top of what it has (the original's code) | `F62(v0,10000)` |
 | `F19(side)`, `F20(side)` | A side's money; its spice is the same figure (the original's code) | |
 | `K152(side, n)` | Sets a side's money, only at the battle's first update (the original's code) | |
@@ -111,7 +111,7 @@ the points of its area `Entrance`, at its edges, in the order of its file:
 | `F12(side)` | Where a side's units arrive; taken as its base | `F21(F14(),<ATMongoose>,F12(F14()))` |
 | `F13(thing)` | Where a thing is | `F97(F13(v3),12)` |
 | `K158(x, y)` | The place of the map's square in column `x`, row `y`: its corner, `x` × 32 and `y` × 32 (the original's code, which works out the middle too but gives the corner) | `F21(v5,…,K158(141,132))` |
-| `F16()` | A side that is neither the player's nor one of the script's | `F59(v1,F16())` |
+| `F16()` | The opposing house's side: the first not the player's (the original's code) | `F59(v1,F16())` |
 | `F17(thing)` | Whose a thing is, as a side | `F17(v3) K168 F14()`: the outpost captured |
 | `F22(thing)` | Whether a thing still stands | |
 | `F25(thing, side)`, `F33(a, b)` | Whether a thing, or any of side `a`'s, stands within 7 squares of a square a building of the side stands on, a building its own side sees (the original's code) | |
@@ -124,15 +124,17 @@ the points of its area `Entrance`, at its edges, in the order of its file:
 | `F54(thing, n)` | Sets a thing's health | a camp's windtraps at 90 to 320 |
 | `F56(thing, explosion)` | Blows a thing up: no health left and an explosion where it stands (the original's code); which of the rules' explosions is not read yet, its token being no kind of unit or building | `F56(v3,…)` |
 | `F57(thing, kind, side)` | Turns a thing into a kind, for a side | prisoners freed as Fremen |
-| `F59(a, b)` | Makes side `a` a friend of `b` | given both ways |
-| `F61(a, b)` | Makes side `a` neutral to `b` (the original's code: relation 2); with only friends and enemies here, it is no longer its enemy | |
+| `F59(a, b)` | Side `a` counts `b` its friend, one way (the original's code: relation 0); sides share sight only when each counts the other one | given both ways |
+| `F61(a, b)` | Side `a` counts `b` nothing, one way (the original's code: relation 2), as every side starts towards every other | |
 | `F24(thing, side)` | Whether a side has a unit at a thing; taken as within three squares of its edge | `F24(v61,F14())`: the tutorial's beacon reached |
 | `F28(kind, side)` | Whether a side sees any thing of a kind that is another side's (the original's code); taken as in sight of any of its things | `F28(…,F14()) K168 TRUE` |
 | `F29(thing)`, `F30(thing)` | A thing's health and the most it has | `F29(v0) K168 F30(v0)`: the tutorial's windtrap mended |
 | `F36(side)` | How many buildings a side has left | with `F35`, the tutorial's enemy base gone |
 | `F38(side)` | Whether a side's units have all got where they were sent, or all left the map they were told to leave | after `F71` |
 | `F42(a, b)` | Taken as: whether `b` has lost any of what the script gave it, to `a` | the tutorial's wave fought, not only met by the worm |
-| `F64(side)` | A side's units go after the player's, and keep at it | the wave the worm left |
+| `F64(side)` | A side's units go after the player's, and keep at it; what the computer makes no threat of they pass over | the wave the worm left |
+| `F78(side)` | A side's units run about the point they stand round: each with nothing to do runs to a spot up to 16 squares off it, and a busy one one time in four (the original's code) | Bled al-Hazrad's slaves and scientists |
+| `K155(kind, n)` | How much the computer's sides make of things of a kind as a threat, 0 to 100; what is none they pass over (the original's code) | `K155(<INMaleCiv>,100)` |
 | `F65(side, enemy)` | A side's units go after another side's, and keep at it (the original's code: an attack tactic against that side) | |
 | `F71(side, place)` | Sends a side's units to a place | |
 | `F72(side)` | A side's units give up what they were told, their hunt too, and stop (the original's code: its mission tactics dropped) | |
@@ -409,15 +411,17 @@ nothing yet. The update is taken to be a tenth of a second, which is a guess.
 A battle for a territory runs the script of its house, phase, attack (`M`) or defence (`D`)
 and territory, where the disc's `missionlist.ini` in `MISSIONS0001` lists one: the
 Atreides' defence of Bilar Slopes, territory 7, in phase 1 is `ATP1D7FR`, the prison camp.
-A script's sides are the enemy's if it makes them the player's enemy, the player's if it
-makes them the enemy of one of those, and nobody's otherwise, as the camp's prisoners are;
-what a side is follows each `F59` and `F60` again, as the scripts put things down before
-saying whose enemy they are. A side the original keeps apart, such as Fremen freed to fight
-beside the player, is the player's own here, as the battle has only two owners.
+Each side a script makes is a side of its own, as the original gives it a slot of its own
+past the player's and the opposing house's: run by the computer once the script hands it
+over, never by the player, with its own money, and in the original's sixth colour until the
+script paints it. Every side starts neutral towards every other; `F59`, `F60` and `F61`
+each set how one side stands towards another, one way, and a side's units fire on those
+it counts its enemies.
 
 A house's first battle in the campaign runs its start script (`ATStart.tok` for the
 Atreides): the battle starts with nothing but what the script puts down, the sides it makes
-are all the player's enemy, and its lines of speech play off the disc that has them.
+stand towards the player as it says, and its lines of speech play off the disc that has
+them.
 
 ## Reading them as source
 

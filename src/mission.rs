@@ -2,6 +2,7 @@
 //! has read them. `docs/tok-format.md` describes them.
 
 use crate::tok::{NAMES, Token};
+use crate::units::Stance;
 
 /// The functions and keywords a script is run with, by their numbers, each named as the
 /// original's table names it (`docs/tok-format.md` lists them all, with where GAME.EXE carries
@@ -138,6 +139,8 @@ const SIDE_AI_STOP: u16 = 72;
 const SIDE_AI_ATTACK_OBJECT: u16 = 73;
 /// A side's units give up what they were told and stand guard round a thing.
 const SIDE_AI_GUARD_OBJECT: u16 = 74;
+/// A side's units give up what they were told and run about where they are.
+const SIDE_AI_HEADLESS_CHICKEN: u16 = 78;
 /// A side's units give up what they were told and leave the map, each by the entrance nearest
 /// it.
 const SIDE_AI_EXIT_MAP: u16 = 75;
@@ -220,6 +223,8 @@ const SET_SIDE_CASH: u16 = 152;
 const SET_SIDE_COLOR: u16 = 150;
 /// Raises a thing so many levels of veterancy, as far as it has them.
 const SET_VETERANCY: u16 = 156;
+/// How much the computer's sides make of things of a kind as a threat.
+const SET_THREAT_LEVEL: u16 = 155;
 /// Does nothing but write a line to the original's debugger.
 const BREAK_POINT: u16 = 160;
 /// The place of a square of the map, by its column and row: its corner nearest the map's
@@ -258,7 +263,7 @@ const NEAR_TO_POINT: f32 = 5.0;
 /// How near a building of a side's base a thing must stand to be near it, in squares.
 const NEAR_TO_BASE: f32 = 7.0;
 /// What `GET_NEUTRAL_SIDE` is: the last of sixteen.
-const NEUTRAL_SIDE: i32 = 15;
+pub const NEUTRAL_SIDE: i32 = 15;
 
 /// A value of a script: a number, truth being 1 and falsehood 0; a place on the map; or a thing
 /// on it, if one was made.
@@ -427,8 +432,8 @@ pub trait Battle {
     fn turn_into(&mut self, thing: Option<u32>, _kind: u16, _side: i32) -> Option<u32> {
         thing
     }
-    /// Makes side `a` a friend of `b`, or an enemy.
-    fn relate(&mut self, _a: i32, _b: i32, _enemies: bool) {}
+    /// Side `a` stands so towards `b` from now on, one way.
+    fn relate(&mut self, _a: i32, _b: i32, _stance: Stance) {}
     /// Whose a thing is, as a side, if it stands.
     fn owner_side(&self, _thing: Option<u32>) -> Option<i32> {
         None
@@ -469,6 +474,11 @@ pub trait Battle {
     fn attack(&mut self, _side: i32, _thing: Option<u32>) {}
     /// Has a side's units give up what they were told and stand guard round a thing.
     fn guard(&mut self, _side: i32, _thing: Option<u32>) {}
+    /// A side's units give up what they were told and run about where they stand, as a
+    /// headless chicken.
+    fn run_about(&mut self, _side: i32) {}
+    /// How much a computer's side makes of things of a kind as a threat from now on.
+    fn set_threat(&mut self, _kind: u16, _threat: i32) {}
     /// Has a side's units give up what they were told and leave the map.
     fn exit_map(&mut self, _side: i32) {}
     /// Takes a thing off the map.
@@ -1061,6 +1071,17 @@ impl Script {
                         battle.guard(number(0), at(1).thing());
                         Value::Number(0)
                     }
+                    Piece::Function(SIDE_AI_HEADLESS_CHICKEN) => {
+                        battle.ai_control(number(0));
+                        battle.run_about(number(0));
+                        Value::Number(0)
+                    }
+                    Piece::Keyword(SET_THREAT_LEVEL) => {
+                        if let Some(kind) = kind(0) {
+                            battle.set_threat(kind, number(1));
+                        }
+                        Value::Number(0)
+                    }
                     Piece::Function(SIDE_AI_EXIT_MAP) => {
                         battle.ai_control(number(0));
                         battle.exit_map(number(0));
@@ -1088,12 +1109,16 @@ impl Script {
                         Value::Number(0)
                     }
                     Piece::Keyword(SET_VALUE) => Value::Number(number(0)),
-                    Piece::Function(SIDE_FRIEND_TO | SIDE_ENEMY_TO | SIDE_NEUTRAL_TO) => {
-                        battle.relate(
-                            number(0),
-                            number(1),
-                            *callee == Piece::Function(SIDE_ENEMY_TO),
-                        );
+                    Piece::Function(SIDE_FRIEND_TO) => {
+                        battle.relate(number(0), number(1), Stance::Friend);
+                        Value::Number(0)
+                    }
+                    Piece::Function(SIDE_ENEMY_TO) => {
+                        battle.relate(number(0), number(1), Stance::Enemy);
+                        Value::Number(0)
+                    }
+                    Piece::Function(SIDE_NEUTRAL_TO) => {
+                        battle.relate(number(0), number(1), Stance::Neutral);
                         Value::Number(0)
                     }
                     _ => {
@@ -1577,7 +1602,7 @@ mod tests {
         said: Vec<u16>,
         paid: Vec<(i32, i32)>,
         won: bool,
-        related: Vec<(i32, i32, bool)>,
+        related: Vec<(i32, i32, Stance)>,
         turned: Vec<(Option<u32>, u16, i32)>,
         health: Vec<(Option<u32>, i32)>,
         scenes: Vec<bool>,
@@ -1590,6 +1615,8 @@ mod tests {
         attacking: Vec<(i32, Option<u32>)>,
         leaving: Vec<i32>,
         guarding: Vec<(i32, Option<u32>)>,
+        running_about: Vec<i32>,
+        threats: Vec<(u16, i32)>,
         hunting_towards: Vec<(i32, i32)>,
         uncovered: Vec<((f32, f32), i32)>,
         covered: Vec<((f32, f32), i32)>,
@@ -1721,8 +1748,8 @@ mod tests {
         fn win(&mut self) {
             self.won = true;
         }
-        fn relate(&mut self, a: i32, b: i32, enemies: bool) {
-            self.related.push((a, b, enemies));
+        fn relate(&mut self, a: i32, b: i32, stance: Stance) {
+            self.related.push((a, b, stance));
         }
         fn turn_into(&mut self, thing: Option<u32>, kind: u16, side: i32) -> Option<u32> {
             self.turned.push((thing, kind, side));
@@ -1813,6 +1840,12 @@ mod tests {
         }
         fn guard(&mut self, side: i32, thing: Option<u32>) {
             self.guarding.push((side, thing));
+        }
+        fn run_about(&mut self, side: i32) {
+            self.running_about.push(side);
+        }
+        fn set_threat(&mut self, kind: u16, threat: i32) {
+            self.threats.push((kind, threat));
         }
         fn remove(&mut self, thing: Option<u32>) {
             self.removed.push(thing);
@@ -1944,6 +1977,8 @@ mod tests {
             vec![F(SIDE_AI_EXIT_MAP), text("(6)")],
             vec![F(SIDE_AI_GUARD_OBJECT), text("(7,"), V(0), text(")")],
             vec![F(SIDE_AI_AGGRESSIVE_TOWARDS), text("(8,2)")],
+            vec![F(SIDE_AI_HEADLESS_CHICKEN), text("(9)")],
+            vec![K(SET_THREAT_LEVEL), text("("), Kind(4), text(",100)")],
             vec![K(OBJECT_SELL), text("("), V(0), text(")")],
             vec![K(OBJECT_REMOVE), text("("), V(1), text(")")],
             set(8, vec![K(SET_VALUE), text("(11)")]),
@@ -1988,6 +2023,8 @@ mod tests {
         assert_eq!(battle.leaving, [6]);
         assert_eq!(battle.guarding, [(7, Some(1))]);
         assert_eq!(battle.hunting_towards, [(8, 2)]);
+        assert_eq!(battle.running_about, [9]);
+        assert_eq!(battle.threats, [(4, 100)]);
         assert_eq!(battle.sold, [Some(1)]);
         assert_eq!(battle.removed, [Some(2)]);
         assert!(battle.won, "the tutorial done");
@@ -2444,10 +2481,10 @@ mod tests {
         assert_eq!(
             battle.related,
             [
-                (1, 0, false),
-                (SOMEONE_SIDE, 2, true),
-                (1, 2, true),
-                (1, 2, false)
+                (1, 0, Stance::Friend),
+                (SOMEONE_SIDE, 2, Stance::Enemy),
+                (1, 2, Stance::Enemy),
+                (1, 2, Stance::Neutral)
             ],
             "friends, enemies, then enemies made neutral"
         );

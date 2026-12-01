@@ -813,6 +813,9 @@ pub enum TeamColor {
     LightPink,
 }
 
+/// The colour of `TEAM_COLORS` GAME.EXE starts every side in (0x47df67), which a side a
+/// script makes keeps until the script paints it.
+const NEW_SIDE_COLOR: usize = 6;
 pub const TEAM_COLORS: [TeamColor; 8] = [
     TeamColor::Blue,
     TeamColor::Red,
@@ -2087,7 +2090,16 @@ impl mission::Battle for Game {
         self.script_updates
     }
 
+    /// A side of its own, as GAME.EXE gives each side a script makes a slot of its own
+    /// (0x4f1152), neutral towards all the others as they are towards it, with no money yet
+    /// and a computer to run it once the script hands it over.
     fn new_side(&mut self) -> i32 {
+        let owner = self.teams.add();
+        self.money.push(0);
+        self.short_of_harvesters.push(HARVESTER_REPLACEMENT_SECONDS);
+        self.reported_defeated.push(false);
+        self.strategies.push(self.new_strategy(owner));
+        self.script_owners.push(owner);
         self.script_sides += 1;
         self.script_sides
     }
@@ -2236,6 +2248,33 @@ impl mission::Battle for Game {
         self.hunt_towards(side, 0);
     }
 
+    /// Keeps the side's units running about the point they stand round now, which stands for
+    /// the holding point GAME.EXE's computer finds for the side (0x4571e0).
+    fn run_about(&mut self, side: i32) {
+        self.under_orders(side);
+        self.script_hunting.retain(|&(hunting, _)| hunting != side);
+        let theirs: Vec<(f32, f32)> = self
+            .units
+            .iter()
+            .filter(|u| u.alive && !u.kind.is_building() && self.is_of_side(u, side))
+            .map(|u| (u.x, u.z))
+            .collect();
+        if theirs.is_empty() {
+            return;
+        }
+        let count = theirs.len() as f32;
+        let (x, z) = theirs
+            .iter()
+            .fold((0.0, 0.0), |(x, z), at| (x + at.0, z + at.1));
+        self.script_chickens.push((side, (x / count, z / count)));
+        self.run_chickens();
+    }
+
+    fn set_threat(&mut self, kind: u16, threat: i32) {
+        self.script_threats.retain(|&(of, _)| of != kind);
+        self.script_threats.push((kind, threat.clamp(0, 100) as u8));
+    }
+
     fn hunt_towards(&mut self, side: i32, quarry: i32) {
         self.under_orders(side);
         self.script_hunting.retain(|&(hunting, _)| hunting != side);
@@ -2351,17 +2390,21 @@ impl mission::Battle for Game {
     }
 
     fn pay(&mut self, side: i32, money: i32) {
-        if let Some(held) = self.money.get_mut(usize::from(side != 0)) {
+        if let Some(held) = self.money_of(side) {
             *held += money;
         }
     }
 
     fn cash(&self, side: i32) -> i32 {
-        self.money.get(usize::from(side != 0)).copied().unwrap_or(0)
+        let owner = self.side_owner(side).map(|(owner, _)| owner);
+        owner
+            .and_then(|owner| self.money.get(owner))
+            .copied()
+            .unwrap_or(0)
     }
 
     fn set_cash(&mut self, side: i32, money: i32) {
-        if let Some(held) = self.money.get_mut(usize::from(side != 0)) {
+        if let Some(held) = self.money_of(side) {
             *held = money;
         }
     }
@@ -2733,21 +2776,9 @@ impl mission::Battle for Game {
         hurt && (side == 0) == (unit.owner != 0)
     }
 
-    fn relate(&mut self, a: i32, b: i32, enemies: bool) {
-        let pair = (a.min(b), a.max(b));
-        self.script_enemies.retain(|&made| made != pair);
-        if enemies {
-            self.script_enemies.push(pair);
-        }
-        // What each of the script's things is follows from whom its side is now the enemy of.
-        let sides = self.script_side_of.clone();
-        for (id, side) in sides {
-            let Some((owner, color)) = self.side_owner(side) else {
-                continue;
-            };
-            if let Some(unit) = self.units.iter_mut().find(|u| u.id == id) {
-                (unit.owner, unit.color) = (owner, color);
-            }
+    fn relate(&mut self, a: i32, b: i32, stance: units::Stance) {
+        if let (Some((a, _)), Some((b, _))) = (self.side_owner(a), self.side_owner(b)) {
+            self.teams.set(a, b, stance);
         }
     }
 }
@@ -2767,7 +2798,12 @@ impl Game {
             let prey = self
                 .units
                 .iter()
-                .filter(|u| u.alive && self.is_quarry(u, quarry) && unit.can_attack(u, &self.teams))
+                .filter(|u| {
+                    u.alive
+                        && self.is_quarry(u, quarry)
+                        && self.is_worth_attacking(u)
+                        && unit.can_attack(u, &self.teams)
+                })
                 .min_by(|a, b| {
                     (a.kind.is_building(), distance(a))
                         .partial_cmp(&(b.kind.is_building(), distance(b)))
@@ -2775,6 +2811,46 @@ impl Game {
                 });
             if let Some(id) = prey.map(|u| u.id) {
                 self.units[index].go_after(id);
+            }
+        }
+    }
+
+    /// Whether a computer's side goes after a thing: a building always, anything else only if
+    /// it makes something of it as a threat, as GAME.EXE's tactics pass over what it does not
+    /// (0x46bff0).
+    fn is_worth_attacking(&self, unit: &Unit) -> bool {
+        let set = self
+            .script_threats
+            .iter()
+            .find(|&&(kind, _)| is_of_kind(unit, kind));
+        let threat = set.map_or(unit.role.ai_threat(unit.house), |&(_, threat)| threat);
+        unit.kind.is_building() || threat > 0
+    }
+
+    /// The units of each side the script made headless chickens run about the point it keeps
+    /// to, as GAME.EXE's tactic for them has (0x4571e0): one with nothing to do runs to a spot
+    /// up to 16 squares off it either way, and one busy does so one time in four.
+    fn run_chickens(&mut self) {
+        let terrain = battlefield::terrain(self.battle_map);
+        let (width, depth) = terrain.extent();
+        for (side, (x, z)) in self.script_chickens.clone() {
+            for index in 0..self.units.len() {
+                let unit = &self.units[index];
+                if !unit.alive || unit.kind.is_building() || !self.is_of_side(unit, side) {
+                    continue;
+                }
+                let idle = unit.target.is_none() && !unit.is_moving();
+                let random = &mut self.opponent_random;
+                if !idle && !battlefield::xorshift(random).is_multiple_of(4) {
+                    continue;
+                }
+                let mut off = || (battlefield::xorshift(random) % 33) as f32 - 16.0;
+                let (off_x, off_z) = (off(), off());
+                let to = (
+                    (x + off_x * battlefield::CELL_SIDE).clamp(0.0, width),
+                    (z + off_z * battlefield::CELL_SIDE).clamp(0.0, depth),
+                );
+                units::send_to_spot(&mut self.units, index, to, terrain);
             }
         }
     }
@@ -2913,15 +2989,6 @@ impl Game {
         }
     }
 
-    /// Whether the script has made these two of its sides enemies.
-    fn script_enemies_of(&self, a: i32, b: i32) -> bool {
-        self.script_enemies.contains(&(a.min(b), a.max(b)))
-    }
-
-    /// Whose a script's side's things are, and in what color: the player's own for the
-    /// player's side, and for a side the player's enemies are the enemies of; the enemy's for
-    /// one the player's are; and nobody's for the rest, as the prisoners of a camp, whom
-    /// neither side fires at.
     /// A script's side has been given an order, which its units keep to: the computer that
     /// runs their owner does not gather them or send them anywhere of its own accord, as the
     /// original's AI player for a side carries out its script's orders (0x4283f0).
@@ -2929,6 +2996,8 @@ impl Game {
         if !self.script_ordered.contains(&side) {
             self.script_ordered.push(side);
         }
+        // A new order is the one its units keep to.
+        self.script_chickens.retain(|&(running, _)| running != side);
     }
 
     /// The units of the script's sides that the computer does not run: those of a side it has
@@ -2964,28 +3033,30 @@ impl Game {
                 .any(|&side| self.side_owner(side).is_some_and(|(of, _)| of == owner))
     }
 
+    /// Whose a script's side's things are, and in what colour: the player's for the
+    /// player's side, the opposing house's for the one `GetEnemySide` names (0x4f0e82),
+    /// nobody's for `GetNeutralSide`'s, and its own owner's for each side the script made.
+    /// A side is in the colour the script painted it, else its owner's.
     fn side_owner(&self, side: i32) -> Option<(usize, TeamColor)> {
-        let fights_the_enemy = || {
-            (1..=self.script_sides).any(|other| {
-                self.script_enemies_of(side, other) && self.script_enemies_of(other, 0)
-            })
-        };
-        let owner = if side == 0 {
-            0
-        } else if self.script_enemies_of(side, 0) {
-            1
-        } else if fights_the_enemy() {
-            0
-        } else {
-            units::NEUTRAL
+        let owner = match side {
+            0 => 0,
+            mission::SOMEONE_SIDE => 1,
+            mission::NEUTRAL_SIDE => units::NEUTRAL,
+            _ => *self.script_owners.get(usize::try_from(side - 1).ok()?)?,
         };
         let painted = self.script_colors.iter().find(|&&(of, _)| of == side);
         let color = match (painted, self.stats_rows().get(owner)) {
             (Some(&(_, color)), _) => color,
             (None, Some(row)) => row.color,
-            (None, None) => TeamColor::Yellow,
+            (None, None) => TEAM_COLORS[NEW_SIDE_COLOR],
         };
         Some((owner, color))
+    }
+
+    /// The money of a script's side's owner.
+    fn money_of(&mut self, side: i32) -> Option<&mut i32> {
+        let (owner, _) = self.side_owner(side)?;
+        self.money.get_mut(owner)
     }
 
     /// The script's side a thing is on, if the script put it down.
@@ -3041,7 +3112,7 @@ pub struct Game {
     pub stats_open: bool,
     pub battle_kind: BattleKind,
     /// The team of each owner, player first. Sharing a team is how allies will work.
-    pub teams: Vec<usize>,
+    pub teams: units::Relations,
     /// Set once the battle is decided, and kept for the statistics.
     pub outcome: Option<Outcome>,
     outcome_elapsed: f32,
@@ -3069,11 +3140,16 @@ pub struct Game {
     /// What the script's `Random` draws from.
     script_random: u32,
     script_side_of: Vec<(u32, i32)>,
-    /// The pairs of the script's sides it has made enemies.
-    script_enemies: Vec<(i32, i32)>,
+    /// The owner of each side the script has made, by its number less one: one of its own.
+    script_owners: Vec<usize>,
     /// The script's sides told to go after another side's units, and which, for as long as
     /// they have any.
     script_hunting: Vec<(i32, i32)>,
+    /// The script's sides told to run about as headless chickens, and the point they keep to.
+    script_chickens: Vec<(i32, (f32, f32))>,
+    /// How much the computer's sides make of things of a kind as a threat, where the script
+    /// has said: by its kind of the rules'.
+    script_threats: Vec<(u16, u8)>,
     /// What was finished since the script last ran, units made and buildings put down, for
     /// its `EventObjectConstructed`.
     script_constructed: Vec<u32>,
@@ -3259,7 +3335,7 @@ impl Game {
             key_paused: false,
             stats_open: false,
             battle_kind: BattleKind::Tutorial,
-            teams: vec![0],
+            teams: units::Relations::of_teams(&[0]),
             outcome: None,
             outcome_elapsed: 0.0,
             killed: Casualties::default(),
@@ -3277,8 +3353,10 @@ impl Game {
             script_random: 1,
             script_frozen: false,
             script_side_of: Vec::new(),
-            script_enemies: Vec::new(),
+            script_owners: Vec::new(),
             script_hunting: Vec::new(),
+            script_chickens: Vec::new(),
+            script_threats: Vec::new(),
             script_constructed: Vec::new(),
             script_delivered: Vec::new(),
             script_timer: None,
@@ -3440,10 +3518,14 @@ impl Game {
             }
             let teams = &self.teams;
             let terrain = battlefield::terrain(self.battle_map);
+            // Sight is shared between sides each the other's friend, as GAME.EXE has a unit
+            // uncover the map for those (0x4c2745).
             let seers = || {
-                self.units
-                    .iter()
-                    .filter(|u| u.alive && units::are_friends(teams, 0, u.owner))
+                self.units.iter().filter(|u| {
+                    u.alive
+                        && units::are_friends(teams, 0, u.owner)
+                        && units::are_friends(teams, u.owner, 0)
+                })
             };
             fog.update(seers());
             fog.see_rock(seers(), terrain);
@@ -5410,6 +5492,22 @@ impl Game {
 
     /// What colour a side's unit of this kind and house is: in a campaign a great house's in
     /// its house's colour, whichever side it is on; otherwise, or a sub-house's, its side's.
+    /// The computer's plan for running an opponent.
+    fn new_strategy(&self, owner: usize) -> Strategy {
+        let kind = match self.battle_kind {
+            BattleKind::Skirmish => self.skirmish.opponents[owner - 1].kind,
+            // The tutorial's enemy takes its time.
+            BattleKind::Tutorial => OpponentKind::Defensive,
+            BattleKind::Campaign => OpponentKind::Competent,
+        };
+        let mut strategy = Strategy::new(owner, kind);
+        // The computer builds by the difficulty the player picked for a skirmish.
+        if self.battle_kind == BattleKind::Skirmish {
+            strategy.terms = units::BuildTerms::for_computer(self.skirmish.difficulty);
+        }
+        strategy
+    }
+
     fn colour_of(&self, (role, house): (Role, Faction), side: TeamColor) -> TeamColor {
         let of_a_great_house = !matches!(role, Role::Extra(extra) if extra.house().is_none());
         if self.battle_kind == BattleKind::Campaign && of_a_great_house {
@@ -5612,7 +5710,7 @@ impl Game {
         let teams = &self.teams;
         units::cheer(&mut self.units, |owner| {
             let enemy = units::are_enemies(teams, 0, owner);
-            teams.get(owner).is_some() && enemy == (outcome == Outcome::Defeat)
+            owner < teams.len() && enemy == (outcome == Outcome::Defeat)
         });
         self.announce(match outcome {
             Outcome::Victory => Speech::Victory,
@@ -5865,8 +5963,10 @@ impl Game {
         self.script_random = self.start_random;
         self.script_frozen = false;
         self.script_side_of.clear();
-        self.script_enemies.clear();
+        self.script_owners.clear();
         self.script_hunting.clear();
+        self.script_chickens.clear();
+        self.script_threats.clear();
         self.script_constructed.clear();
         self.script_delivered.clear();
         self.script_timer = None;
@@ -5965,6 +6065,9 @@ impl Game {
             self.script_attacks.clear();
             for (side, quarry) in self.script_hunting.clone() {
                 self.go_hunting(side, quarry);
+            }
+            if self.script_updates % SCRIPT_UPDATES_PER_SECOND as i32 == 0 {
+                self.run_chickens();
             }
         }
         self.script = Some(script);
@@ -6179,7 +6282,7 @@ impl Game {
         self.crate_random = map as u32 * 2 + 7;
         self.chat.clear();
         let colors: Vec<TeamColor> = self.stats_rows().iter().map(|row| row.color).collect();
-        self.teams = (0..colors.len()).collect();
+        self.teams = units::Relations::of_teams(&(0..colors.len()).collect::<Vec<_>>());
         self.reported_defeated = vec![false; colors.len()];
         self.units = units::spawn(battlefield::terrain(map), &colors, &mut self.start_random);
         if let Some(&Unit { x, z, .. }) = self.units.first() {
@@ -6204,20 +6307,7 @@ impl Game {
         self.wall_plan.clear();
         self.opponent_random = map as u32 * 2 + 1;
         self.strategies = (1..colors.len())
-            .map(|owner| {
-                let kind = match self.battle_kind {
-                    BattleKind::Skirmish => self.skirmish.opponents[owner - 1].kind,
-                    // The tutorial's enemy takes its time.
-                    BattleKind::Tutorial => OpponentKind::Defensive,
-                    BattleKind::Campaign => OpponentKind::Competent,
-                };
-                let mut strategy = Strategy::new(owner, kind);
-                // The computer builds by the difficulty the player picked for a skirmish.
-                if self.battle_kind == BattleKind::Skirmish {
-                    strategy.terms = units::BuildTerms::for_computer(self.skirmish.difficulty);
-                }
-                strategy
-            })
+            .map(|owner| self.new_strategy(owner))
             .collect();
         self.combat = Combat::default();
         self.worms = units::Worms::new(map as u32 * 2 + 5);
@@ -7605,7 +7695,7 @@ battle_state! {
         faction, skirmish, battle_map, camera, in_battle, pausable, battle_kind, teams, outcome,
         outcome_elapsed, killed, lost, campaign, mission, briefing, picked, units_shown, script,
         script_updates, scene_playing, script_frozen, script_clock, script_sides, script_random,
-        script_side_of, script_enemies, script_hunting, script_constructed, script_delivered, script_timer, script_building, script_attacks, script_leaving, script_ai,
+        script_side_of, script_owners, script_hunting, script_chickens, script_threats, script_constructed, script_delivered, script_timer, script_building, script_attacks, script_leaving, script_ai,
         script_ordered, script_teams, script_tips, script_colors, radar_given, radar_alert,
         frigate, worms, mission_lines, units, carried, following, site, site_house,
         opponent_random, placing_facing, wall_plan, start_random, home, strategies, combat,
@@ -8607,29 +8697,65 @@ mod tests {
     }
 
     #[test]
-    fn a_scripts_sides_are_the_enemys_the_players_or_nobodys_by_whom_they_fight() {
+    fn each_side_a_script_makes_is_an_owner_of_its_own_standing_one_way_towards_each_other() {
         use mission::Battle;
+        use units::Stance::{Enemy, Friend, Neutral};
         let mut game = in_battle();
-        game.script_sides = 2;
+        let first = game.teams.len();
+        let (a, b) = (game.new_side(), game.new_side());
         let owner = |game: &Game, side: i32| game.side_owner(side).map(|(owner, _)| owner);
         assert_eq!(owner(&game, 0), Some(0));
-        assert_eq!(owner(&game, 1), Some(units::NEUTRAL), "fighting nobody yet");
-        game.relate(2, 0, true);
-        assert_eq!(owner(&game, 2), Some(1), "the player's enemy");
-        assert_eq!(owner(&game, 1), Some(units::NEUTRAL), "a prisoner, say");
-        game.relate(1, 2, true);
-        assert_eq!(owner(&game, 1), Some(0), "fighting the player's enemy");
+        assert_eq!(
+            owner(&game, mission::SOMEONE_SIDE),
+            Some(1),
+            "the opposing house"
+        );
+        assert_eq!(owner(&game, mission::NEUTRAL_SIDE), Some(units::NEUTRAL));
+        let (of_a, of_b) = (first, first + 1);
+        assert_eq!((owner(&game, a), owner(&game, b)), (Some(of_a), Some(of_b)));
+        assert_eq!(owner(&game, b + 1), None, "not made");
+        assert_eq!(game.side_owner(a).unwrap().1, TeamColor::Yellow);
+        let stance = |game: &Game, x: usize, y: usize| game.teams.stance(x, y);
+        assert_eq!(stance(&game, of_a, 0), Neutral, "nothing to anyone yet");
+        assert_eq!(stance(&game, 0, of_a), Neutral);
+        assert_eq!(stance(&game, 0, 1), Enemy, "the house the player fights");
+        game.relate(0, a, Enemy);
+        game.relate(b, 0, Friend);
+        assert_eq!(stance(&game, 0, of_a), Enemy);
+        assert_eq!(stance(&game, of_a, 0), Neutral, "one way");
+        assert_eq!(stance(&game, of_b, 0), Friend);
+        assert_eq!(stance(&game, 0, of_b), Neutral);
+        game.pay(a, 2000);
+        assert_eq!(
+            (game.cash(a), game.cash(b)),
+            (2000, 0),
+            "each side its own money"
+        );
     }
 
-    /// The first of an owner's units that are not buildings, put on a script's side.
+    /// Makes two sides of a script each the other's enemy.
+    fn at_war(game: &mut Game, a: i32, b: i32) {
+        use mission::Battle;
+        game.relate(a, b, units::Stance::Enemy);
+        game.relate(b, a, units::Stance::Enemy);
+    }
+
+    /// The first of an owner's units that are not buildings, put on a script's side, made
+    /// first if the script has not.
     fn on_side(game: &mut Game, owner: usize, side: i32) -> usize {
+        use mission::Battle;
         let index = game
             .units
             .iter()
             .position(|u| u.alive && u.owner == owner && !u.kind.is_building())
             .unwrap();
-        game.script_sides = game.script_sides.max(side);
-        game.script_side_of.push((game.units[index].id, side));
+        while game.script_sides < side {
+            game.new_side();
+        }
+        let (owner, color) = game.side_owner(side).unwrap();
+        let unit = &mut game.units[index];
+        (unit.owner, unit.color) = (owner, color);
+        game.script_side_of.push((unit.id, side));
         index
     }
 
@@ -8638,6 +8764,7 @@ mod tests {
         use mission::Battle;
         let mut game = in_battle();
         let enemy = on_side(&mut game, 1, 2);
+        at_war(&mut game, 2, 0);
         let (x, z) = (game.units[enemy].x, game.units[enemy].z);
         let to = (x + 10.0 * battlefield::CELL_SIDE, z);
         game.send(2, to);
@@ -8660,6 +8787,85 @@ mod tests {
         game.script = Some(Script::new(&[]));
         game.run_script(1.0 / SCRIPT_UPDATES_PER_SECOND);
         assert_eq!(prey(&game), Some(0), "still hunting once its prey is gone");
+    }
+
+    #[test]
+    fn a_side_the_player_fights_is_fired_on_by_the_players_while_it_fires_on_none() {
+        use mission::Battle;
+        let mut game = in_battle();
+        let theirs = on_side(&mut game, 1, 2);
+        game.relate(0, 2, units::Stance::Enemy);
+        let ours = game
+            .units
+            .iter()
+            .position(|u| u.owner == 0 && !u.kind.is_building() && u.weapon.is_armed())
+            .unwrap();
+        let (a, b) = (game.units[ours], game.units[theirs]);
+        assert!(a.can_attack(&b, &game.teams));
+        assert!(
+            !b.can_attack(&a, &game.teams),
+            "it counts the player nothing yet"
+        );
+        game.relate(2, 0, units::Stance::Enemy);
+        assert!(b.can_attack(&a, &game.teams));
+    }
+
+    #[test]
+    fn a_side_made_a_headless_chicken_runs_about_where_it_stands_till_told_otherwise() {
+        use mission::Battle;
+        let mut game = in_battle();
+        game.script = Some(Script::new(&[]));
+        let side = game.new_side();
+        let (width, depth) = battlefield::terrain(game.battle_map).extent();
+        let at = (width / 2.0, depth / 2.0);
+        let brought: Vec<u32> = (0..3).filter_map(|_| game.bring(side, 2, at)).collect();
+        assert_eq!(brought.len(), 3);
+        game.ai_control(side);
+        game.run_about(side);
+        let (_, held) = game.script_chickens[0];
+        for id in &brought {
+            let unit = game.units.iter().find(|u| u.id == *id).unwrap();
+            let (x, z) = unit.destination;
+            let off = (x - held.0).abs().max((z - held.1).abs());
+            assert!(
+                off <= 18.0 * battlefield::CELL_SIDE,
+                "{off} off the point it keeps to"
+            );
+        }
+        let running = |game: &Game| {
+            let units = game.units.iter().filter(|u| brought.contains(&u.id));
+            units.filter(|u| u.is_moving()).count()
+        };
+        assert!(running(&game) >= 2, "off to spots of their own");
+        assert_eq!(
+            game.on_script_orders().len(),
+            3,
+            "the computer does not gather them"
+        );
+        game.hunt(side);
+        assert!(
+            game.script_chickens.is_empty(),
+            "a new order is kept to instead"
+        );
+    }
+
+    #[test]
+    fn a_hunting_side_passes_over_what_the_computer_makes_no_threat_of_till_the_script_does() {
+        use mission::Battle;
+        let mut game = in_battle();
+        let hunter = on_side(&mut game, 1, 2);
+        at_war(&mut game, 2, 0);
+        let hunter = game.units[hunter].id;
+        let (x, z) = (game.units[0].x, game.units[0].z);
+        game.units.retain(|u| u.owner != 0);
+        let mcv = game.bring(0, 2, (x, z)).unwrap();
+        let target = |game: &Game| game.units.iter().find(|u| u.id == hunter).unwrap().target;
+        game.set_threat(2, 0);
+        game.hunt(2);
+        assert_eq!(target(&game), None, "no threat, not hunted");
+        game.set_threat(2, 5);
+        game.go_hunting(2, 0);
+        assert_eq!(target(&game), Some(units::Target::Unit(mcv)));
     }
 
     #[test]
@@ -8700,15 +8906,16 @@ mod tests {
     fn a_refinery_a_script_puts_down_brings_no_harvester_and_a_yard_it_brings_stands_dug_in() {
         use mission::Battle;
         let mut game = in_battle();
-        game.relate(1, 0, true);
+        let side = game.new_side();
+        at_war(&mut game, side, 0);
         let (x, z) = game.home;
-        let refinery = game.place(1, 3, (x + 400.0, z + 400.0), 0);
-        let yard = game.bring(1, 4, (x - 400.0, z + 400.0));
+        let refinery = game.place(side, 3, (x + 400.0, z + 400.0), 0);
+        let yard = game.bring(side, 4, (x - 400.0, z + 400.0));
         assert!(refinery.is_some() && yard.is_some());
         assert!(game.refineries_served.contains(&refinery.unwrap()));
         let yard = game.units.iter().find(|u| Some(u.id) == yard).unwrap();
         assert!(yard.deployed && yard.kind.is_building());
-        assert_eq!(game.buildings_left(1), 2);
+        assert_eq!(game.buildings_left(side), 2);
     }
 
     #[test]
@@ -8864,13 +9071,13 @@ mod tests {
         let mut game = in_battle();
         game.script = Some(Script::new(&[]));
         let side = game.new_side();
-        game.relate(side, 0, true);
+        at_war(&mut game, side, 0);
         let (x, z) = game.home;
         let sent = game.place(side, 2, (x + 1500.0, z + 1500.0), 0);
         let to = (x + 2500.0, z + 1500.0);
         game.ai_control(side);
         game.send(side, to);
-        assert!(game.ai_runs(1));
+        assert!(game.ai_runs(game.side_owner(side).unwrap().0));
         assert_eq!(game.on_script_orders(), [sent.unwrap()]);
     }
 
@@ -8881,18 +9088,19 @@ mod tests {
         game.script = Some(Script::new(&[]));
         let (waiting, run) = (game.new_side(), game.new_side());
         for side in [waiting, run] {
-            game.relate(side, 0, true);
+            at_war(&mut game, side, 0);
         }
         let (x, z) = game.home;
         let idle = game.place(waiting, 2, (x + 1500.0, z + 1500.0), 0).unwrap();
         let ruled = game.place(run, 2, (x + 1500.0, z + 1800.0), 0).unwrap();
         game.ai_control(run);
-        assert!(game.ai_runs(1), "the computer runs the owner of both");
-        assert_eq!(
-            game.on_script_orders(),
-            [idle],
-            "but not the side it was not given"
+        let owner = |side| game.side_owner(side).unwrap().0;
+        assert!(
+            game.ai_runs(owner(run)),
+            "the computer runs the side given it"
         );
+        assert!(!game.ai_runs(owner(waiting)), "but not the other");
+        assert_eq!(game.on_script_orders(), [idle]);
         assert!(!game.on_script_orders().contains(&ruled));
     }
 
@@ -8902,7 +9110,7 @@ mod tests {
         let mut game = in_battle();
         game.script = Some(Script::new(&[]));
         let side = game.new_side();
-        game.relate(side, 0, true);
+        at_war(&mut game, side, 0);
         let (x, z) = game.home;
         let near = game.place(side, 2, (x + 1500.0, z + 1500.0), 0).unwrap();
         let far = game.place(side, 2, (x + 1500.0, z + 1900.0), 0).unwrap();
@@ -8983,10 +9191,12 @@ mod tests {
         assert!(game.ai_runs(1), "without a script the opponents play");
         game.script = Some(Script::new(&[]));
         let side = game.new_side();
-        game.relate(side, 0, true);
-        assert!(!game.ai_runs(1));
+        at_war(&mut game, side, 0);
+        let owner = game.side_owner(side).unwrap().0;
+        assert!(!game.ai_runs(1) && !game.ai_runs(owner));
         game.ai_control(side);
-        assert!(game.ai_runs(1));
+        assert!(game.ai_runs(owner));
+        assert!(!game.ai_runs(1), "nor the opposing house's side with it");
     }
 
     #[test]
@@ -9029,7 +9239,7 @@ mod tests {
         use mission::Battle;
         let mut game = in_battle();
         let side = game.new_side();
-        game.relate(side, 0, true);
+        at_war(&mut game, side, 0);
         let (x, z) = game.home;
         let thing = game.bring(side, 2, (x + 500.0, z + 500.0));
         let unit = game.units.iter_mut().find(|u| Some(u.id) == thing).unwrap();
@@ -9087,8 +9297,8 @@ mod tests {
         use mission::Battle;
         let mut game = in_battle();
         let (hunter, quarry) = (game.new_side(), game.new_side());
-        game.relate(hunter, 0, true);
-        game.relate(quarry, hunter, true);
+        at_war(&mut game, hunter, 0);
+        at_war(&mut game, quarry, hunter);
         let (x, z) = game.home;
         let (fx, fz) = (x + 3000.0, z + 3000.0);
         let hunting = game.bring(hunter, 2, (fx, fz));
@@ -9157,10 +9367,11 @@ mod tests {
                 .map(|&id| game.units.iter().find(|u| u.id == id).unwrap().owner)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(owners(&game), [units::NEUTRAL; 2]);
+        let theirs = game.side_owner(side).unwrap().0;
+        assert_eq!(owners(&game), [theirs; 2]);
         // One of them alone, then all.
         game.change_side(Some(brought[0]), 0);
-        assert_eq!(owners(&game), [0, units::NEUTRAL]);
+        assert_eq!(owners(&game), [0, theirs]);
         assert_eq!(game.left(side), 1);
         game.hand_over(side, 0);
         assert_eq!(owners(&game), [0, 0]);
@@ -9178,12 +9389,13 @@ mod tests {
     fn buildings_a_script_brings_to_one_point_each_stand_on_their_own_squares_near_it() {
         use mission::Battle;
         let mut game = in_battle();
-        game.relate(1, 0, true);
+        let side = game.new_side();
+        at_war(&mut game, side, 0);
         let (x, z) = game.home;
         let at = (x + 600.0, z + 600.0);
         let brought: Vec<_> = [3, 4, 3, 4]
             .into_iter()
-            .filter_map(|kind| game.bring(1, kind, at))
+            .filter_map(|kind| game.bring(side, kind, at))
             .collect();
         assert_eq!(brought.len(), 4);
         let plots: Vec<_> = brought
@@ -9240,7 +9452,8 @@ mod tests {
     fn allies_need_not_be_beaten() {
         let mut game = in_battle();
         // Opponent 2 is on the player's side.
-        game.teams[2] = game.teams[0];
+        game.teams.set(0, 2, units::Stance::Friend);
+        game.teams.set(2, 0, units::Stance::Friend);
         let enemies = all_enemies(&game);
         assert!(!enemies.contains(&2));
         kill_owners(&mut game, &enemies);
@@ -9318,7 +9531,8 @@ mod tests {
     #[test]
     fn statistics_count_kills_and_losses_by_kind_but_not_allies() {
         let mut game = in_battle();
-        game.teams[2] = game.teams[0];
+        game.teams.set(0, 2, units::Stance::Friend);
+        game.teams.set(2, 0, units::Stance::Friend);
         // Its soldiers, and those its buildings let out as they go.
         let enemy_infantry = game
             .units
@@ -9559,8 +9773,9 @@ mod tests {
             (Role::Mcv, true),
             "a construction yard"
         );
-        let palace = game.units.iter().find(|u| u.owner == 1).unwrap();
+        let palace = game.units.iter().find(|u| u.owner != 0).unwrap();
         assert_eq!(palace.role, Role::Palace(Faction::Harkonnen));
+        assert!(units::are_enemies(&game.teams, 0, palace.owner));
         assert_eq!(game.units.len(), 2, "nothing but what the script puts down");
         assert_eq!(game.player_money(), 10_000);
         assert_eq!(game.take_mission_lines(), [642], "the Mentat's welcome");
@@ -9573,7 +9788,11 @@ mod tests {
                 .any(|u| u.owner == 0 && u.role == Role::Mcv && !u.deployed)
         );
         // The palace destroyed, the script declares the battle won.
-        let palace = game.units.iter().position(|u| u.owner == 1).unwrap();
+        let palace = game
+            .units
+            .iter()
+            .position(|u| matches!(u.role, Role::Palace(_)))
+            .unwrap();
         game.units[palace].alive = false;
         game.units.remove(palace);
         game.update(0.15);
@@ -10824,7 +11043,9 @@ mod tests {
             .iter()
             .find(|u| u.owner == 0 && !u.kind.is_building())
             .unwrap();
-        game.script_enemies.push((0, 2));
+        while game.script_sides < 2 {
+            mission::Battle::new_side(&mut game);
+        }
         let side = game.side_owner(2).unwrap();
         let what = (Role::TlContaminator, Faction::Harkonnen);
         let new = game.turn_out(host.id, what, 2, side).unwrap();
@@ -10844,10 +11065,12 @@ mod tests {
     #[test]
     fn a_unit_a_script_had_made_joins_the_side_it_was_made_for() {
         let mut game = in_battle();
-        let enemy = game.units.iter().find(|u| u.owner == 1).unwrap().id;
-        game.script_side_of.push((enemy, 3));
-        game.script_enemies.push((0, 3));
+        on_side(&mut game, 1, 3);
         let (owner, _) = game.side_owner(3).unwrap();
+        // Its owner's factories with it.
+        for unit in game.units.iter_mut().filter(|u| u.owner == 1) {
+            unit.owner = owner;
+        }
         let role = units::every_role()
             .find(|&role| units::start_making(&mut game.units, role, owner, None))
             .expect("a factory of the side's makes something");
@@ -15083,11 +15306,18 @@ mod tests {
         }
 
         let mut game = in_fog_battle();
-        game.teams[1] = game.teams[0];
+        game.teams.set(1, 0, units::Stance::Friend);
         game.update(0.01);
-        let ally = game.units.iter().find(|u| u.owner == 1).unwrap();
+        let ally = *game.units.iter().find(|u| u.owner == 1).unwrap();
+        assert_ne!(
+            game.sight_at(ally.x, ally.z),
+            Sight::Visible,
+            "a friend one way only shares nothing"
+        );
+        game.teams.set(0, 1, units::Stance::Friend);
+        game.update(0.01);
         assert_eq!(game.sight_at(ally.x, ally.z), Sight::Visible);
-        assert!(game.shows(ally));
+        assert!(game.shows(&ally));
     }
 
     #[test]

@@ -439,7 +439,10 @@ straight on without the disc, then starts its first battle on the original's map
   a hanged figure and the Harkonnen factory frigate of the first battle. The rest of the
   campaign maps' kinds (towns, trees, the Fremen camps' tents, other crates such as the
   Sardaukar's, which hold a unit) are left out, and battles without a script get none. The
-  two bytes after a square's column are not known; they run 0 to 3. A building stands with
+  two bytes after a square's column say whose a thing is, as GAME.EXE reads them (0x4e65c1):
+  0 the player's, 1 the first computer player's, 2 and 3 nobody's (its sides 15 and 14).
+  Barrels, wrecks and the like stay nobody's whatever the map says, though the Heighliner's
+  barrels are the computer's there. A building stands with
   its front row on its point and its squares running to one side, a construction yard to
   both; worked out from the first battle's yard and frigate and their walls.
 - **Mission scripts** of later battles are not run either: each is fought on the

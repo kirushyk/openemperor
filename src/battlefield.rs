@@ -268,17 +268,28 @@ fn parts(file: &[u8]) -> Option<Vec<(u32, &[u8])>> {
 }
 
 /// Something a map has standing on it from the start, as its `test.xbf` lists it: by the
-/// rules' name for it, the square it stands on, and which of four ways it faces, as a
-/// mission's script gives one.
+/// rules' name for it, the square it stands on, which of four ways it faces, as a mission's
+/// script gives one, and whose it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapObject {
     pub name: String,
     pub cell: (usize, usize),
     pub facing: i32,
+    pub owner: MapOwner,
+}
+
+/// Whose a map's object is, as GAME.EXE gives it out (0x4e65c1): the player's, the first
+/// computer player's, or nobody's; the map's number for it runs 0 to 3, and 2 and 3 are two
+/// sides of nobody's, 15 and 14.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapOwner {
+    Player,
+    Computer,
+    Nobody,
 }
 
 /// The objects a map's part lists: how many, then each one's name ending in a 0, its column
-/// in two bytes, two more not known, its row and its facing in four each.
+/// and whose it is in two bytes each, its row and its facing in four each.
 fn map_objects(part: &[u8]) -> Vec<MapObject> {
     let mut objects = Vec::new();
     let mut at = 4;
@@ -291,8 +302,10 @@ fn map_objects(part: &[u8]) -> Vec<MapObject> {
         };
         let name = String::from_utf8_lossy(&part[at..at + length]).into_owned();
         at += length + 1;
-        let (Some(column), Some(row), Some(facing)) = (
+        let (Some(column), Some(owner), Some(row), Some(facing)) = (
             part.get(at..at + 2)
+                .map(|b| u16::from_le_bytes([b[0], b[1]])),
+            part.get(at + 2..at + 4)
                 .map(|b| u16::from_le_bytes([b[0], b[1]])),
             u32_at(part, at + 4),
             u32_at(part, at + 8),
@@ -304,6 +317,11 @@ fn map_objects(part: &[u8]) -> Vec<MapObject> {
             name,
             cell: (usize::from(column), row as usize),
             facing: facing as i32,
+            owner: match owner {
+                0 => MapOwner::Player,
+                1 => MapOwner::Computer,
+                _ => MapOwner::Nobody,
+            },
         });
     }
     objects
@@ -1992,25 +2010,33 @@ mod tests {
     }
 
     #[test]
-    fn a_maps_objects_are_read_by_name_square_and_facing() {
-        let mut part = 2u32.to_le_bytes().to_vec();
-        for (name, column, row, facing) in
-            [("HKWall", 89u16, 27u32, 0u32), ("INBarrel2", 85, 15, 3)]
-        {
+    fn a_maps_objects_are_read_by_name_square_facing_and_owner() {
+        let mut part = 3u32.to_le_bytes().to_vec();
+        for (name, column, owner, row, facing) in [
+            ("HKWall", 89u16, 1u16, 27u32, 0u32),
+            ("INBarrel2", 85, 3, 15, 3),
+            ("ATFactoryFrigate", 51, 2, 66, 1),
+        ] {
             part.extend(name.as_bytes());
             part.push(0);
             part.extend(column.to_le_bytes());
-            part.extend(1u16.to_le_bytes());
+            part.extend(owner.to_le_bytes());
             part.extend(row.to_le_bytes());
             part.extend(facing.to_le_bytes());
         }
         let objects = map_objects(&part);
-        assert_eq!(objects.len(), 2);
+        assert_eq!(objects.len(), 3);
         assert_eq!(objects[1].name, "INBarrel2");
         assert_eq!((objects[1].cell, objects[1].facing), ((85, 15), 3));
+        let owners: Vec<_> = objects.iter().map(|o| o.owner).collect();
+        // The Atreides' Heighliner's frigates are nobody's, not the Atreides player's.
+        assert_eq!(
+            owners,
+            [MapOwner::Computer, MapOwner::Nobody, MapOwner::Nobody]
+        );
         assert_eq!(
             map_objects(&part[..part.len() - 3]).len(),
-            1,
+            2,
             "a cut-off one is left out"
         );
     }

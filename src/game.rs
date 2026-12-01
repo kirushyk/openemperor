@@ -5999,11 +5999,10 @@ impl Game {
     }
 
     /// Puts down what the battle's map has standing on it from the start, of what we know: its
-    /// walls, buildings and units, each the player's if of the player's house and the enemy's
-    /// if not; its barrels, wrecks and such, which are nobody's; and its crates.
+    /// walls, buildings and units, each whose the map says, the player's, the enemy's or
+    /// nobody's; its barrels, wrecks and such, which are nobody's; and its crates.
     fn place_map_objects(&mut self) {
         let terrain = battlefield::terrain(self.battle_map);
-        let player = self.faction_of(0);
         for object in terrain.objects() {
             let (column, row) = object.cell;
             let at = battlefield::grid_to_world(column as f32 + 0.5, row as f32 + 0.5);
@@ -6020,11 +6019,11 @@ impl Game {
             let Some((role, house)) = Role::named(&object.name) else {
                 continue;
             };
-            // A sub-house's, of no great house, is the enemy's.
-            let owner = match role {
+            let owner = match object.owner {
                 _ if role.is_incidental() => units::NEUTRAL,
-                Role::Extra(extra) if extra.house().is_none() => 1,
-                _ => usize::from(house != player),
+                battlefield::MapOwner::Player => 0,
+                battlefield::MapOwner::Computer => 1,
+                battlefield::MapOwner::Nobody => units::NEUTRAL,
             };
             let color = match self.stats_rows().get(owner) {
                 Some(row) => self.colour_of((role, house), row.color),

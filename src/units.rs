@@ -716,6 +716,66 @@ pub fn every_role() -> impl Iterator<Item = Role> {
         .chain((0..EXTRAS.len() as u8).map(|i| Role::Extra(Extra(i))))
 }
 
+/// The units GAME.EXE buys a territory battle's starting forces from (its
+/// AddStartingUnitsToWorld): each of the three houses' that the rules give a
+/// `ReinforcementValue`, by its rules name, with its `TechLevel` and that value.
+const STARTING_UNITS: [(&str, u32, i32); 27] = [
+    ("ATInfantry", 1, 1),
+    ("ATSniper", 2, 2),
+    ("ATTrike", 2, 5),
+    ("ATMongoose", 3, 6),
+    ("ATKindjal", 4, 3),
+    ("ATAPC", 4, 6),
+    ("ATRepairUnit", 5, 6),
+    ("ATMinotaurus", 5, 7),
+    ("ATSonicTank", 7, 10),
+    ("HKLightInf", 1, 1),
+    ("HKTrooper", 2, 2),
+    ("HKBuzzsaw", 2, 5),
+    ("HKAssault", 3, 6),
+    ("HKFlamer", 4, 3),
+    ("HKFlame", 4, 6),
+    ("HKMissile", 5, 7),
+    ("HKInkVine", 5, 7),
+    ("HKDevastator", 7, 10),
+    ("ORChemical", 1, 1),
+    ("ORAATrooper", 2, 2),
+    ("ORDustScout", 2, 5),
+    ("ORLaserTank", 3, 6),
+    ("ORMortar", 4, 3),
+    ("ORAPC", 4, 6),
+    ("ORSaboteur", 5, 6),
+    ("ORKobra", 5, 7),
+    ("ORDeviator", 7, 10),
+];
+
+/// The units a side of this house starts a territory's battle with, as GAME.EXE buys them
+/// for the worth the rules give it: each picked at random among the house's units up to its
+/// tech level and paid for with its `ReinforcementValue`, one that would take the worth left
+/// below -1 passed over, until none is left.
+pub fn starting_units(
+    house: Faction,
+    tech: u32,
+    mut worth: i32,
+    random: &mut u32,
+) -> Vec<(Role, Faction)> {
+    let offered: Vec<((Role, Faction), i32)> = STARTING_UNITS
+        .iter()
+        .filter(|&&(_, level, _)| level <= tech)
+        .filter_map(|&(name, _, value)| Some((Role::named(name)?, value)))
+        .filter(|&((_, of), _)| of == house)
+        .collect();
+    let mut bought = Vec::new();
+    while worth > 0 && !offered.is_empty() {
+        let (unit, value) = offered[crate::battlefield::xorshift(random) as usize % offered.len()];
+        if worth - value >= -1 {
+            worth -= value;
+            bought.push(unit);
+        }
+    }
+    bought
+}
+
 /// Who owns what is no side's, as a map's barrels and wrecks: no side's index, so nobody's
 /// friend or enemy. It is attacked only when ordered to.
 pub const NEUTRAL: usize = 15;
@@ -13469,6 +13529,31 @@ mod tests {
             "taking over"
         );
         assert!(!is_primary_of_several(&units, &units[first]), "alone now");
+    }
+
+    #[test]
+    fn a_sides_starting_units_are_its_houses_up_to_its_tech_bought_for_their_worth() {
+        for (name, _, _) in STARTING_UNITS {
+            assert!(Role::named(name).is_some(), "{name}");
+        }
+        let mut random = 7;
+        for _ in 0..50 {
+            let bought = starting_units(Faction::Atreides, 2, 20, &mut random);
+            let worth: i32 = bought
+                .iter()
+                .map(|&(role, house)| {
+                    assert_eq!(house, Faction::Atreides);
+                    match role {
+                        Role::AtInfantry => 1,
+                        Role::AtSniper => 2,
+                        Role::AtTrike => 5,
+                        other => panic!("{other:?} is past tech level 2"),
+                    }
+                })
+                .sum();
+            assert!((20..=21).contains(&worth), "{worth}");
+        }
+        assert!(starting_units(Faction::Ordos, 0, 5, &mut random).is_empty());
     }
 
     #[test]

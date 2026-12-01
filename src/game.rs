@@ -25,6 +25,13 @@ pub const MOVIE_SECONDS: f32 = 3.0;
 const OPENING_WAIT_SECONDS: f32 = 0.2;
 /// What the player and any opponents start with outside a skirmish, which sets its own.
 const DEFAULT_BATTLE_MONEY: i32 = 10000;
+/// What the starting units of the player's side in a territory's battle are worth, and of the
+/// enemy's: the rules' `UnitValueAttacker` and `UnitValueDefender`, which GAME.EXE gives by
+/// who is the player, not by who attacks.
+const UNIT_VALUE_ATTACKER: i32 = 20;
+const UNIT_VALUE_DEFENDER: i32 = 5;
+/// The highest tech level a side's starting units are bought up to, as GAME.EXE caps it.
+const MOST_TECH: u32 = 8;
 /// A selection smaller than this each way, at 1080 pixels tall, counts as a click.
 const CLICK_SLOP: f32 = 6.0;
 /// How near a click must land to a unit to pick it, at 1080 pixels tall.
@@ -5748,6 +5755,13 @@ impl Game {
         };
         let (house, phase) = (campaign.house, campaign.phase);
         let map = maps::by_id(&campaign.map_id(mission)).unwrap_or(0);
+        // In a battle for a territory, the house the player fights.
+        let enemy = match mission {
+            Mission::Attack(at) => campaign.owners.get(at).copied(),
+            Mission::Defend(_, by) => Some(by),
+            _ => None,
+        };
+        let tech = campaign.tech;
         self.mission = Some(mission);
         self.briefing = None;
         self.start_battle(map, Some(house), BattleKind::Campaign);
@@ -5767,13 +5781,82 @@ impl Game {
             _ => campaign::battle_script(house, mission),
         };
         if let Some(lines) = script {
-            self.start_script(lines);
+            self.clear_for_script();
+            if let Some(enemy) = enemy {
+                self.add_starting_forces(tech, [house, enemy]);
+            }
+            self.run_first_script(lines);
+        }
+    }
+
+    /// What GAME.EXE gives the player's side and the enemy's in a territory's battle, whether
+    /// the player attacks or defends, before its script first runs (its CreateGame and
+    /// AddStartingUnitsToWorld): the player an MCV; and each units of its house up to its tech
+    /// level, one above the campaign's, worth the rules' `UnitValueAttacker` for the player
+    /// and `UnitValueDefender` for the enemy, put down a little apart.
+    fn add_starting_forces(&mut self, tech: u32, houses: [Faction; 2]) {
+        let terrain = battlefield::terrain(self.battle_map);
+        for (owner, house) in houses.into_iter().enumerate() {
+            let player = owner == 0;
+            let color = self
+                .stats_rows()
+                .get(owner)
+                .map_or(TeamColor::Yellow, |row| row.color);
+            let (x, z) = crate::mission::Battle::base(self, owner as i32);
+            let worth = if player {
+                UNIT_VALUE_ATTACKER
+            } else {
+                UNIT_VALUE_DEFENDER
+            };
+            let tech = (tech + 1).min(MOST_TECH);
+            let put = |units: &mut Vec<Unit>, thing, at, id| {
+                units::put(
+                    units,
+                    terrain,
+                    at,
+                    thing,
+                    (owner, color),
+                    (false, None, units::Anchor::Nearest),
+                    id,
+                )
+            };
+            if player
+                && put(
+                    &mut self.units,
+                    (Role::Mcv, house),
+                    (x, z - 128.0),
+                    self.next_unit_id,
+                )
+                .is_some()
+            {
+                self.next_unit_id += 1;
+            }
+            for thing in units::starting_units(house, tech, worth, &mut self.script_random) {
+                // GAME.EXE spreads them up to 63 to either side along x.
+                let apart = (battlefield::xorshift(&mut self.script_random) % 127) as f32 - 63.0;
+                if put(
+                    &mut self.units,
+                    thing,
+                    (x + 128.0 + apart, z),
+                    self.next_unit_id,
+                )
+                .is_some()
+                {
+                    self.next_unit_id += 1;
+                }
+            }
         }
     }
 
     /// Starts the battle as its mission's script has it, in place of a base a side: the
     /// script puts down what each side has.
     fn start_script(&mut self, lines: &[Vec<Token>]) {
+        self.clear_for_script();
+        self.run_first_script(lines);
+    }
+
+    /// Clears the battle for a script to set it up: only what its map has standing stays.
+    fn clear_for_script(&mut self) {
         self.units.clear();
         self.next_unit_id = 0;
         self.script_updates = 0;
@@ -5800,6 +5883,10 @@ impl Game {
         // What the map has standing is there before the script first looks: its palace, say,
         // which a script wins on once it is gone.
         self.place_map_objects();
+    }
+
+    /// Runs a battle's script for the first time, and keeps it to run on.
+    fn run_first_script(&mut self, lines: &[Vec<Token>]) {
         let mut script = Script::new(lines);
         script.run(self);
         self.script = Some(script);
@@ -9412,6 +9499,25 @@ mod tests {
         game.update(LOADING_SECONDS);
         assert!(game.battle().is_some());
         assert_ne!(game.battle(), one, "the same battle again is another");
+    }
+
+    #[test]
+    fn a_territorys_battle_gives_the_player_an_mcv_and_units_whether_attacking_or_defending() {
+        let mut game = Game::new(1280.0, 800.0);
+        assert!(game.play_mission("ORP3D30TL"));
+        let mcvs = |game: &Game, owner| {
+            game.units
+                .iter()
+                .filter(|u| u.owner == owner && u.role == Role::Mcv)
+                .count()
+        };
+        assert_eq!(mcvs(&game, 0), 1, "defending");
+        assert_eq!(mcvs(&game, 1), 0, "not the enemy");
+        assert!(
+            game.units
+                .iter()
+                .any(|u| u.owner == 0 && u.kind != UnitKind::Building && u.role != Role::Mcv)
+        );
     }
 
     #[test]

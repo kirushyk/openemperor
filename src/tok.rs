@@ -11,8 +11,6 @@ const SPEECH: u8 = 0x83;
 const TIP: u8 = 0x84;
 /// From this number up a word is a keyword or an operator; below it, a function.
 const FIRST_KEYWORD: u16 = 128;
-/// What the number of a kind of unit or building is more than its place in the rules' lists.
-const FIRST_KIND: u16 = 111;
 
 /// One piece of a statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,8 +21,8 @@ pub enum Token {
     Keyword(u16),
     /// A variable, by its number.
     Variable(u16),
-    /// A kind of unit or building, by its place among the entries of the rules'
-    /// `[BuildingTypes]` and `[UnitTypes]` lists in the order of the file.
+    /// A kind of thing on the map, by its place among the entries of the rules' lists of such
+    /// things in the order of the file.
     Kind(u16),
     /// A line of speech, by its number.
     Speech(u16),
@@ -76,7 +74,7 @@ fn tokens(line: &[u8]) -> Vec<Token> {
                     WORD if n < FIRST_KEYWORD => Token::Function(n),
                     WORD => Token::Keyword(n),
                     VARIABLE => Token::Variable(n),
-                    KIND => Token::Kind(n.saturating_sub(FIRST_KIND)),
+                    KIND => Token::Kind(n),
                     SPEECH => Token::Speech(n),
                     _ => Token::Tip(n),
                 });
@@ -283,11 +281,21 @@ pub const NAMES: [&str; 181] = [
     "=",
 ];
 
-/// The lists of the rules whose entries the kinds of a script are, by their place.
-const KIND_LISTS: [&str; 2] = ["[BuildingTypes]", "[UnitTypes]"];
+/// The lists of the rules whose entries the kinds of a script are, by their place: those of
+/// the things on the map, as GAME.EXE numbers them.
+const KIND_LISTS: [&str; 8] = [
+    "[ExplosionTypes]",
+    "[SpiceMoundTypes]",
+    "[SplatTypes]",
+    "[CrateTypes]",
+    "[DebrisTypes]",
+    "[BulletTypes]",
+    "[BuildingTypes]",
+    "[UnitTypes]",
+];
 
-/// The kinds of the rules' lists of buildings and units, in the order of the file: the lists
-/// come several times, each adding to its own.
+/// The kinds of the rules' lists of things on the map, in the order of the file: the lists
+/// come several times, and each time count on from all that came before.
 pub fn kinds(rules: &str) -> Vec<String> {
     let mut listing = false;
     let mut kinds = Vec::new();
@@ -379,8 +387,8 @@ mod tests {
         assert!(read[1].is_empty(), "a blank line of the source");
         assert_eq!(read[2][0], Token::Keyword(139));
         assert_eq!(read[2][2], Token::Variable(0));
-        // 138 in the file: the 27th of the rules' lists, the Atreides construction yard.
-        assert_eq!(read[2][4], Token::Kind(27));
+        // 138: the rules' lists' entry 138, counting from 0, the Atreides construction yard.
+        assert_eq!(read[2][4], Token::Kind(138));
         assert_eq!(read[2].last(), Some(&Token::Text(",0,0,1)".to_string())));
         assert_eq!(read[3][0], Token::Function(45));
         assert_eq!(read[3][2], Token::Speech(642));
@@ -401,8 +409,8 @@ mod tests {
     #[test]
     fn kinds_are_the_rules_lists_entries_in_the_order_of_the_file() {
         assert_eq!(
-            kinds("[UnitTypes]\nA\n[Other]\nB\n[UnitTypes]\nC // c\n"),
-            ["A", "C"]
+            kinds("[UnitTypes]\nA\n[Other]\nB\n[BulletTypes]\nC // c\n[UnitTypes]\nD\n"),
+            ["A", "C", "D"]
         );
     }
 }

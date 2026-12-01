@@ -1012,7 +1012,7 @@ struct ExtraKind {
 }
 
 #[rustfmt::skip]
-const EXTRAS: [ExtraKind; 43] = [
+const EXTRAS: [ExtraKind; 44] = [
     ExtraKind { rules_name: "INYak", name: "Yak", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakHauder", name: "Yak Hauler", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakRider", name: "Yak Rider", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
@@ -1055,7 +1055,8 @@ const EXTRAS: [ExtraKind; 43] = [
     ExtraKind { rules_name: "TLINGreenhouse", name: "Greenhouse", kind: UnitKind::Building, house: None, incidental: true, health: 10.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 0.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (4, 4), roof: 80.0 },
     ExtraKind { rules_name: "TLScientist", name: "Tleilaxu Scientist", kind: UnitKind::Infantry, house: None, incidental: false, health: 700.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "TLTurret", name: "Tleilaxu Turret", kind: UnitKind::Tower, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::TowerGun, plot: (2, 2), roof: 80.0 },
-    ExtraKind { rules_name: "Whale", name: "Whale", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
+    ExtraKind { rules_name: "Whale", name: "Whale", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },    // Last, as a saved battle keeps an extra kind by its place here.
+    ExtraKind { rules_name: "DukeAchillus", name: "Duke Achillus", kind: UnitKind::Infantry, house: Some(Faction::Atreides), incidental: false, health: 3500.0, speed: 6.0, turn: 0.2, armour: Armour::Earplugs, view: 7.0, crushes: false, weapon: WeaponKind::Bullet, plot: (1, 1), roof: 80.0 },
 ];
 
 impl Extra {
@@ -4198,7 +4199,7 @@ impl Unit {
                 Some(7.0)
             }
             (Role::Extra(extra), _) => match extra.rules_name() {
-                "ATGeneral" => Some(9.0),
+                "ATGeneral" | "DukeAchillus" => Some(9.0),
                 "SMQuad" => Some(10.0),
                 _ => None,
             },

@@ -387,7 +387,7 @@ const fn look(
 }
 
 #[rustfmt::skip]
-const GUN_LOOKS: [GunLook; 50] = [
+const GUN_LOOKS: [GunLook; 51] = [
     look("HKGunTurret", None, MUZZLE3, None, MG_HIT),
     look("ATPillBox", None, None, None, MG_HIT),
     look("ATRocketTurret", None, MUZZLE3, MISSILE, MISSILE_HIT),
@@ -407,6 +407,7 @@ const GUN_LOOKS: [GunLook; 50] = [
     look("ORMortar", None, None, Some("Bullets\\mortarshell.xbf"), None),
     look("ORAATrooper", None, MUZZLE2, MISSILE, MISSILE_HIT),
     look("ATGeneral", None, None, None, MG_HIT),
+    look("DukeAchillus", None, None, None, MG_HIT),
     look("IMGeneral", None, None, None, SHELL_HIT),
     look("ATMilitia", None, SMALL_MUZZLE, None, MG_HIT),
     look("HKDevastator", Some(WeaponKind::Rockets), MUZZLE2, MISSILE, MISSILE_HIT),
@@ -865,6 +866,8 @@ const EXTRAS: &[(&str, &str)] = &[
     ("TLScientist", "Units\\tl_scientist_h0.xbf"),
     ("TLTurret", "Buildings\\tl_turret_h0.xbf"),
     ("Whale", "Buildings\\cn_in_whale_h0.xbf"),
+    // The art gives the Duke the Atreides general's model.
+    ("DukeAchillus", "Units\\at_general_h0.xbf"),
 ];
 
 const SCENERY: &[(&str, &str)] = &[

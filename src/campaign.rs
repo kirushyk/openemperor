@@ -1569,7 +1569,8 @@ pub(crate) mod tests {
             .unwrap()
             .1;
         assert_eq!(script.len(), 754);
-        assert_eq!(data.kinds[27], "ATConYard");
+        assert_eq!(data.kinds[138], "ATConYard");
+        assert_eq!(data.kinds[390], "DukeAchillus");
         // Run on its own, the script puts down both bases at once and the Mentat speaks first;
         // the units it brings at its 49th update are a gift to a co-op game's second player,
         // and this is no co-op game.

@@ -317,6 +317,9 @@ pub enum WeaponKind {
     /// A sonic wave, the sonic tank's and the Fedaykin's: `Continuous`, it flies straight to
     /// its range and hurts everyone it passes through.
     Sonic,
+    /// The Ix and Guild megacannons' plasma, `IXPlasma_B` and `GUPlasma_B`: lobbed, bursting
+    /// wide and burning what it bursts on.
+    MegaPlasma,
     /// Carries nothing.
     Unarmed,
 }
@@ -344,6 +347,9 @@ impl WeaponKind {
             WeaponKind::Deviate => 8.0,
             WeaponKind::Sonic => 10.0,
             WeaponKind::Leech => 7.0,
+            // Its shell reaches 255 tiles, all the map; a megacannon goes for what is within its
+            // own `ViewRange`, our towers not sharing their side's sight.
+            WeaponKind::MegaPlasma => 10.0,
             // The original's repair vehicle reaches only what comes to it.
             WeaponKind::Repair => return 135.8,
             WeaponKind::Bomb | WeaponKind::Unarmed => 0.0,
@@ -366,6 +372,7 @@ impl WeaponKind {
             | WeaponKind::PostGun
             | WeaponKind::Cistern
             | WeaponKind::Plasma
+            | WeaponKind::MegaPlasma
             | WeaponKind::Laser
             | WeaponKind::Cannon => altitude <= 0.0,
             WeaponKind::Flame | WeaponKind::Gas => altitude <= SPRAY_CEILING,
@@ -451,6 +458,7 @@ impl WeaponKind {
             WeaponKind::Deviate => 6.0,
             WeaponKind::Sonic => 45.0 / UPDATES_PER_SECOND,
             WeaponKind::Leech => 30.0 / UPDATES_PER_SECOND,
+            WeaponKind::MegaPlasma => 100.0 / UPDATES_PER_SECOND,
             WeaponKind::Bomb | WeaponKind::Unarmed => RETARGET_SECONDS,
         }
     }
@@ -470,6 +478,7 @@ impl WeaponKind {
             | WeaponKind::TowerRockets
             | WeaponKind::Plasma
             | WeaponKind::Sonic
+            | WeaponKind::MegaPlasma
             | WeaponKind::Bomb => Wound::BlownUp,
             _ => Wound::Shot,
         }
@@ -508,6 +517,11 @@ impl WeaponKind {
             WeaponKind::Sonic => Bullet::new(900, Sound, 45).flies(20.0, 0.0).friendly(50),
             // `Leech_B`'s `Damage` is what it does to what it cannot feed on.
             WeaponKind::Leech => Bullet::new(100, Whole, 30),
+            // Its `ReduceDamageWithDistance = False`: as strong at the burst's edge.
+            WeaponKind::MegaPlasma => Bullet::new(3000, Flame, 100)
+                .bursts(160.0)
+                .even()
+                .friendly(50),
             WeaponKind::Repair | WeaponKind::Unarmed => Bullet::new(0, Whole, 30),
         }
     }
@@ -784,6 +798,11 @@ pub fn lob_of(unit: &Unit) -> Option<Lob> {
         (Role::OrGasTurret, WeaponKind::Cistern) => (14.0, -50.0, 50.0),
         // Its `TLLeechGun` fires `Leech_B`.
         (Role::TlLeech, WeaponKind::Leech) => (7.0, -90.0, 90.0),
+        // The megacannons' `IXMegaTurretGun` and `GUMegaTurretGun`, their plasma's `MaxRange`.
+        (Role::Extra(extra), WeaponKind::MegaPlasma) if extra.rules_name() == "GUMegaCannon" => {
+            (255.0, 50.0, 90.0)
+        }
+        (_, WeaponKind::MegaPlasma) => (255.0, 10.0, 90.0),
         _ => return None,
     };
     Some(Lob {
@@ -2901,7 +2920,8 @@ impl Combat {
             | WeaponKind::Bombard
             | WeaponKind::Siege
             | WeaponKind::Cistern
-            | WeaponKind::Leech => {
+            | WeaponKind::Leech
+            | WeaponKind::MegaPlasma => {
                 let flat = (to.0 - from.0).hypot(to.2 - from.2);
                 // What is lobbed out of its reach is not fired at all.
                 let flight = match lob_of(&units[i]) {
@@ -3986,7 +4006,7 @@ fn turn_towards(from: Point, to: Point, most: f32) -> Point {
 // What of this goes into a saved game: see `crate::save`.
 crate::save::saved! {
     enum Superweapon { AtHawkWeapon, HkDeathHand, OrBeamWeapon }
-    enum WeaponKind { Bullet, Missile, Laser, Mortar, Rockets, HeavyRockets, Bombard, Siege, Sniper, Pistol, Cannon, AutoGun, AirMissile, Flame, Gas, TowerRockets, PostGun, TowerGun, Cistern, RapidLaser, Plasma, Bomb, Repair, Deviate, Leech, Sonic, Unarmed }
+    enum WeaponKind { Bullet, Missile, Laser, Mortar, Rockets, HeavyRockets, Bombard, Siege, Sniper, Pistol, Cannon, AutoGun, AirMissile, Flame, Gas, TowerRockets, PostGun, TowerGun, Cistern, RapidLaser, Plasma, Bomb, Repair, Deviate, Leech, Sonic, MegaPlasma, Unarmed }
     struct Shooter { id, owner, color, power, bullet, gun }
     enum Warhead { Lmg, Hmg, Cal50, Gun80mm, Flame, Howitzer, Heat, AntiAir, HeatAir, HeatInf, Laser, PopUp, DevPlasma, DevRocket, Deviate, Sound, Stab, Death, DeathHandSplat, Whole }
     struct Bullet { damage, warhead, reload, speed, turn, homing_delay, blast, falls_off, friendly, laser }
@@ -6184,6 +6204,35 @@ mod tests {
             "facing west: {}",
             units[0].heading
         );
+    }
+
+    #[test]
+    fn the_ix_and_guild_megacannons_lob_plasma_that_burns_all_round_where_it_lands() {
+        for name in ["IXMegaCannon", "GUMegaCannon"] {
+            let (role, _) = Role::named(name).unwrap();
+            let cannon = as_role(role, 0.0, 2715.0);
+            assert_eq!(cannon.weapon, WeaponKind::MegaPlasma, "{name}");
+            let near = target_at(8.0 * CELL_SIDE, 2715.0);
+            let mut beside = target_at(8.0 * CELL_SIDE, 2715.0 + 120.0);
+            beside.id = 3;
+            let far = {
+                let mut far = target_at(0.0, 2715.0 - 12.0 * CELL_SIDE);
+                far.id = 4;
+                far
+            };
+            let mut units = [cannon, near, beside, far];
+            let mut combat = Combat::default();
+            // Its shell is sped for 255 tiles, so one this near goes nearly straight up and
+            // comes down some seven seconds later.
+            run(&mut combat, &mut units, 6.0);
+            assert!(units[1].alive, "{name}: still in the air");
+            run(&mut combat, &mut units, 6.0);
+            assert!(!units[1].alive, "{name}: its target");
+            assert!(!units[2].alive, "{name}: and who stood within its burst");
+            assert!(units[3].alive, "{name}: past its sight, left alone");
+        }
+        let flying = 100.0;
+        assert!(!WeaponKind::MegaPlasma.can_target(flying));
     }
 
     #[test]

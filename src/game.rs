@@ -17783,6 +17783,20 @@ mod tests {
     }
 
     #[test]
+    fn the_console_adds_the_guild_flyer_no_map_puts_down() {
+        let mut game = in_battle();
+        let (x, y) = buildable_spot_on_screen(&mut game);
+        let flyer = Role::named("GUScavenger").unwrap().0;
+        assert_eq!(flyer.kind(), UnitKind::Aircraft);
+        game.handle(Event::KeyDown(Key::Char('~')));
+        type_into(&mut game, "add guscavenger");
+        game.handle(Event::KeyDown(Key::Enter));
+        click_at(&mut game, x, y);
+        let added = game.units.iter().find(|u| u.role == flyer && u.owner == 0);
+        assert_eq!(added.map(|u| u.health), Some(2000.0), "the rules' health");
+    }
+
+    #[test]
     fn exit_in_the_console_quits() {
         let mut game = in_battle();
         game.handle(Event::KeyDown(Key::Char('~')));

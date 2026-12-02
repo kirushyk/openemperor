@@ -1026,7 +1026,7 @@ struct ExtraKind {
 }
 
 #[rustfmt::skip]
-const EXTRAS: [ExtraKind; 44] = [
+const EXTRAS: [ExtraKind; 45] = [
     ExtraKind { rules_name: "INYak", name: "Yak", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakHauder", name: "Yak Hauler", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakRider", name: "Yak Rider", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
@@ -1071,6 +1071,8 @@ const EXTRAS: [ExtraKind; 44] = [
     ExtraKind { rules_name: "TLTurret", name: "Tleilaxu Turret", kind: UnitKind::Tower, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::TowerGun, plot: (2, 2), roof: 80.0 },
     ExtraKind { rules_name: "Whale", name: "Whale", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },    // Last, as a saved battle keeps an extra kind by its place here.
     ExtraKind { rules_name: "DukeAchillus", name: "Duke Achillus", kind: UnitKind::Infantry, house: Some(Faction::Atreides), incidental: false, health: 3500.0, speed: 6.0, turn: 0.2, armour: Armour::Earplugs, view: 7.0, crushes: false, weapon: WeaponKind::Bullet, plot: (1, 1), roof: 80.0 },
+    // Put down by no map or script, but there for the console's `add`.
+    ExtraKind { rules_name: "GUScavenger", name: "Guild Flyer", kind: UnitKind::Aircraft, house: None, incidental: false, health: 2000.0, speed: 20.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
 ];
 
 impl Extra {
@@ -3598,7 +3600,7 @@ const FIGURES: [(&str, Option<i32>, Option<u32>, Option<u32>); 106] = [
 ];
 
 /// The rules' `Debris` of every kind of ours that has one, by the rules' name for it.
-const DEBRIS: [(&str, Debris); 167] = [
+const DEBRIS: [(&str, Debris); 168] = [
     ("AKINDrKynes", Debris::Small),
     ("AKINNoddingDonkey", Debris::Small),
     ("AKINhungfigure", Debris::Small),
@@ -3652,6 +3654,7 @@ const DEBRIS: [(&str, Debris); 167] = [
     ("GUNIAP", Debris::Medium),
     ("GUPalace", Debris::Large),
     ("GURefinery", Debris::Large),
+    ("GUScavenger", Debris::Large),
     ("GUWormhead", Debris::Small),
     ("GUbubble", Debris::Small),
     ("GUpyramid", Debris::Small),

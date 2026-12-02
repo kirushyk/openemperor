@@ -878,6 +878,7 @@ const EXTRAS: &[(&str, &str)] = &[
     ("BeaconFlare", "Buildings\\beaconflare_h0.xbf"),
     ("FakeHarvester", "Units\\g_harvester_h0.xbf"),
     ("GURefinery", "Buildings\\gu_refinery_h0.xbf"),
+    ("GUScavenger", "Units\\G_Scavenger_H0.xbf"),
     ("GUWormhead", "Buildings\\gu_wormhead_h0.xbf"),
     ("GUbubble", "Buildings\\gu_bubble_h0.xbf"),
     ("Guglasstank", "Buildings\\gu_glasstank_h0.xbf"),

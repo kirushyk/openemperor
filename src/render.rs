@@ -84,6 +84,7 @@ const DIM: Color = [0.0, 0.0, 0.0, 0.6];
 const INK: Color = [0.05, 0.05, 0.08, 1.0];
 const WINDOW: Color = [0.07, 0.07, 0.10, 0.78];
 const CHAT_BACKING: Color = [0.0, 0.0, 0.0, 0.45];
+const CONSOLE_BACKING: Color = [0.0, 0.0, 0.0, 0.6];
 const SELECTED_RING: Color = [0.35, 1.0, 0.45, 1.0];
 pub const ORDER_LINE: Color = [0.35, 1.0, 0.45, 0.85];
 pub const ATTACK_LINE: Color = [1.0, 0.2, 0.15, 0.85];
@@ -1155,6 +1156,9 @@ fn canvas_of(game: &Game) -> Canvas {
 
     if let Some(tip) = game.tip() {
         draw_tip(&mut canvas, game, tip);
+    }
+    if game.console.open {
+        draw_console(&mut canvas, game);
     }
     let look = game.cursor_look();
     let cursor_drawn = canvas.vertices.len();
@@ -4940,6 +4944,29 @@ fn draw_starport_cell(canvas: &mut Canvas, game: &Game, cell: Button, entry: Ent
             canvas.text_centered(&below, cx, cy + 12.0 * s, px, TEXT);
         }
         _ => canvas.text_centered("Cancel", cx, cy, px, TEXT),
+    }
+}
+
+/// The console over the screen's upper half, see-through: the line being typed at its
+/// bottom, and above it what was typed and answered before, as many as fit.
+fn draw_console(canvas: &mut Canvas, game: &Game) {
+    let px = chat_px(game);
+    canvas.rect(
+        0.0,
+        0.0,
+        game.width,
+        hud::console_bottom(game.height),
+        CONSOLE_BACKING,
+    );
+    let typing = format!("> {}_", game.console.line);
+    let lines =
+        std::iter::once(typing.as_str()).chain(game.console.lines.iter().rev().map(String::as_str));
+    for (up, text) in lines.enumerate() {
+        let (x, cy) = hud::console_line(up, game.height);
+        if cy < font::CAP_HEIGHT * px {
+            break;
+        }
+        canvas.text_left(text, x, cy, px, TEXT);
     }
 }
 

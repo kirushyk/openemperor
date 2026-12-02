@@ -497,7 +497,38 @@ pub enum ClickMode {
     /// Adds a waypoint there to the route the selected are sent along, with the waypoint
     /// button down.
     Route,
+    /// Puts one of this kind and house there for this owner, a construction yard dug in, as
+    /// the console's `add` asks, until it is called off.
+    Put {
+        role: Role,
+        house: Faction,
+        owner: usize,
+        dug_in: bool,
+    },
 }
+
+/// The console `~` opens over the top of the screen: the line being typed, and what was
+/// typed into it and answered before.
+#[derive(Debug, Default)]
+pub struct Console {
+    pub open: bool,
+    pub line: String,
+    pub lines: Vec<String>,
+}
+
+/// What the console's `help` answers.
+const CONSOLE_HELP: [&str; 4] = [
+    "add NAME [SIDE]: puts one of the rules' NAME where the map is clicked, for SIDE",
+    "  (0 the player, 1 the first opponent...); right click or Escape stops",
+    "exit: quits the game",
+    "Tab completes a command or a name, or lists those that fit",
+];
+
+/// The console's commands, for Tab to complete.
+const CONSOLE_COMMANDS: [&str; 3] = ["add", "exit", "help"];
+
+/// How many names Tab lists on each of the console's lines.
+const CONSOLE_NAMES_A_LINE: usize = 6;
 
 /// Units sent along a route of waypoints: who they are, and the waypoints still ahead of
 /// the one they are on their way to.
@@ -3096,6 +3127,7 @@ pub struct Game {
     /// The buildings the original's rules leave commented out that the command line asks to
     /// be buildable: the large windtrap, the smelter or both.
     pub cut_buildings: Vec<Role>,
+    pub console: Console,
     pub name_focused: bool,
     pub dropdown_open: bool,
     /// The folder of maps the open dropdown shows, and how many columns on it is scrolled.
@@ -3327,6 +3359,7 @@ impl Game {
             faction: None,
             skirmish: SkirmishConfig::default(),
             cut_buildings: Vec::new(),
+            console: Console::default(),
             name_focused: false,
             dropdown_open: false,
             map_folder: MapFolder::Skirmish,
@@ -4951,6 +4984,7 @@ impl Game {
         match self.click_mode {
             Some(ClickMode::Sell) => return CursorLook::Sell,
             Some(ClickMode::Repair) => return CursorLook::Repair,
+            Some(ClickMode::Put { .. }) => return CursorLook::Carry,
             Some(ClickMode::Route) if self.would_go_here() => return CursorLook::March,
             Some(ClickMode::March) if self.would_go_here() => return CursorLook::March,
             _ => {}
@@ -5296,6 +5330,17 @@ impl Game {
         }
         if self.click_mode == Some(ClickMode::Route) {
             self.click_waypoint();
+            self.selection_anchor = None;
+            return;
+        }
+        if let Some(ClickMode::Put {
+            role,
+            house,
+            owner,
+            dug_in,
+        }) = self.click_mode
+        {
+            self.put_here((role, house), owner, dug_in);
             self.selection_anchor = None;
             return;
         }
@@ -6511,6 +6556,148 @@ impl Game {
         }
     }
 
+    /// A key pressed with the console open, or the one that opens it.
+    fn console_key(&mut self, key: Key) {
+        match key {
+            Key::Char('~' | '`') => self.console.open = !self.console.open,
+            Key::Escape => self.console.open = false,
+            Key::Backspace => {
+                self.console.line.pop();
+            }
+            Key::Enter => {
+                let line = std::mem::take(&mut self.console.line);
+                self.run_command(&line);
+            }
+            Key::Char(c) => self.console.line.push(c),
+            Key::Tab => self.complete(),
+            Key::Pause | Key::Other => {}
+        }
+    }
+
+    /// Completes the console's last word, a command or what `add` puts, as far as all that
+    /// fit it agree; when that adds nothing, lists them.
+    fn complete(&mut self) {
+        let line = &self.console.line;
+        let (before, word) = line.split_at(line.rfind(' ').map_or(0, |at| at + 1));
+        let choices = match before.split_whitespace().collect::<Vec<_>>()[..] {
+            [] => CONSOLE_COMMANDS.map(String::from).to_vec(),
+            ["add"] => units::rules_names(),
+            _ => Vec::new(),
+        };
+        let word = word.to_ascii_lowercase();
+        let fitting: Vec<&String> = choices
+            .iter()
+            .filter(|choice| choice.to_ascii_lowercase().starts_with(&word))
+            .collect();
+        let Some(first) = fitting.first() else {
+            return;
+        };
+        let agreed = (0..=first.len())
+            .rev()
+            .find(|&len| {
+                fitting.iter().all(|choice| {
+                    choice
+                        .get(..len)
+                        .is_some_and(|start| start.eq_ignore_ascii_case(&first[..len]))
+                })
+            })
+            .unwrap_or(0);
+        if fitting.len() == 1 {
+            self.console.line = format!("{before}{first} ");
+        } else if agreed > word.len() {
+            self.console.line = format!("{before}{}", &first[..agreed]);
+        } else {
+            let listed = fitting.chunks(CONSOLE_NAMES_A_LINE).map(|names| {
+                names
+                    .iter()
+                    .map(|name| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            });
+            self.console.lines.extend(listed);
+        }
+    }
+
+    /// Does what a line typed into the console says, and writes it and the answer there.
+    fn run_command(&mut self, line: &str) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.is_empty() {
+            return;
+        }
+        self.console.lines.push(format!("> {line}"));
+        let answer = match words[..] {
+            ["exit"] => {
+                self.quit = true;
+                return;
+            }
+            ["help"] => CONSOLE_HELP.map(String::from).to_vec(),
+            ["add", name] => vec![self.ask_to_put(name, 0)],
+            ["add", name, side] => match side.parse() {
+                Ok(side) => vec![self.ask_to_put(name, side)],
+                Err(_) => vec![format!("{side} is not a side's number")],
+            },
+            _ => vec![format!("Unknown command: {}; help lists them", words[0])],
+        };
+        self.console.lines.extend(answer);
+    }
+
+    /// Readies the next click on the map to put one of the rules' `name` there for this side,
+    /// and says what it did.
+    fn ask_to_put(&mut self, name: &str, owner: usize) -> String {
+        if self.screen != Screen::InGame {
+            return "Only in a battle".to_string();
+        }
+        // Typed in any case, as the rules write it.
+        let name = units::rules_names()
+            .into_iter()
+            .find(|known| known.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| name.to_string());
+        let Some((role, house)) = Role::named(&name) else {
+            return format!("Nothing is called {name}");
+        };
+        let sides = self.stats_rows().len();
+        if owner >= sides {
+            return format!("There is no side {owner}: 0 to {}", sides - 1);
+        }
+        let dug_in = role == Role::Mcv
+            && name
+                .to_ascii_lowercase()
+                .ends_with(&CONSTRUCTION_YARD.to_ascii_lowercase());
+        self.click_mode = Some(ClickMode::Put {
+            role,
+            house,
+            owner,
+            dug_in,
+        });
+        format!(
+            "Click on the map to put a {}; right click or Escape stops",
+            role.rules_section(house)
+        )
+    }
+
+    /// Puts one of this kind for this owner on the land under the cursor, or at the free
+    /// place nearest it.
+    fn put_here(&mut self, (role, house): (Role, Faction), owner: usize, dug_in: bool) {
+        let side = self.stats_rows().get(owner).map(|row| row.color);
+        let (Some(at), Some(side)) = (self.land_under_cursor(), side) else {
+            return;
+        };
+        let color = self.colour_of((role, house), side);
+        let terrain = battlefield::terrain(self.battle_map);
+        let placed = units::put(
+            &mut self.units,
+            terrain,
+            at,
+            (role, house),
+            (owner, color),
+            (dug_in, None, units::Anchor::Nearest),
+            self.next_unit_id,
+        );
+        if placed.is_some() {
+            self.next_unit_id += 1;
+        }
+    }
+
     /// Progress of the dummy loading screen, 0 to 1.
     pub fn loading_progress(&self) -> f32 {
         (self.screen_elapsed / LOADING_SECONDS).min(1.0)
@@ -7025,6 +7212,15 @@ impl Game {
     }
 
     fn handle_event(&mut self, event: Event) {
+        // The console takes every key while it is open; the number row's too.
+        match event {
+            Event::KeyDown(key) if self.console.open || matches!(key, Key::Char('~' | '`')) => {
+                self.console_key(key);
+                return;
+            }
+            Event::NumberKey(..) if self.console.open => return,
+            _ => {}
+        }
         // While a script's scene plays the battle takes no orders, as its `DisableUI` has it:
         // the cursor only moves, and Escape still brings up the menu.
         let watching = self.screen == Screen::InGame && self.scene_playing;
@@ -7719,7 +7915,7 @@ battle_state! {
     ],
     not: [
         screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
-        cut_buildings, name_focused, dropdown_open, map_folder, map_scroll, color_open, focused,
+        cut_buildings, console, name_focused, dropdown_open, map_folder, map_scroll, color_open, focused,
         key_paused, stats_open, minimap_dragging, reply, last_pick, placing_press, wall_start,
         aiming_strike, click_mode, speeches, last_said, selection_anchor, press_point,
         scrolled_since_press, menu_seconds, movie_playing, control_held, battles_begun,
@@ -17405,6 +17601,113 @@ mod tests {
         assert!(game.camera.zoom < usual.zoom, "it starts out far");
         settle_zoom(&mut game);
         assert_eq!((game.camera.zoom, game.camera.yaw), (usual.zoom, usual.yaw));
+    }
+
+    fn type_into(game: &mut Game, text: &str) {
+        for c in text.chars() {
+            game.handle(Event::KeyDown(Key::Char(c)));
+        }
+    }
+
+    #[test]
+    fn the_console_opens_with_a_tilde_takes_the_keys_and_closes_again() {
+        let mut game = in_battle();
+        game.handle(Event::KeyDown(Key::Char('~')));
+        assert!(game.console.open);
+        type_into(&mut game, "adds");
+        game.handle(Event::KeyDown(Key::Backspace));
+        game.handle(Event::KeyDown(Key::Tab));
+        game.handle(Event::NumberKey(1, None));
+        assert_eq!(
+            game.console.line, "add ",
+            "the s taken off, the word completed"
+        );
+        assert!(!game.stats_open, "Tab stays in the console");
+        game.handle(Event::KeyDown(Key::Char('`')));
+        assert!(!game.console.open);
+        assert_eq!(game.console.line, "add ", "kept for when it opens again");
+        game.handle(Event::KeyDown(Key::Tab));
+        assert!(game.stats_open, "the game has its keys back");
+    }
+
+    #[test]
+    fn tab_completes_what_add_puts_or_lists_what_fits() {
+        let mut game = in_battle();
+        game.handle(Event::KeyDown(Key::Char('~')));
+        type_into(&mut game, "add hkdev");
+        game.handle(Event::KeyDown(Key::Tab));
+        assert_eq!(game.console.line, "add HKDevastator ");
+        game.console.line = "add AT".to_string();
+        let before = game.console.lines.len();
+        game.handle(Event::KeyDown(Key::Tab));
+        assert_eq!(game.console.line, "add AT", "too many fit to go further");
+        let listed = game.console.lines[before..].join("  ");
+        assert!(listed.contains("ATSonicTank") && listed.contains("ATConYard"));
+        assert!(!listed.contains("HKDevastator"));
+    }
+
+    #[test]
+    fn add_puts_one_where_the_map_is_clicked_until_called_off() {
+        let mut game = in_battle();
+        let (x, y) = buildable_spot_on_screen(&mut game);
+        let count = |game: &Game, role, owner| {
+            game.units
+                .iter()
+                .filter(|u| u.role == role && u.owner == owner)
+                .count()
+        };
+        let devastators = count(&game, Role::HkDevastator, 1);
+        game.handle(Event::KeyDown(Key::Char('~')));
+        type_into(&mut game, "add hkdevastator 1");
+        game.handle(Event::KeyDown(Key::Enter));
+        assert!(game.console.line.is_empty());
+        click_at(&mut game, x, y);
+        click_at(&mut game, x, y);
+        assert_eq!(count(&game, Role::HkDevastator, 1), devastators + 2);
+        game.handle(Event::RightDown);
+        click_at(&mut game, x, y);
+        assert_eq!(count(&game, Role::HkDevastator, 1), devastators + 2);
+
+        let barracks = count(&game, Role::Barracks, 0);
+        type_into(&mut game, "add ORBarracks");
+        game.handle(Event::KeyDown(Key::Enter));
+        click_at(&mut game, x, y);
+        assert_eq!(count(&game, Role::Barracks, 0), barracks + 1);
+        let built = game.units.last().unwrap();
+        assert_eq!(built.house, Faction::Ordos);
+
+        type_into(&mut game, "add Nothing");
+        game.handle(Event::KeyDown(Key::Enter));
+        assert_eq!(
+            game.console.lines.last().unwrap(),
+            "Nothing is called Nothing"
+        );
+        type_into(&mut game, "add HKDevastator 9");
+        game.handle(Event::KeyDown(Key::Enter));
+        assert!(
+            game.console
+                .lines
+                .last()
+                .unwrap()
+                .starts_with("There is no side 9")
+        );
+    }
+
+    #[test]
+    fn exit_in_the_console_quits() {
+        let mut game = in_battle();
+        game.handle(Event::KeyDown(Key::Char('~')));
+        type_into(&mut game, "exit");
+        assert!(!game.quit);
+        game.handle(Event::KeyDown(Key::Enter));
+        assert!(game.quit);
+    }
+
+    #[test]
+    fn every_name_tab_offers_is_one_add_knows() {
+        let names = units::rules_names();
+        assert!(names.len() > 150);
+        assert!(names.iter().all(|name| Role::named(name).is_some()));
     }
 
     fn click_at(game: &mut Game, x: f32, y: f32) {

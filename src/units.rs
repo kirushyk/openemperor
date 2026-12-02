@@ -792,13 +792,25 @@ const ALL_ROLES: [Role; 74] = [
 ];
 
 /// Every kind there is: our roles, the props and scenery, and the extras.
-#[cfg(test)]
 pub fn every_role() -> impl Iterator<Item = Role> {
     ALL_ROLES
         .into_iter()
         .chain(Prop::ALL.into_iter().map(Role::Prop))
         .chain((0..SCENERY.len() as u8).map(|i| Role::Prop(Prop::Scenery(Scenery(i)))))
         .chain((0..EXTRAS.len() as u8).map(|i| Role::Extra(Extra(i))))
+}
+
+/// Every name `Role::named` knows a kind by, as the rules write it, sorted, each once: a kind
+/// each house has under each house's.
+pub fn rules_names() -> Vec<String> {
+    const HOUSES: [Faction; 3] = [Faction::Atreides, Faction::Harkonnen, Faction::Ordos];
+    let mut names: Vec<String> = every_role()
+        .flat_map(|role| HOUSES.map(|house| role.rules_section(house)))
+        .filter(|name| Role::named(name).is_some())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// The units GAME.EXE buys a territory battle's starting forces from (its

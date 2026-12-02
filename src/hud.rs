@@ -205,6 +205,21 @@ pub fn chat_line(line: usize, height: f32) -> (f32, f32) {
     (MARGIN * s, (MARGIN + 12.0 + line as f32 * 26.0) * s)
 }
 
+/// How far down the screen the open console reaches: its upper half.
+pub fn console_bottom(height: f32) -> f32 {
+    height / 2.0
+}
+
+/// The left end and vertical center of a console line, counting up from the one being typed
+/// at the bottom, 0.
+pub fn console_line(up: usize, height: f32) -> (f32, f32) {
+    let s = ui_scale(height);
+    (
+        MARGIN * s,
+        console_bottom(height) - (MARGIN + up as f32 * 26.0) * s,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

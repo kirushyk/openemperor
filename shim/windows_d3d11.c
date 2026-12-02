@@ -117,6 +117,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                   : wp == VK_RETURN ? OE_KEY_ENTER
                   : wp == VK_TAB ? OE_KEY_TAB
                   : wp == VK_PAUSE ? OE_KEY_PAUSE
+                  : wp == VK_UP ? OE_KEY_UP
+                  : wp == VK_DOWN ? OE_KEY_DOWN
                                     : OE_KEY_OTHER;
             push_event(e);
             return 0;

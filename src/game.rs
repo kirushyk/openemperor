@@ -507,13 +507,25 @@ pub enum ClickMode {
     },
 }
 
-/// The console `~` opens over the top of the screen: the line being typed, and what was
-/// typed into it and answered before.
+/// The console `~` opens over the top of the screen: the line being typed, what was typed
+/// into it and answered before, and the commands typed, for Up to bring back.
 #[derive(Debug, Default)]
 pub struct Console {
     pub open: bool,
     pub line: String,
-    pub lines: Vec<String>,
+    pub lines: Vec<(ConsoleLine, String)>,
+    commands: Vec<String>,
+    /// Which of `commands` Up last brought back.
+    recalled: Option<usize>,
+}
+
+/// What a line in the console is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsoleLine {
+    /// A command typed, or what it answered.
+    Said,
+    /// What `help` says, or what Tab lists as fitting.
+    Help,
 }
 
 /// What the console's `help` answers.
@@ -6552,7 +6564,7 @@ impl Game {
                 self.skirmish.commander.pop();
             }
             Key::Enter | Key::Escape => self.name_focused = false,
-            Key::Char(_) | Key::Tab | Key::Pause | Key::Other => {}
+            Key::Char(_) | Key::Tab | Key::Pause | Key::Up | Key::Down | Key::Other => {}
         }
     }
 
@@ -6566,10 +6578,37 @@ impl Game {
             }
             Key::Enter => {
                 let line = std::mem::take(&mut self.console.line);
+                self.console.recalled = None;
+                let command = line.trim();
+                if !command.is_empty()
+                    && self.console.commands.last().map(String::as_str) != Some(command)
+                {
+                    self.console.commands.push(command.to_string());
+                }
                 self.run_command(&line);
             }
             Key::Char(c) => self.console.line.push(c),
             Key::Tab => self.complete(),
+            Key::Up => {
+                let commands = &self.console.commands;
+                let at = match self.console.recalled {
+                    Some(at) => at.saturating_sub(1),
+                    None if commands.is_empty() => return,
+                    None => commands.len() - 1,
+                };
+                self.console.recalled = Some(at);
+                self.console.line = commands[at].clone();
+            }
+            Key::Down => {
+                let Some(at) = self.console.recalled else {
+                    return;
+                };
+                self.console.recalled = (at + 1 < self.console.commands.len()).then_some(at + 1);
+                self.console.line = self
+                    .console
+                    .recalled
+                    .map_or_else(String::new, |at| self.console.commands[at].clone());
+            }
             Key::Pause | Key::Other => {}
         }
     }
@@ -6614,7 +6653,9 @@ impl Game {
                     .collect::<Vec<_>>()
                     .join("  ")
             });
-            self.console.lines.extend(listed);
+            self.console
+                .lines
+                .extend(listed.map(|names| (ConsoleLine::Help, names)));
         }
     }
 
@@ -6624,13 +6665,19 @@ impl Game {
         if words.is_empty() {
             return;
         }
-        self.console.lines.push(format!("> {line}"));
+        self.console
+            .lines
+            .push((ConsoleLine::Said, format!("> {line}")));
         let answer = match words[..] {
             ["exit"] => {
                 self.quit = true;
                 return;
             }
-            ["help"] => CONSOLE_HELP.map(String::from).to_vec(),
+            ["help"] => {
+                let help = CONSOLE_HELP.map(|line| (ConsoleLine::Help, line.to_string()));
+                self.console.lines.extend(help);
+                return;
+            }
             ["add", name] => vec![self.ask_to_put(name, 0)],
             ["add", name, side] => match side.parse() {
                 Ok(side) => vec![self.ask_to_put(name, side)],
@@ -6638,6 +6685,7 @@ impl Game {
             },
             _ => vec![format!("Unknown command: {}; help lists them", words[0])],
         };
+        let answer = answer.into_iter().map(|line| (ConsoleLine::Said, line));
         self.console.lines.extend(answer);
     }
 
@@ -17641,7 +17689,14 @@ mod tests {
         let before = game.console.lines.len();
         game.handle(Event::KeyDown(Key::Tab));
         assert_eq!(game.console.line, "add AT", "too many fit to go further");
-        let listed = game.console.lines[before..].join("  ");
+        let listed: Vec<&str> = game.console.lines[before..]
+            .iter()
+            .map(|(kind, line)| {
+                assert_eq!(*kind, ConsoleLine::Help);
+                line.as_str()
+            })
+            .collect();
+        let listed = listed.join("  ");
         assert!(listed.contains("ATSonicTank") && listed.contains("ATConYard"));
         assert!(!listed.contains("HKDevastator"));
     }
@@ -17680,7 +17735,7 @@ mod tests {
         game.handle(Event::KeyDown(Key::Enter));
         assert_eq!(
             game.console.lines.last().unwrap(),
-            "Nothing is called Nothing"
+            &(ConsoleLine::Said, "Nothing is called Nothing".to_string())
         );
         type_into(&mut game, "add HKDevastator 9");
         game.handle(Event::KeyDown(Key::Enter));
@@ -17689,7 +17744,42 @@ mod tests {
                 .lines
                 .last()
                 .unwrap()
+                .1
                 .starts_with("There is no side 9")
+        );
+    }
+
+    #[test]
+    fn up_brings_back_the_commands_typed_before_and_down_goes_forward_again() {
+        let mut game = in_battle();
+        game.handle(Event::KeyDown(Key::Char('~')));
+        game.handle(Event::KeyDown(Key::Up));
+        assert_eq!(game.console.line, "", "nothing typed yet");
+        for command in ["help", "add Nothing", "add Nothing", "help"] {
+            type_into(&mut game, command);
+            game.handle(Event::KeyDown(Key::Enter));
+        }
+        let up = |game: &mut Game| {
+            game.handle(Event::KeyDown(Key::Up));
+            game.console.line.clone()
+        };
+        assert_eq!(up(&mut game), "help");
+        assert_eq!(
+            up(&mut game),
+            "add Nothing",
+            "the same twice running kept once"
+        );
+        assert_eq!(up(&mut game), "help");
+        assert_eq!(up(&mut game), "help", "the first stays");
+        game.handle(Event::KeyDown(Key::Down));
+        assert_eq!(game.console.line, "add Nothing");
+        game.handle(Event::KeyDown(Key::Down));
+        game.handle(Event::KeyDown(Key::Down));
+        assert_eq!(game.console.line, "", "past the last, an empty line");
+        assert_eq!(
+            game.console.lines.last().unwrap().0,
+            ConsoleLine::Help,
+            "help's own colour"
         );
     }
 

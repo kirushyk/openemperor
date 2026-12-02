@@ -5,8 +5,8 @@ use crate::campaign::{self, Next};
 use crate::fog::{Fog, Sight};
 use crate::font;
 use crate::game::{
-    self, Action, Ally, BuildTab, Button, CONFIRM_MESSAGE, CursorLook, Entry, Faction, Game,
-    OPPONENT_SLOTS, Outcome, PlaceSquare, STATS_ROW_STEP, STATS_ROW_TOP, Screen, TeamColor,
+    self, Action, Ally, BuildTab, Button, CONFIRM_MESSAGE, ConsoleLine, CursorLook, Entry, Faction,
+    Game, OPPONENT_SLOTS, Outcome, PlaceSquare, STATS_ROW_STEP, STATS_ROW_TOP, Screen, TeamColor,
     buttons, checkbox_size, color_slots, map_items, minimap_rect, modal_rect, opponent_row,
     opponent_widgets, options_panel, players_note, setup_checkboxes, setup_widgets, small_text_px,
     stats_rect, ui_scale,
@@ -85,6 +85,8 @@ const INK: Color = [0.05, 0.05, 0.08, 1.0];
 const WINDOW: Color = [0.07, 0.07, 0.10, 0.78];
 const CHAT_BACKING: Color = [0.0, 0.0, 0.0, 0.45];
 const CONSOLE_BACKING: Color = [0.0, 0.0, 0.0, 0.6];
+/// The console's help and the names Tab lists: a cooler, dimmer shade of the text.
+const CONSOLE_HELP_TEXT: Color = [0.72, 0.8, 0.86, 1.0];
 const SELECTED_RING: Color = [0.35, 1.0, 0.45, 1.0];
 pub const ORDER_LINE: Color = [0.35, 1.0, 0.45, 0.85];
 pub const ATTACK_LINE: Color = [1.0, 0.2, 0.15, 0.85];
@@ -4959,14 +4961,20 @@ fn draw_console(canvas: &mut Canvas, game: &Game) {
         CONSOLE_BACKING,
     );
     let typing = format!("> {}_", game.console.line);
-    let lines =
-        std::iter::once(typing.as_str()).chain(game.console.lines.iter().rev().map(String::as_str));
-    for (up, text) in lines.enumerate() {
+    let said = game.console.lines.iter().rev().map(|(kind, text)| {
+        let color = match kind {
+            ConsoleLine::Said => TEXT,
+            ConsoleLine::Help => CONSOLE_HELP_TEXT,
+        };
+        (color, text.as_str())
+    });
+    let lines = std::iter::once((TEXT, typing.as_str())).chain(said);
+    for (up, (color, text)) in lines.enumerate() {
         let (x, cy) = hud::console_line(up, game.height);
         if cy < font::CAP_HEIGHT * px {
             break;
         }
-        canvas.text_left(text, x, cy, px, TEXT);
+        canvas.text_left(text, x, cy, px, color);
     }
 }
 

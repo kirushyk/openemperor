@@ -342,6 +342,12 @@ static int32_t translate(NSEvent *e, OeEvent *out) {
                 case 51:
                     out->a = OE_KEY_BACKSPACE;
                     return 1;
+                case 126:
+                    out->a = OE_KEY_UP;
+                    return 1;
+                case 125:
+                    out->a = OE_KEY_DOWN;
+                    return 1;
                 default:
                     break;
             }

@@ -473,6 +473,8 @@ int32_t oe_poll_event(OeEvent *event) {
                            : sym == XK_Return    ? OE_KEY_ENTER
                            : sym == XK_Tab       ? OE_KEY_TAB
                            : sym == XK_Pause     ? OE_KEY_PAUSE
+                           : sym == XK_Up        ? OE_KEY_UP
+                           : sym == XK_Down      ? OE_KEY_DOWN
                                                  : OE_KEY_OTHER;
                 if (event->a == OE_KEY_OTHER && length == 1 && typed[0] >= 0x20 && typed[0] <= 0x7E) {
                     event->b = typed[0];

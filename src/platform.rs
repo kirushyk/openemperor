@@ -281,6 +281,9 @@ pub enum Key {
     Tab,
     /// Pause/Break, which Mac keyboards do not have.
     Pause,
+    /// The up and down arrows.
+    Up,
+    Down,
     /// A printable ASCII character.
     Char(char),
     Other,
@@ -418,6 +421,8 @@ impl Platform {
                     (3, _) => Key::Enter,
                     (4, _) => Key::Tab,
                     (5, _) => Key::Pause,
+                    (6, _) => Key::Up,
+                    (7, _) => Key::Down,
                     (_, 0x20..=0x7E) => Key::Char(raw.b as u8 as char),
                     _ => Key::Other,
                 }),

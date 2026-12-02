@@ -45,7 +45,9 @@ enum {
     OE_KEY_BACKSPACE = 2,
     OE_KEY_ENTER = 3,
     OE_KEY_TAB = 4,
-    OE_KEY_PAUSE = 5 /* Pause/Break; Mac keyboards have no such key */
+    OE_KEY_PAUSE = 5, /* Pause/Break; Mac keyboards have no such key */
+    OE_KEY_UP = 6,
+    OE_KEY_DOWN = 7
 };
 
 typedef struct {

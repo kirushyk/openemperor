@@ -10,7 +10,7 @@ also builds that sub-house's main building (`TLFleshVat`, `IXResCentre`, `GUPala
 
 **Reading the table**
 
-- **Name**: what the game's text strings call it, as its menus and tooltips show it; — where
+- **Name**: what the game's text strings (`STRINGS0001`) call it, by its rules name; — where
   they have none.
 - **On maps**: the maps whose own objects include it, as each map's `test.xbf` lists them.
 - **In mission scripts**: the scripts that name it, put down, given, or checked for. A

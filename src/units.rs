@@ -243,6 +243,15 @@ const DOCKS: [(Faction, [(f32, f32); 3]); 3] = [
         [(-134.8, 28.05), (0.52, 81.52), (135.5, 25.4)],
     ),
 ];
+/// The sub-houses' refineries, extras the rules make refineries all the same (`Refinery =
+/// true`): the Ix', whose model is the Atreides refinery without its pads, and the Guild's.
+const IX_REFINERY: &str = "IXRefinery";
+const GUILD_REFINERY: &str = "GURefinery";
+/// Where a harvester stands on the Guild refinery's one pad, as (across, ahead) like the docks:
+/// as far on from the pad's middle, its model's apron at (1.5, 44.6), as on the Atreides
+/// refinery's middle pad, the model having no lights round it to say. The side pads its rules
+/// list lie off its squares, copied from the houses'.
+const GUILD_DOCK: (f32, f32) = (2.84, 83.1);
 /// How far each of a refinery's pads is turned from straight ahead: the side ones 54 degrees
 /// out, as the models have them.
 pub const REFINERY_PAD_TURNS: [f32; 3] = [-0.942_477_8, 0.0, 0.942_477_8];
@@ -2471,6 +2480,16 @@ impl Role {
     }
 
     /// Whether it is nobody's: a prop or an extra kind of no side's, as a map puts it down.
+    /// Whether harvesters empty their loads at it: ours, and the sub-houses' the rules make
+    /// refineries too.
+    pub fn is_refinery(self) -> bool {
+        match self {
+            Role::Refinery => true,
+            Role::Extra(extra) => [IX_REFINERY, GUILD_REFINERY].contains(&extra.rules_name()),
+            _ => false,
+        }
+    }
+
     pub fn is_incidental(self) -> bool {
         match self {
             Role::Prop(prop) => prop.is_incidental(),
@@ -4768,7 +4787,8 @@ impl Unit {
     }
 
     /// Which of a refinery's pads harvesters can use: its middle one, and one more for each
-    /// time it was upgraded, in the order of the original's `DeployTile`.
+    /// time it was upgraded, in the order of the original's `DeployTile`. The sub-houses'
+    /// refineries, never upgraded, have their middle one only.
     pub fn working_pads(&self) -> impl Iterator<Item = usize> + use<> {
         REFINERY_PAD_ORDER
             .into_iter()
@@ -5388,11 +5408,17 @@ impl Unit {
     /// Where a harvester stands on each of a refinery's pads, as (across, ahead): amid the pad's
     /// lights, but all of it on the refinery's own ground, as the rules' side `DeployTile`s
     /// (the ninth and the first of its eleven squares across) have it, so that what stands
-    /// right beside the refinery does not keep it off.
+    /// right beside the refinery does not keep it off. The Ix refinery's are the Atreides', the
+    /// Guild's its one pad's.
     fn refinery_docks(&self) -> [(f32, f32); 3] {
+        let house = match self.role {
+            Role::Extra(extra) if extra.rules_name() == GUILD_REFINERY => return [GUILD_DOCK; 3],
+            Role::Extra(_) => Faction::Atreides,
+            _ => self.house,
+        };
         let docks = DOCKS
             .iter()
-            .find(|&&(of, _)| of == self.house)
+            .find(|&&(of, _)| of == house)
             .unwrap_or(&DOCKS[0])
             .1;
         let (cols, _) = self.role.plot_size(self.house);
@@ -9240,7 +9266,7 @@ impl Claims {
         // Nobody stops to eat where harvesters line up to back onto a refinery's pads.
         let approaches = units
             .iter()
-            .filter(|u| u.alive && u.role == Role::Refinery)
+            .filter(|u| u.alive && u.role.is_refinery())
             .flat_map(|refinery| {
                 let (pads, ways) = (refinery.refinery_pads(), refinery.refinery_pad_ways());
                 refinery.working_pads().map(move |pad| {
@@ -9332,7 +9358,7 @@ fn roam(terrain: &Terrain, unit: &Unit, claims: &Claims) -> Option<(f32, f32)> {
 
 /// Whether it is a finished refinery of this owner's still standing.
 fn is_refinery_of(u: &Unit, owner: usize) -> bool {
-    u.alive && u.role == Role::Refinery && u.owner == owner && !u.is_under_construction()
+    u.alive && u.role.is_refinery() && u.owner == owner && !u.is_under_construction()
 }
 
 /// The nearest pad of its owner's refineries that no other harvester is using or going to.
@@ -16209,6 +16235,44 @@ mod tests {
         work(&mut units, &mut money, 10.0);
         assert_eq!(units[1].harvest, Harvest::Collecting, "back on the sand");
         assert!(units[1].load > 0.0, "and filling up");
+    }
+
+    #[test]
+    fn a_full_harvester_empties_at_the_ix_and_the_guild_refineries_on_their_middle_pad() {
+        for name in [IX_REFINERY, GUILD_REFINERY] {
+            let (role, house) = Role::named(name).unwrap();
+            assert!(role.is_refinery(), "{name}");
+            let mut units = refinery_and_harvesters(1);
+            units[0].role = role;
+            units[0].house = house;
+            units[0].upgrades = 0;
+            let mut money = [0];
+            for _ in 0..600 {
+                work(&mut units, &mut money, 0.05);
+                if matches!(units[1].harvest, Harvest::Dumping(_)) {
+                    break;
+                }
+            }
+            let (harvester, refinery) = (units[1], units[0]);
+            let dock = harvester.harvest.dock();
+            assert_eq!(dock.map(|dock| dock.pad), Some(1), "{name}: {harvester:?}");
+            let pad = refinery.refinery_pads()[1];
+            assert!(
+                (harvester.x - pad.0).hypot(harvester.z - pad.1) < 2.263,
+                "{name}"
+            );
+            work(&mut units, &mut money, DUMP_SECONDS + 0.5);
+            assert_eq!(money[0], 700, "{name}");
+        }
+        let atreides = refinery_and_harvesters(0)[0];
+        let mut ix = atreides;
+        ix.role = Role::named(IX_REFINERY).unwrap().0;
+        ix.house = Faction::Harkonnen;
+        assert_eq!(
+            ix.refinery_pads(),
+            atreides.refinery_pads(),
+            "the Atreides building's"
+        );
     }
 
     #[test]

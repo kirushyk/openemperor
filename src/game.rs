@@ -4245,7 +4245,7 @@ impl Game {
         let terrain = battlefield::terrain(self.battle_map);
         for i in 0..self.units.len() {
             let refinery = self.units[i];
-            if refinery.role != Role::Refinery
+            if !refinery.role.is_refinery()
                 || !refinery.alive
                 || refinery.is_under_construction()
                 || self.refineries_served.contains(&refinery.id)
@@ -5236,7 +5236,7 @@ impl Game {
         }
         self.unit_under_cursor().filter(|&unit| {
             let refinery = &self.units[unit];
-            refinery.role == Role::Refinery && !refinery.is_under_construction()
+            refinery.role.is_refinery() && !refinery.is_under_construction()
         })
     }
 
@@ -6217,7 +6217,7 @@ impl Game {
         self.next_unit_id += 1;
         self.script_side_of.push((placed, side));
         // A refinery the script puts down brings no harvester: the script puts its own down.
-        if thing.0 == Role::Refinery {
+        if thing.0.is_refinery() {
             self.refineries_served.push(placed);
         }
         Some(placed)
@@ -17794,6 +17794,29 @@ mod tests {
         click_at(&mut game, x, y);
         let added = game.units.iter().find(|u| u.role == flyer && u.owner == 0);
         assert_eq!(added.map(|u| u.health), Some(2000.0), "the rules' health");
+    }
+
+    #[test]
+    fn an_ix_or_guild_refinery_put_down_brings_its_harvester() {
+        for name in ["IXRefinery", "GURefinery"] {
+            let mut game = in_battle();
+            let (x, y) = buildable_spot_on_screen(&mut game);
+            let harvesters = |game: &Game| {
+                game.units
+                    .iter()
+                    .filter(|u| u.owner == 0 && u.role == Role::Harvester)
+                    .count()
+            };
+            let before = harvesters(&game);
+            game.handle(Event::KeyDown(Key::Char('~')));
+            type_into(&mut game, &format!("add {name}"));
+            game.handle(Event::KeyDown(Key::Enter));
+            click_at(&mut game, x, y);
+            for _ in 0..200 {
+                game.update(0.05);
+            }
+            assert_eq!(harvesters(&game), before + 1, "{name}");
+        }
     }
 
     #[test]

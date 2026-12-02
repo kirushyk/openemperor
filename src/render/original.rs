@@ -1488,6 +1488,8 @@ enum Picture {
         team: bool,
         layer: usize,
         holes: bool,
+        /// Shown at its own brightness, unshaded: see `is_self_lit`.
+        self_lit: bool,
     },
     /// What lights add to what lies behind them, the backend's `layer`th picture.
     Glow {
@@ -2435,9 +2437,31 @@ fn read_picture(archive: &Archive, name: &str, layer: usize) -> Picture {
             image,
             team: marks.contains('='),
             layer,
+            self_lit: is_self_lit(name),
         },
         None => Picture::Missing,
     }
+}
+
+/// The pictures the large windtraps and smelters, cut from the original, show that are lit
+/// though their models never got the marks for it: the windtrap panels the small windtraps
+/// show lit as their `?Spotlight` parts, and the smelters' lava.
+const SELF_LIT: [&str; 5] = [
+    "AT_WT_Front2_64.tga",
+    "or_wt_front2_128.tga",
+    "AT_SM_Lava128.tga",
+    "HK_SM_Lava_64.tga",
+    "Or_SM_Lava128.tga",
+];
+
+/// Whether a picture is light of its own, shown at its own brightness wherever it is: marked
+/// `%` in front of its name, as the Harkonnen windtrap's panel is, or one of `SELF_LIT`.
+fn is_self_lit(name: &str) -> bool {
+    let marks = name.len()
+        - name
+            .trim_start_matches(|c: char| !c.is_alphanumeric())
+            .len();
+    name[..marks].contains('%') || SELF_LIT.iter().any(|lit| lit.eq_ignore_ascii_case(name))
 }
 
 /// How strongly a picture shows, by the figure among the marks in front of its name, in
@@ -2496,6 +2520,10 @@ fn gather(
     if (!is_marker(&object.name) || object.bending.is_some()) && !added {
         for face in &object.faces {
             let picture = face.texture.and_then(|n| pictures.get(n).copied());
+            // Drawn among its veils, unshaded.
+            if matches!(picture, Some(Picture::Painted { self_lit: true, .. })) {
+                continue;
+            }
             let Some((color, team)) = paint(face, picture) else {
                 continue;
             };
@@ -2548,6 +2576,12 @@ fn gather(
             let (layer, shows) = match face.texture.and_then(|n| pictures.get(n).copied()) {
                 Some(Picture::Glow { layer, .. }) if lit && shown => (*layer, Shows::Glowing),
                 Some(Picture::Painted { layer, .. }) if added && shown => (*layer, Shows::Added),
+                // Light of its own, shown unshaded and covering what is behind it.
+                Some(Picture::Painted {
+                    layer,
+                    self_lit: true,
+                    ..
+                }) if shown && !is_marker(&object.name) => (*layer, Shows::Unlit),
                 // A light kept out of sight as a mark, painted with a picture not marked to
                 // glow, shows it unlit and covering what is behind, as a windtrap's front and
                 // back panels do; a box that only marks where a light is, `#`, shows nothing.
@@ -4530,6 +4564,7 @@ mod tests {
             team: true,
             layer: 0,
             holes: true,
+            self_lit: false,
         };
         let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
         let (color, team) = paint(&face(0.25), Some(&house)).unwrap();
@@ -5786,7 +5821,17 @@ mod tests {
             for house in [Faction::Atreides, Faction::Harkonnen, Faction::Ordos] {
                 let mut building = Unit::for_test(1000.0, 1000.0, UnitKind::Building);
                 (building.role, building.house) = (role, house);
-                assert!(shape_of(&building).is_some(), "{house:?} {role:?}");
+                let shape = shape_of(&building);
+                assert!(shape.is_some(), "{house:?} {role:?}");
+                // Its panels or its lava shine of themselves, unshaded.
+                let unlit = shape
+                    .unwrap()
+                    .parts
+                    .iter()
+                    .flat_map(|part| &part.veils)
+                    .filter(|veil| veil.shows == Shows::Unlit)
+                    .count();
+                assert!(unlit > 0, "{house:?} {role:?}");
             }
         }
     }

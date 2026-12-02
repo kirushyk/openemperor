@@ -17811,6 +17811,36 @@ mod tests {
         let names = units::rules_names();
         assert!(names.len() > 150);
         assert!(names.iter().all(|name| Role::named(name).is_some()));
+        for name in [
+            "MCV",
+            "Harvester",
+            "HKSmWindtrap",
+            "ATPalace",
+            "INMaleCiv",
+            "IMTank",
+        ] {
+            assert!(names.iter().any(|known| known == name), "{name}");
+        }
+        // Each of the rules' units and buildings the disc has a model of, in any case.
+        for name in [
+            "IMTANK",
+            "IMAPC",
+            "ORGeneral",
+            "GUAdvisor",
+            "CubScout",
+            "IMDropShip",
+            "TLINFlyer",
+            "StuntFrigate",
+            "Frigate",
+            "GUScavenger",
+            "HKINStepHouse",
+            "ORINSnakehouse",
+            "ATINEagleHouse",
+            "Ship",
+            "AKINSilo",
+        ] {
+            assert!(Role::named(name).is_some(), "{name}");
+        }
     }
 
     fn click_at(game: &mut Game, x: f32, y: f32) {

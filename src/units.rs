@@ -801,11 +801,13 @@ pub fn every_role() -> impl Iterator<Item = Role> {
 }
 
 /// Every name `Role::named` knows a kind by, as the rules write it, sorted, each once: a kind
-/// each house has under each house's.
+/// each house has under each house's, and the rules' own sections' names for ours, such as
+/// `MCV` and `HKSmWindtrap`.
 pub fn rules_names() -> Vec<String> {
     const HOUSES: [Faction; 3] = [Faction::Atreides, Faction::Harkonnen, Faction::Ordos];
     let mut names: Vec<String> = every_role()
         .flat_map(|role| HOUSES.map(|house| role.rules_section(house)))
+        .chain(FIGURES.iter().map(|&(section, ..)| section.to_string()))
         .filter(|name| Role::named(name).is_some())
         .collect();
     names.sort();
@@ -1026,7 +1028,7 @@ struct ExtraKind {
 }
 
 #[rustfmt::skip]
-const EXTRAS: [ExtraKind; 45] = [
+const EXTRAS: [ExtraKind; 64] = [
     ExtraKind { rules_name: "INYak", name: "Yak", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakHauder", name: "Yak Hauler", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
     ExtraKind { rules_name: "INYakRider", name: "Yak Rider", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
@@ -1071,14 +1073,37 @@ const EXTRAS: [ExtraKind; 45] = [
     ExtraKind { rules_name: "TLTurret", name: "Tleilaxu Turret", kind: UnitKind::Tower, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::TowerGun, plot: (2, 2), roof: 80.0 },
     ExtraKind { rules_name: "Whale", name: "Whale", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },    // Last, as a saved battle keeps an extra kind by its place here.
     ExtraKind { rules_name: "DukeAchillus", name: "Duke Achillus", kind: UnitKind::Infantry, house: Some(Faction::Atreides), incidental: false, health: 3500.0, speed: 6.0, turn: 0.2, armour: Armour::Earplugs, view: 7.0, crushes: false, weapon: WeaponKind::Bullet, plot: (1, 1), roof: 80.0 },
-    // Put down by no map or script, but there for the console's `add`.
+    // Put down by no map or script, but there for the console's `add`: the rest of the
+    // rules' units and buildings that the disc has a model of. A view range the rules do not
+    // give is a flyer's 4.
     ExtraKind { rules_name: "GUScavenger", name: "Guild Flyer", kind: UnitKind::Aircraft, house: None, incidental: false, health: 2000.0, speed: 20.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
+    ExtraKind { rules_name: "IMTank", name: "Imperial Sardaukar Tank", kind: UnitKind::Vehicle, house: None, incidental: false, health: 2000.0, speed: 6.0, turn: 0.175, armour: Armour::Heavy, view: 4.0, crushes: true, weapon: WeaponKind::Cannon, plot: (1, 1), roof: 80.0 },
+    ExtraKind { rules_name: "IMAPC", name: "Imperial Sardaukar APC", kind: UnitKind::Vehicle, house: None, incidental: false, health: 1200.0, speed: 8.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: true, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
+    ExtraKind { rules_name: "ORGeneral", name: "Ordos General", kind: UnitKind::Infantry, house: Some(Faction::Ordos), incidental: false, health: 700.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
+    ExtraKind { rules_name: "GUAdvisor", name: "Spacing Guild Operative", kind: UnitKind::Infantry, house: None, incidental: false, health: 700.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
+    ExtraKind { rules_name: "CubScout", name: "Cub Scout", kind: UnitKind::Infantry, house: None, incidental: true, health: 200.0, speed: 6.0, turn: 0.2, armour: Armour::None, view: 20.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
+    ExtraKind { rules_name: "IMDropShip", name: "Dropship", kind: UnitKind::Aircraft, house: None, incidental: false, health: 3000.0, speed: 8.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
+    ExtraKind { rules_name: "TLINFlyer", name: "Tleilaxu Flyer", kind: UnitKind::Aircraft, house: None, incidental: false, health: 2000.0, speed: 20.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
+    ExtraKind { rules_name: "StuntFrigate", name: "Frigate", kind: UnitKind::Aircraft, house: None, incidental: false, health: 2000.0, speed: 20.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
+    ExtraKind { rules_name: "Frigate", name: "Frigate", kind: UnitKind::Aircraft, house: None, incidental: false, health: 100000.0, speed: 12.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
+    ExtraKind { rules_name: "HKINStepHouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (5, 4), roof: 80.0 },
+    ExtraKind { rules_name: "HKINRockHouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
+    ExtraKind { rules_name: "HKINPyramid", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
+    ExtraKind { rules_name: "HKINHexhouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
+    ExtraKind { rules_name: "HKINHammock", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
+    ExtraKind { rules_name: "ORINOuthouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (4, 3), roof: 80.0 },
+    ExtraKind { rules_name: "ORINSnakehouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (5, 7), roof: 80.0 },
+    ExtraKind { rules_name: "ATINEagleHouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 4), roof: 80.0 },
+    ExtraKind { rules_name: "Ship", name: "Ship", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (2, 3), roof: 80.0 },
+    ExtraKind { rules_name: "AKINSilo", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (2, 2), roof: 80.0 },
 ];
 
 impl Extra {
     /// The extra kind of this name in the rules, if it is one.
     fn named(name: &str) -> Option<Self> {
-        let at = EXTRAS.iter().position(|kind| kind.rules_name == name)?;
+        let at = EXTRAS
+            .iter()
+            .position(|kind| kind.rules_name.eq_ignore_ascii_case(name))?;
         Some(Extra(at as u8))
     }
 
@@ -1584,7 +1609,7 @@ pub struct DrillPose {
 /// and pads machines drive onto, and `s` room kept clear. A building's plot is its last rows,
 /// as many as it is deep; any before them are room kept clear in front of it.
 #[rustfmt::skip]
-const OCCUPY: [(&str, &[&str]); 45] = [
+const OCCUPY: [(&str, &[&str]); 47] = [
     ("ATBarracks", &["nbbbn", "nbbbn", "bbbbb", "bbbbb"]),
     ("ATConYard", &["nbbbn", "nbbbn", "bbbbb", "bbbbb", "bbbbb", "bbbbb", "nbbbb"]),
     ("ATFactory", &["nbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb"]),
@@ -1599,6 +1624,8 @@ const OCCUPY: [(&str, &[&str]); 45] = [
     ("ATStarport", &["sssbsbsss", "sssbbbsss", "ddddddddd", "ddddddddd", "ddddddddd", "nnbbbbbnn", "nnnbbbbnn"]),
     ("FRCamp", &["ddbbdd", "dbbbbb", "dbbbbb", "bbbbbb", "dbbbbd", "ddbbdd"]),
     ("GUPalace", &["sdsssds", "bdbbbdb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "ddbbbdd", "bbdbdbb"]),
+    ("HKINStepHouse", &["dbbbd", "bbbbb", "bbbbb", "bbbbb"]),
+    ("ORINSnakehouse", &["bbbbb", "bbbbb", "bbbbb", "bbbbb", "dbbbd", "dbbbd", "ddbdd"]),
     ("GURefinery", &["sssssss", "sssssss", "sssssss", "nbdddbn", "nbdddbn", "nbdddbn", "bbbbbbb", "bbbbbbb", "bbbbbbb"]),
     ("HKBarracks", &["bbbbb", "bbbbb", "bbbbb", "bbbbb", "bbbbb", "nnbnn"]),
     ("HKConYard", &["nbbbn", "nbbbn", "nbbbn", "nbbbn", "bbbbb", "bbbbb", "bbbbb", "nbbbb"]),
@@ -3600,7 +3627,7 @@ const FIGURES: [(&str, Option<i32>, Option<u32>, Option<u32>); 106] = [
 ];
 
 /// The rules' `Debris` of every kind of ours that has one, by the rules' name for it.
-const DEBRIS: [(&str, Debris); 168] = [
+const DEBRIS: [(&str, Debris); 184] = [
     ("AKINDrKynes", Debris::Small),
     ("AKINNoddingDonkey", Debris::Small),
     ("AKINhungfigure", Debris::Small),
@@ -3655,6 +3682,22 @@ const DEBRIS: [(&str, Debris); 168] = [
     ("GUPalace", Debris::Large),
     ("GURefinery", Debris::Large),
     ("GUScavenger", Debris::Large),
+    ("IMTank", Debris::Large),
+    ("IMAPC", Debris::Medium),
+    ("IMDropShip", Debris::Medium),
+    ("TLINFlyer", Debris::Large),
+    ("StuntFrigate", Debris::Large),
+    ("Frigate", Debris::Large),
+    ("HKINStepHouse", Debris::Small),
+    ("HKINRockHouse", Debris::Small),
+    ("HKINPyramid", Debris::Small),
+    ("HKINHexhouse", Debris::Small),
+    ("HKINHammock", Debris::Small),
+    ("ORINOuthouse", Debris::Small),
+    ("ORINSnakehouse", Debris::Small),
+    ("ATINEagleHouse", Debris::Small),
+    ("Ship", Debris::Small),
+    ("AKINSilo", Debris::Small),
     ("GUWormhead", Debris::Small),
     ("GUbubble", Debris::Small),
     ("GUpyramid", Debris::Small),

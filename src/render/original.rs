@@ -1527,6 +1527,11 @@ pub fn load(disc: &Path) {
     });
 }
 
+/// Whether the disc's models and pictures have been read.
+pub fn is_read() -> bool {
+    ORIGINAL.get().is_some()
+}
+
 /// The pictures the original's models are painted with, once they are read, and then those of
 /// the ground of the map of this number: squares `PICTURE_SIDE` wide, one after another, as
 /// the backend takes them.

@@ -13,11 +13,14 @@ use crate::game::{
 };
 use crate::hud;
 use crate::planet;
-use crate::platform::{EffectVertex, Frame, MAX_LIGHTS, PointLight, Vertex, WorldVertex};
+use crate::platform::{
+    EffectVertex, Frame, MAX_LIGHTS, MonoLetters, PointLight, Vertex, WorldVertex,
+};
 use crate::units::{self, Role, Target, Unit, UnitKind};
 use crate::weapons::DEATH_HAND_SPLAT_SIZE;
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 mod backdrop;
@@ -29,15 +32,54 @@ mod original;
 #[cfg(test)]
 pub use original::names_icon;
 pub use original::{
-    PICTURE_SIDE, Symbol, icon as original_icon, launch_point as original_launch_point,
-    load as load_original_models, muzzles as original_muzzles,
-    noise_sounds as original_noise_sounds, pictures as original_pictures,
-    spectacle_sounds as original_spectacle_sounds, symbol as original_symbol,
-    unit_sounds as original_unit_sounds, upgrade_icon as original_upgrade_icon,
-    wash as original_wash, wormsign_sounds as original_wormsign_sounds,
+    PICTURE_SIDE, Symbol, icon as original_icon, is_read as original_is_read,
+    launch_point as original_launch_point, load as load_original_models,
+    muzzles as original_muzzles, noise_sounds as original_noise_sounds,
+    pictures as original_pictures, spectacle_sounds as original_spectacle_sounds,
+    symbol as original_symbol, unit_sounds as original_unit_sounds,
+    upgrade_icon as original_upgrade_icon, wash as original_wash,
+    wormsign_sounds as original_wormsign_sounds,
 };
 
 type Color = [f32; 4];
+
+/// How big a cell each letter of the console's font is drawn in: as big as a tall screen
+/// shows it.
+pub const CONSOLE_LETTER_CELL: (usize, usize) = (32, 64);
+
+/// The system's monospace font for the console, once the platform has drawn it: its letters,
+/// and the pictures they are on.
+static CONSOLE_FONT: OnceLock<(lettering::Lettering, Vec<u8>)> = OnceLock::new();
+
+/// Where the console font's pictures start among those last given to the backend; none
+/// before they have been.
+static CONSOLE_FONT_FROM: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// Takes the system's monospace font for the console.
+pub fn set_console_font(font: &MonoLetters) {
+    let (mut pictures, mut layers) = (Vec::new(), 0);
+    let lettering = lettering::monospace(font, &mut pictures, &mut layers);
+    let _ = CONSOLE_FONT.set((lettering, pictures));
+}
+
+/// The console's font and where its pictures start, once they are with the backend.
+fn console_font() -> Option<(&'static lettering::Lettering, usize)> {
+    let from = CONSOLE_FONT_FROM.load(Ordering::Relaxed);
+    let (lettering, _) = CONSOLE_FONT.get()?;
+    (from != usize::MAX).then_some((lettering, from))
+}
+
+/// The pictures to give the backend for a battle on the map of this number: the disc's, once
+/// read, then the console font's. Their places are kept for drawing with them.
+pub fn pictures(map: usize) -> Vec<u8> {
+    let mut pictures = original_pictures(map).unwrap_or_default();
+    if let Some((_, font)) = CONSOLE_FONT.get() {
+        let given = pictures.len() / (PICTURE_SIDE * PICTURE_SIDE * 4);
+        CONSOLE_FONT_FROM.store(given, Ordering::Relaxed);
+        pictures.extend_from_slice(font);
+    }
+    pictures
+}
 
 pub const CLEAR: [f32; 3] = [0.05, 0.05, 0.08];
 const INTRO_CLEAR: Color = [0.0, 0.0, 0.0, 1.0];
@@ -475,17 +517,53 @@ impl Canvas {
         let natural = lettering.advances(text).sum::<f32>() * scale;
         let room = font::text_width(text) * px;
         let across = scale * (room / natural.max(1.0)).min(1.0);
+        self.lay_letters(
+            (lettering, 0),
+            text,
+            (x, cy + capital / 2.0),
+            (scale, across),
+            c,
+        );
+    }
+
+    /// Draws text in the system's monospace font, as the console has it: capitals as tall as
+    /// ours `px` big, centered on `cy`, each letter as wide as the font has it.
+    fn mono_letters(
+        &mut self,
+        (lettering, first_layer): (&lettering::Lettering, usize),
+        text: &str,
+        (x, cy): (f32, f32),
+        px: f32,
+        c: Color,
+    ) {
+        let capital = font::CAP_HEIGHT * px;
+        let scale = capital / lettering.capital;
         let line = cy + capital / 2.0;
+        self.lay_letters((lettering, first_layer), text, (x, line), (scale, scale), c);
+    }
+
+    /// Lays a font's letters from `x` along a line at `line`, each `scale` times as tall as
+    /// on its picture and `across` times as wide, the font's pictures starting at
+    /// `first_layer` among those given to the backend.
+    fn lay_letters(
+        &mut self,
+        (lettering, first_layer): (&lettering::Lettering, usize),
+        text: &str,
+        (x, line): (f32, f32),
+        (scale, across): (f32, f32),
+        c: Color,
+    ) {
         let mut at = x;
         for (ch, advance) in text.chars().zip(lettering.advances(text)) {
             if let Some(letter) = lettering.letter(ch) {
                 let [u0, v0, u1, v1] = letter.uv;
-                let (left, right) = (at, at + letter.width * across);
+                let left = at - letter.before * across;
+                let right = left + letter.width * across;
                 let (top, bottom) = (line - letter.above * scale, line + letter.below * scale);
                 let corner = |at: (f32, f32), (u, v): (f32, f32)| Vertex {
                     u,
                     v,
-                    layer: letter.layer as f32,
+                    layer: (first_layer + letter.layer) as f32,
                     ..Vertex::new(at, c)
                 };
                 let [a, b, d, e] = [
@@ -514,6 +592,11 @@ impl Canvas {
             self.letters(lettering, text, (x, cy), px, c);
             return;
         }
+        self.text_mono(text, x, cy, px, c);
+    }
+
+    /// Same as `text_left`, always in the built-in font, every letter as wide.
+    fn text_mono(&mut self, text: &str, x: f32, cy: f32, px: f32, c: Color) {
         let mut x = x.round();
         let y = (cy - font::CAP_HEIGHT * px / 2.0).round();
         for ch in text.chars() {
@@ -4949,8 +5032,9 @@ fn draw_starport_cell(canvas: &mut Canvas, game: &Game, cell: Button, entry: Ent
     }
 }
 
-/// The console over the screen's upper half, see-through: the line being typed at its
-/// bottom, and above it what was typed and answered before, as many as fit.
+/// The console over the screen's upper half, see-through, in the system's monospace font, or
+/// our own built-in one where the system gives none: the line being typed at its bottom, and
+/// above it what was typed and answered before, as many as fit.
 fn draw_console(canvas: &mut Canvas, game: &Game) {
     let px = chat_px(game);
     canvas.rect(
@@ -4974,7 +5058,10 @@ fn draw_console(canvas: &mut Canvas, game: &Game) {
         if cy < font::CAP_HEIGHT * px {
             break;
         }
-        canvas.text_left(text, x, cy, px, color);
+        match console_font() {
+            Some(font) => canvas.mono_letters(font, text, (x, cy), px, color),
+            None => canvas.text_mono(text, x, cy, px, color),
+        }
     }
 }
 
@@ -5774,6 +5861,34 @@ mod size_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_console_is_drawn_in_the_system_font_once_its_pictures_are_given() {
+        let (width, height) = CONSOLE_LETTER_CELL;
+        let font = MonoLetters {
+            coverage: vec![255; width * height * crate::platform::MONO_CHARACTERS],
+            cell: CONSOLE_LETTER_CELL,
+            line: 40,
+            capital: 30,
+            left: 3.0,
+            advance: 26.0,
+        };
+        set_console_font(&font);
+        let mut game = Game::new(1280.0, 720.0);
+        game.handle(crate::platform::Event::KeyDown(crate::platform::Key::Char(
+            '~',
+        )));
+        let side = PICTURE_SIDE * PICTURE_SIDE * 4;
+        let given = pictures(game.battle_map).len() / side;
+        let from = given - CONSOLE_FONT.get().unwrap().1.len() / side;
+        let lettered = build_frame(&game)
+            .over
+            .iter()
+            .filter(|v| (from as f32..given as f32).contains(&v.layer))
+            .count();
+        // The `> _` of the empty line, six corners a letter.
+        assert_eq!(lettered, 3 * 6);
+    }
 
     #[test]
     fn every_house_and_mini_house_has_a_logo_the_disc_has() {

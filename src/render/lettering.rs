@@ -7,6 +7,7 @@
 //! and text is drawn with them in place of our built-in font.
 
 use super::original::PICTURE_SIDE;
+use crate::platform::MonoLetters;
 use crate::xbf::Image;
 use std::collections::HashMap;
 
@@ -29,6 +30,10 @@ pub(super) struct Letter {
     pub width: f32,
     pub above: f32,
     pub below: f32,
+    /// How far before where the letter is set its picture starts.
+    pub before: f32,
+    /// How far on from where it is set the next letter is.
+    pub advance: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,15 +49,66 @@ impl Lettering {
     }
 
     /// How far on from one letter to the next, for each letter of a text, in the picture's
-    /// pixels: its width and the spacing, or a space's for one the font has not.
+    /// pixels: its own advance, or a space's and the spacing for one the font has not.
     pub fn advances<'a>(&'a self, text: &'a str) -> impl Iterator<Item = f32> + 'a {
         text.chars().map(|ch| {
             self.letters
                 .get(&ch)
-                .map_or(self.capital * SPACE, |letter| letter.width)
-                + SPACING
+                .map_or(self.capital * SPACE + SPACING, |letter| letter.advance)
         })
     }
+}
+
+/// Packs the letters the system drew of its monospace font into pictures of their own, given
+/// to the backend as `read` does. Each letter's picture is its whole cell, reaching past where
+/// the font sets it, and each advances as far as the font's.
+pub(super) fn monospace(
+    font: &MonoLetters,
+    pictures: &mut Vec<u8>,
+    layers: &mut usize,
+) -> Lettering {
+    let (width, height) = font.cell;
+    let across = PICTURE_SIDE / width.max(1);
+    let in_a_picture = across * (PICTURE_SIDE / height.max(1));
+    let mut lettering = Lettering {
+        letters: HashMap::new(),
+        capital: font.capital as f32,
+    };
+    let side = PICTURE_SIDE as f32;
+    let cells = font.coverage.chunks_exact(width * height);
+    for (at, (ch, cell)) in (' '..='~').zip(cells).enumerate() {
+        let place = at % in_a_picture.max(1);
+        if place == 0 {
+            pictures.resize(pictures.len() + PICTURE_SIDE * PICTURE_SIDE * 4, 0);
+            *layers += 1;
+        }
+        let picture = pictures.len() - PICTURE_SIDE * PICTURE_SIDE * 4;
+        let (x, y) = ((place % across) * width, (place / across) * height);
+        for (row, shades) in cell.chunks_exact(width).enumerate() {
+            for (column, &shade) in shades.iter().enumerate() {
+                let pixel = picture + ((y + row) * PICTURE_SIDE + x + column) * 4;
+                pictures[pixel..pixel + 4].copy_from_slice(&[255, 255, 255, shade]);
+            }
+        }
+        lettering.letters.insert(
+            ch,
+            Letter {
+                layer: *layers - 1,
+                uv: [
+                    x as f32 / side,
+                    y as f32 / side,
+                    (x + width) as f32 / side,
+                    (y + height) as f32 / side,
+                ],
+                width: width as f32,
+                above: font.line as f32,
+                below: (height - font.line) as f32,
+                before: font.left,
+                advance: font.advance,
+            },
+        );
+    }
+    lettering
 }
 
 /// A letter as the font's picture has it: its box, and its row's line.
@@ -152,6 +208,8 @@ pub(super) fn read(
                 width: (c.right - c.left) as f32,
                 above: (c.line - c.top) as f32,
                 below: (c.bottom - c.line) as f32,
+                before: 0.0,
+                advance: (c.right - c.left) as f32 + SPACING,
             },
         );
         x += w;
@@ -287,5 +345,77 @@ mod tests {
             read(&image, &listed("HH"), &mut pictures, &mut layers),
             None
         );
+    }
+
+    #[test]
+    fn the_systems_monospace_letters_each_take_a_cell_and_as_much_room() {
+        let (width, height) = (4, 6);
+        let mut coverage = vec![0; width * height * crate::platform::MONO_CHARACTERS];
+        // An 'A' with its top left pixel drawn, and the last character, '~', likewise.
+        coverage[('A' as usize - 0x20) * width * height] = 200;
+        coverage[(crate::platform::MONO_CHARACTERS - 1) * width * height] = 90;
+        let font = MonoLetters {
+            coverage,
+            cell: (width, height),
+            line: 4,
+            capital: 3,
+            left: 1.0,
+            advance: 2.5,
+        };
+        let (mut pictures, mut layers) = (vec![0; 8], 2);
+        let lettering = monospace(&font, &mut pictures, &mut layers);
+        let in_a_picture = (PICTURE_SIDE / width) * (PICTURE_SIDE / height);
+        let needed = crate::platform::MONO_CHARACTERS.div_ceil(in_a_picture);
+        assert_eq!(layers, 2 + needed);
+        assert_eq!(pictures.len(), 8 + needed * PICTURE_SIDE * PICTURE_SIDE * 4);
+        let a = lettering.letter('A').unwrap();
+        assert_eq!(a.layer, 2);
+        assert_eq!((a.above, a.below), (4.0, 2.0));
+        let pixel = |letter: &Letter| {
+            let (x, y) = (
+                letter.uv[0] * PICTURE_SIDE as f32,
+                letter.uv[1] * PICTURE_SIDE as f32,
+            );
+            8 + ((letter.layer - 2) * PICTURE_SIDE * PICTURE_SIDE
+                + y as usize * PICTURE_SIDE
+                + x as usize)
+                * 4
+        };
+        assert_eq!(pictures[pixel(a)..pixel(a) + 4], [255, 255, 255, 200]);
+        let tilde = lettering.letter('~').unwrap();
+        assert_eq!(pictures[pixel(tilde) + 3], 90);
+        let advances: Vec<f32> = lettering.advances(" Ai~").collect();
+        assert_eq!(advances, [2.5; 4], "a space too, each the font's advance");
+        assert_eq!((a.before, a.width), (1.0, width as f32), "its whole cell");
+        assert_eq!(lettering.capital, 3.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_draws_its_monospace_font_into_the_cells_asked_for() {
+        let cell = crate::render::CONSOLE_LETTER_CELL;
+        let font = crate::platform::system_mono_letters(cell).expect("macOS has one");
+        let size = cell.0 * cell.1;
+        let ink = |ch: char| {
+            let at = (ch as usize - 0x20) * size;
+            font.coverage[at..at + size]
+                .iter()
+                .map(|&c| c as u32)
+                .sum::<u32>()
+        };
+        assert_eq!(ink(' '), 0);
+        assert!(ink('M') > ink('.') && ink('.') > 0);
+        assert!(font.capital > cell.1 / 3 && font.capital < font.line && font.line < cell.1);
+        // Nothing is cut off at a cell's sides.
+        for ch in '!'..='~' {
+            let at = (ch as usize - 0x20) * size;
+            let cell_rows = font.coverage[at..at + size].chunks_exact(cell.0);
+            assert!(
+                cell_rows
+                    .clone()
+                    .all(|row| row[0] == 0 && row[cell.0 - 1] == 0),
+                "{ch} reaches its cell's side"
+            );
+        }
     }
 }

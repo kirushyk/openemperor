@@ -76,6 +76,7 @@ fn build_macos(out: &Path) {
         "Metal",
         "QuartzCore",
         "CoreGraphics",
+        "CoreText",
         "AudioToolbox",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");

@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <CoreText/CoreText.h>
 #include "oe_shim.h"
 
 /* The Metal shaders, `shim/shaders/macos.metal`, as build.rs embeds them: they compile at
@@ -924,4 +925,50 @@ void oe_shutdown(void) {
     for (int i = 0; i < EFFECTS; i++) stop_channel(&g_effects[i]);
     set_captured(NO);
     [g_window close];
+}
+
+int32_t oe_mono_letters(int32_t cell_w, int32_t cell_h, uint8_t *coverage, int32_t *line,
+                        int32_t *capital, float *left, float *advance) {
+    @autoreleasepool {
+        if (!coverage || cell_w <= 6 || cell_h <= 2) return 0;
+        /* Sized so that its advance and its whole height fit a cell, with room on either side
+           for letters that reach past their advance, as % does. */
+        CTFontRef probe = (__bridge CTFontRef)[NSFont monospacedSystemFontOfSize:100.0
+                                                                          weight:NSFontWeightRegular];
+        if (!probe) return 0;
+        UniChar em = 'M';
+        CGGlyph glyph;
+        CGSize step;
+        CTFontGetGlyphsForCharacters(probe, &em, &glyph, 1);
+        CTFontGetAdvancesForGlyphs(probe, kCTFontOrientationHorizontal, &glyph, &step, 1);
+        CGFloat tall = CTFontGetAscent(probe) + CTFontGetDescent(probe);
+        if (step.width <= 0 || tall <= 0) return 0;
+        CGFloat size = 100.0 * fmin((cell_w - 6) / step.width, (cell_h - 2) / tall);
+        CTFontRef font = (__bridge CTFontRef)[NSFont monospacedSystemFontOfSize:size
+                                                                         weight:NSFontWeightRegular];
+        CGFloat ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font);
+        CGFloat from_top = floor((cell_h - (ascent + descent)) / 2.0 + ascent);
+        CGFloat pen = floor((cell_w - step.width * size / 100.0) / 2.0);
+        size_t cell = (size_t)cell_w * (size_t)cell_h;
+        memset(coverage, 0, cell * 95);
+        for (int i = 0; i < 95; i++) {
+            UniChar ch = (UniChar)(0x20 + i);
+            if (!CTFontGetGlyphsForCharacters(font, &ch, &glyph, 1)) continue;
+            /* The context's first row in memory is its top. */
+            CGContextRef context =
+                CGBitmapContextCreate(coverage + cell * (size_t)i, (size_t)cell_w,
+                                      (size_t)cell_h, 8, (size_t)cell_w, NULL,
+                                      (CGBitmapInfo)kCGImageAlphaOnly);
+            if (!context) continue;
+            CGContextSetGrayFillColor(context, 1.0, 1.0);
+            CGPoint at = {pen, cell_h - from_top};
+            CTFontDrawGlyphs(font, &glyph, &at, 1, context);
+            CGContextRelease(context);
+        }
+        *line = (int32_t)from_top;
+        *capital = (int32_t)lround(CTFontGetCapHeight(font));
+        *left = (float)pen;
+        *advance = (float)(step.width * size / 100.0);
+        return 1;
+    }
 }

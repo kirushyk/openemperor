@@ -186,4 +186,12 @@ void oe_play_effect(const float *samples, uint32_t frames, int32_t channels, int
 
 void oe_shutdown(void);
 
+/* Draws the system's monospace font's letters for the characters 0x20 to 0x7E, each in a cell
+   cell_w by cell_h pixels, one cell after another into `coverage`, rows from the top, each byte
+   how much of the pixel the letter covers. The letters stand on row `*line` from a cell's top,
+   their capitals are `*capital` pixels tall, each starts `*left` pixels from its cell's left
+   and the next `*advance` pixels on from it. Returns 0 when there is no such font. macOS only. */
+int32_t oe_mono_letters(int32_t cell_w, int32_t cell_h, uint8_t *coverage, int32_t *line,
+                        int32_t *capital, float *left, float *advance);
+
 #endif

@@ -6646,12 +6646,11 @@ impl Game {
         } else if agreed > word.len() {
             self.console.line = format!("{before}{}", &first[..agreed]);
         } else {
+            // In columns, the console's letters all being as wide.
+            let width = fitting.iter().map(|name| name.len()).max().unwrap_or(0);
             let listed = fitting.chunks(CONSOLE_NAMES_A_LINE).map(|names| {
-                names
-                    .iter()
-                    .map(|name| name.as_str())
-                    .collect::<Vec<_>>()
-                    .join("  ")
+                let row: Vec<String> = names.iter().map(|name| format!("{name:width$}")).collect();
+                row.join("  ").trim_end().to_string()
             });
             self.console
                 .lines

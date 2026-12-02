@@ -205,6 +205,9 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if let Some(font) = platform::system_mono_letters(render::CONSOLE_LETTER_CELL) {
+        render::set_console_font(&font);
+    }
     let mut game = game::Game::new(width as f32, height as f32).with_start_seed(seed);
     game.saves_folder = platform::saves_folder();
     game.cut_buildings = [
@@ -268,8 +271,8 @@ fn main() {
     // When the battle track playing now is over, if one is.
     #[cfg(target_os = "macos")]
     let mut battle_track_ends: Option<Instant> = None;
-    // Which map's ground the disc's pictures, read with its models, were given to the backend
-    // with, once they have been.
+    // Which map's ground the pictures were given to the backend with, and whether the disc's,
+    // read with its models, were among them, once they have been.
     #[cfg(target_os = "macos")]
     let mut pictures_given = None;
     // The battlefield's sounds of firing and dying, waiting their turn and playing.
@@ -482,13 +485,14 @@ fn main() {
             }
         }
         #[cfg(target_os = "macos")]
-        if pictures_given != Some(game.battle_map)
-            && let Some(pictures) = render::original_pictures(game.battle_map)
-        {
+        let disc_read = render::original_is_read();
+        #[cfg(target_os = "macos")]
+        if pictures_given != Some((game.battle_map, disc_read)) {
+            let pictures = render::pictures(game.battle_map);
             platform.set_pictures(&pictures, render::PICTURE_SIDE as u32);
             let (wash, width, height) = render::original_wash(game.battle_map).unwrap_or_default();
             platform.set_wash(wash, width as u32, height as u32);
-            pictures_given = Some(game.battle_map);
+            pictures_given = Some((game.battle_map, disc_read));
         }
         platform.draw(&render::build_frame(&game), render::clear_color(&game));
     }

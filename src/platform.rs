@@ -378,6 +378,70 @@ unsafe extern "C" {
     fn oe_play_effect(samples: *const f32, frames: u32, channels: i32, rate: i32, volume: f32);
     fn oe_set_volumes(music: f32, lines: f32, effects: f32);
     fn oe_shutdown();
+    #[cfg(target_os = "macos")]
+    fn oe_mono_letters(
+        cell_w: i32,
+        cell_h: i32,
+        coverage: *mut u8,
+        line: *mut i32,
+        capital: *mut i32,
+        left: *mut f32,
+        advance: *mut f32,
+    ) -> i32;
+}
+
+/// The letters of the characters `' '` to `'~'` in the system's monospace font, as
+/// `system_mono_letters` draws them.
+pub struct MonoLetters {
+    /// Each letter's cell after the one before, rows from the top, how much each pixel is
+    /// covered.
+    pub coverage: Vec<u8>,
+    /// How many pixels across and down each cell is.
+    pub cell: (usize, usize),
+    /// The row from a cell's top that the letters stand on.
+    pub line: usize,
+    /// How tall the capitals are, in pixels.
+    pub capital: usize,
+    /// How far from a cell's left each letter starts, in pixels.
+    pub left: f32,
+    /// How far on from each letter the next starts, in pixels.
+    pub advance: f32,
+}
+
+/// How many characters `MonoLetters` has letters for: `' '` to `'~'`.
+pub const MONO_CHARACTERS: usize = 95;
+
+/// The system's monospace font drawn into cells this big, where the system has one.
+#[cfg(target_os = "macos")]
+pub fn system_mono_letters(cell: (usize, usize)) -> Option<MonoLetters> {
+    let mut coverage = vec![0; cell.0 * cell.1 * MONO_CHARACTERS];
+    let (mut line, mut capital, mut left, mut advance) = (0, 0, 0.0, 0.0);
+    // SAFETY: `coverage` holds a cell for each character, as the shim fills them.
+    let drawn = unsafe {
+        oe_mono_letters(
+            cell.0 as i32,
+            cell.1 as i32,
+            coverage.as_mut_ptr(),
+            &raw mut line,
+            &raw mut capital,
+            &raw mut left,
+            &raw mut advance,
+        )
+    };
+    (drawn != 0 && capital > 0 && advance > 0.0).then_some(MonoLetters {
+        coverage,
+        cell,
+        line: line as usize,
+        capital: capital as usize,
+        left,
+        advance,
+    })
+}
+
+/// The system's monospace font, which the shims of other systems do not draw.
+#[cfg(not(target_os = "macos"))]
+pub fn system_mono_letters(_cell: (usize, usize)) -> Option<MonoLetters> {
+    None
 }
 
 pub struct Platform;

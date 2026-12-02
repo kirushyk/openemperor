@@ -172,6 +172,19 @@ So the first plane is what is the building, the second what ground units may cro
 the room kept clear, the fourth the docking pads. Where the code that places buildings and
 moves units reads these planes is not traced yet (TASK-215).
 
+## Who a starport offers
+
+The rules' keys are a table of 349 names, 200 bytes each, from `0x20e3b4`; a key's number is
+its place there, and `GameObjectAttributes` switches on it less 47 (`0x127040`). `Starportable`
+is key 154: its case (`0x127dbd`) keeps it in byte `+0x389` of the kind's attributes, and
+`House` (key 148, `0x127e3f`) in byte `+0x381`. The defaults set before a kind's section is
+read (`0x125965`) make `Starportable` true, so every kind is starportable unless its rules say
+otherwise: the house's starport has to choose among them by more than that. The one reader of
+`+0x389` is a getter at `0x41520` in the units' virtual tables (slot `0x34`); the starport's
+entries for each kind and side are filled at `0x13d79e`, and the checks of what a side may
+make or order, the house byte among them, are at `0x13cb80` and `0x13d840`. Not yet traced
+through: which of those the starport's offers go by.
+
 ## How pictures are blended
 
 The picture loader at `0x41c931` reads the marks in a picture's name: `!` sets flag `0x4`, and

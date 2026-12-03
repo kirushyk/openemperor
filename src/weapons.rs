@@ -2467,7 +2467,10 @@ impl Combat {
             for cue in cues {
                 let key = (giver, cue.system, cue.part);
                 if !cue.starts {
+                    // Stopping takes away the particles it holds on the part then
+                    // (0x4b1de0), before a start after it holds a new one there.
                     self.emitters.retain(|emitter| emitter.key() != key);
+                    self.motes.retain(|mote| mote.held != Some(key));
                 } else if !self.emitters.iter().any(|emitter| emitter.key() == key) {
                     self.emitters.push(Emitter {
                         giver,
@@ -4528,6 +4531,34 @@ mod tests {
             combat.run_particles_of(&model, &units, n as f32 * update, update);
         }
         assert!(combat.motes.is_empty());
+    }
+
+    #[test]
+    fn a_held_particle_stopped_and_started_again_in_one_update_is_still_one() {
+        // As a Buzzsaw's light is stopped and started again two frames on, both of which an
+        // update can pass.
+        let model = ModelParticles {
+            cues: |_, last| {
+                let cue = |starts| Cue {
+                    system: 1,
+                    part: 0,
+                    starts,
+                };
+                match last {
+                    None => (vec![cue(true)], Some(0)),
+                    Some(_) => (vec![cue(false), cue(true)], Some(0)),
+                }
+            },
+            ..emitting_model()
+        };
+        let mut combat = Combat::default();
+        let mut units = vec![Unit::for_test(100.0, 100.0, UnitKind::Vehicle)];
+        units[0].id = 7;
+        let update = 1.0 / UPDATES_PER_SECOND;
+        for n in 0..10 {
+            combat.run_particles_of(&model, &units, n as f32 * update, update);
+            assert_eq!(combat.motes.len(), 1, "update {n}");
+        }
     }
 
     #[test]

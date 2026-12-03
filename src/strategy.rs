@@ -7,7 +7,7 @@
 
 use crate::battlefield::{Terrain, next_random};
 use crate::game::{Faction, OpponentKind};
-use crate::units::{self, BuildTerms, Relations, Role, Unit};
+use crate::units::{self, BuildTerms, Facing, Relations, Role, Unit};
 use crate::weapons::WeaponKind;
 
 /// Seconds between one look at the battle and the next.
@@ -444,8 +444,9 @@ fn room_near(
             // Each ring starts a little further round, so that rings do not line up.
             let angle = (n as f32 + ring as f32 * 0.5) / tries as f32 * std::f32::consts::TAU;
             let plot = role.plot_at(house, (x + reach * angle.cos(), z + reach * angle.sin()));
-            let fits = units::can_place_building(units, terrain, plot)
-                && units::leaves_lanes(units, plot, LANE);
+            let fits =
+                units::can_place_building(units, terrain, role, house, plot, Facing::default())
+                    && units::leaves_lanes(units, plot, LANE);
             fits.then(|| plot.center())
         })
     })

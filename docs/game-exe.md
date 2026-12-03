@@ -169,8 +169,14 @@ these bits and clears the rest; any other letter is an error (`0x61f024`):
 | `p` | 1 | 1 | | 1 | The building, driven over, a pad to dock on |
 
 So the first plane is what is the building, the second what ground units may cross, the third
-the room kept clear, the fourth the docking pads. Where the code that places buildings and
-moves units reads these planes is not traced yet (TASK-215).
+the room kept clear, the fourth the docking pads. A house's block is reached through the
+getters at `0x525d30` (width), `0x525d40` (rows), `0x525d60` (crossable), `0x525d90` (kept
+clear) and `0x525dc0` (pad). Before a building is placed (`0x595f60`), every square of the
+whole grid, turned as the building faces, whose first or third bit is set, `b`, `d`, `p` or
+`s`, is checked to be free to build on (`0x595d70`), and at least one of them near the house's
+own buildings (`0x595c90`); squares marked `n` are not looked at. So a building's plan on the
+grid is its grid less its open ground, and not always a rectangle. Where moving units read
+the planes (`0x485bxx`, `0x434xxx`) is not traced yet.
 
 ## Who a starport offers
 

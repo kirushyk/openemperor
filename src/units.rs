@@ -3217,6 +3217,95 @@ impl Role {
         }
     }
 
+    /// The grid squares of a building of this house on this plot, looking this way, that its
+    /// rules' `Occupy` marks with one of these letters: all of them for one whose squares are
+    /// all solid.
+    pub fn squares_marked_on(
+        self,
+        house: Faction,
+        plot: Plot,
+        facing: Facing,
+        marks: &'static [u8],
+    ) -> impl Iterator<Item = (i32, i32)> {
+        let (cols, rows) = self.plot_size(house);
+        let grid = self.occupy(house);
+        let (middle_u, middle_v) = (
+            plot.u as f32 + plot.cols as f32 / 2.0,
+            plot.v as f32 + plot.rows as f32 / 2.0,
+        );
+        (0..rows).flat_map(move |row| {
+            (0..cols).filter_map(move |col| {
+                let solid = grid.is_none_or(|grid| {
+                    let back = grid.len().saturating_sub(rows as usize);
+                    grid.get(back + row as usize)
+                        .and_then(|line| line.as_bytes().get(col as usize))
+                        .is_some_and(|mark| marks.contains(mark))
+                });
+                let across = col as f32 + 0.5 - cols as f32 / 2.0;
+                let ahead = rows as f32 / 2.0 - row as f32 - 0.5;
+                let (du, dv) = facing.turned((across, ahead));
+                solid.then(|| {
+                    (
+                        (middle_u + du).floor() as i32,
+                        (middle_v + dv).floor() as i32,
+                    )
+                })
+            })
+        })
+    }
+
+    /// How many rows its rules' `Occupy` has in front of its plot, kept clear.
+    fn rows_kept_clear(self, house: Faction) -> usize {
+        let (_, rows) = self.plot_size(house);
+        self.occupy(house)
+            .map_or(0, |grid| grid.len().saturating_sub(rows as usize))
+    }
+
+    /// The grid squares in front of a building of this house on this plot, looking this way,
+    /// that its rules' `Occupy` keeps clear, `s`.
+    pub fn squares_kept_clear_on(
+        self,
+        house: Faction,
+        plot: Plot,
+        facing: Facing,
+    ) -> impl Iterator<Item = (i32, i32)> {
+        let (cols, rows) = self.plot_size(house);
+        let grid = self.occupy(house).unwrap_or(&[]);
+        let front = self.rows_kept_clear(house);
+        let (middle_u, middle_v) = (
+            plot.u as f32 + plot.cols as f32 / 2.0,
+            plot.v as f32 + plot.rows as f32 / 2.0,
+        );
+        (0..front).flat_map(move |row| {
+            (0..cols).filter_map(move |col| {
+                let line = grid[row].as_bytes();
+                let across = col as f32 + 0.5 - cols as f32 / 2.0;
+                let ahead = rows as f32 / 2.0 + (front - row) as f32 - 0.5;
+                let (du, dv) = facing.turned((across, ahead));
+                (line.get(col as usize) == Some(&b's')).then(|| {
+                    (
+                        (middle_u + du).floor() as i32,
+                        (middle_v + dv).floor() as i32,
+                    )
+                })
+            })
+        })
+    }
+
+    /// The grid squares that must be free for a building of this house to go up on this plot,
+    /// looking this way, as GAME.EXE checks them before placing it (`0x595f60`): those its
+    /// rules' `Occupy` marks as the building, `b`, `d` and `p`, and the room it keeps clear in
+    /// front, `s`. Open ground it marks `n` is not its.
+    pub fn plan_squares(
+        self,
+        house: Faction,
+        plot: Plot,
+        facing: Facing,
+    ) -> impl Iterator<Item = (i32, i32)> {
+        self.squares_marked_on(house, plot, facing, b"bdp")
+            .chain(self.squares_kept_clear_on(house, plot, facing))
+    }
+
     /// Whether this square of its plot is where what it makes comes out: the middle of the
     /// side its door is on.
     pub fn is_exit(self, house: Faction, plot: Plot, facing: Facing, (u, v): (i32, i32)) -> bool {
@@ -4916,69 +5005,24 @@ impl Unit {
     /// The grid squares of a building its rules' `Occupy` marks with one of these letters, all
     /// of them for one whose squares are all solid.
     fn squares_marked(&self, marks: &'static [u8]) -> impl Iterator<Item = (i32, i32)> + '_ {
-        let (cols, rows) = self.role.plot_size(self.house);
-        let grid = self.role.occupy(self.house);
         self.plot().into_iter().flat_map(move |plot| {
-            let (middle_u, middle_v) = (
-                plot.u as f32 + plot.cols as f32 / 2.0,
-                plot.v as f32 + plot.rows as f32 / 2.0,
-            );
-            (0..rows).flat_map(move |row| {
-                (0..cols).filter_map(move |col| {
-                    let solid = grid.is_none_or(|grid| {
-                        let back = grid.len().saturating_sub(rows as usize);
-                        grid.get(back + row as usize)
-                            .and_then(|line| line.as_bytes().get(col as usize))
-                            .is_some_and(|mark| marks.contains(mark))
-                    });
-                    let across = col as f32 + 0.5 - cols as f32 / 2.0;
-                    let ahead = rows as f32 / 2.0 - row as f32 - 0.5;
-                    let (du, dv) = self.facing.turned((across, ahead));
-                    solid.then(|| {
-                        (
-                            (middle_u + du).floor() as i32,
-                            (middle_v + dv).floor() as i32,
-                        )
-                    })
-                })
-            })
+            self.role
+                .squares_marked_on(self.house, plot, self.facing, marks)
         })
     }
 
     /// How many rows its rules' `Occupy` has in front of its plot, kept clear.
     fn rows_kept_clear(&self) -> usize {
-        let (_, rows) = self.role.plot_size(self.house);
-        self.role
-            .occupy(self.house)
-            .map_or(0, |grid| grid.len().saturating_sub(rows as usize))
+        self.role.rows_kept_clear(self.house)
     }
 
     /// The grid squares in front of a building its rules' `Occupy` keeps clear, `s`: room left
     /// for what comes and goes, as harvesters coming round to back onto a refinery's pads.
     /// Another building may not go up on them.
     pub fn squares_kept_clear(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
-        let (cols, rows) = self.role.plot_size(self.house);
-        let grid = self.role.occupy(self.house).unwrap_or(&[]);
-        let front = self.rows_kept_clear();
         self.plot().into_iter().flat_map(move |plot| {
-            let (middle_u, middle_v) = (
-                plot.u as f32 + plot.cols as f32 / 2.0,
-                plot.v as f32 + plot.rows as f32 / 2.0,
-            );
-            (0..front).flat_map(move |row| {
-                (0..cols).filter_map(move |col| {
-                    let line = grid[row].as_bytes();
-                    let across = col as f32 + 0.5 - cols as f32 / 2.0;
-                    let ahead = rows as f32 / 2.0 + (front - row) as f32 - 0.5;
-                    let (du, dv) = self.facing.turned((across, ahead));
-                    (line.get(col as usize) == Some(&b's')).then(|| {
-                        (
-                            (middle_u + du).floor() as i32,
-                            (middle_v + dv).floor() as i32,
-                        )
-                    })
-                })
-            })
+            self.role
+                .squares_kept_clear_on(self.house, plot, self.facing)
         })
     }
 
@@ -6606,7 +6650,7 @@ fn free_plot_near(
         })
     };
     let roomy = |plot: Plot| leaves_lanes(units, plot, BROUGHT_LANE);
-    nearest(&|plot| can_place_building(units, terrain, plot) && roomy(plot))
+    nearest(&|plot| can_place_building(units, terrain, role, house, plot, facing) && roomy(plot))
         .or_else(|| nearest(&|plot| clear(plot) && roomy(plot)))
 }
 
@@ -6809,9 +6853,18 @@ pub fn cell_is_free(units: &[Unit], terrain: &Terrain, (u, v): (i32, i32)) -> bo
             })
 }
 
-/// Whether a new building could go up on these squares, all of them being free.
-pub fn can_place_building(units: &[Unit], terrain: &Terrain, plot: Plot) -> bool {
-    plot.cells().all(|cell| cell_is_free(units, terrain, cell))
+/// Whether a new building of this house could go up on this plot, looking this way: all the
+/// squares its plan has being free.
+pub fn can_place_building(
+    units: &[Unit],
+    terrain: &Terrain,
+    role: Role,
+    house: Faction,
+    plot: Plot,
+    facing: Facing,
+) -> bool {
+    role.plan_squares(house, plot, facing)
+        .all(|cell| cell_is_free(units, terrain, cell))
 }
 
 /// Whether these squares are close enough to one of this owner's buildings to build on.
@@ -14173,12 +14226,40 @@ mod tests {
     }
 
     #[test]
+    fn a_buildings_plan_is_its_occupy_rows_less_their_open_ground() {
+        let house = Faction::Atreides;
+        let plot = Role::Refinery.plot_at(house, (MAP_MIDDLE_X, 2715.0));
+        let plan: Vec<_> = Role::Refinery
+            .plan_squares(house, plot, Facing::default())
+            .collect();
+        // `ATRefinery`: three rows of 11 kept clear, then 7 rows of the building, 16 of whose
+        // squares are open ground.
+        assert_eq!(plan.len(), 3 * 11 + 7 * 11 - 16);
+        let open: Vec<_> = Role::Refinery
+            .squares_marked_on(house, plot, Facing::default(), b"n")
+            .collect();
+        assert_eq!(open.len(), 16);
+        assert!(open.iter().all(|square| !plan.contains(square)));
+        let clear: Vec<_> = Role::Refinery
+            .squares_kept_clear_on(house, plot, Facing::default())
+            .collect();
+        assert!(
+            clear
+                .iter()
+                .all(|square| !plot.contains(*square) && plan.contains(square))
+        );
+    }
+
+    #[test]
     fn a_new_building_needs_clear_land() {
         assert!(
             !can_place_building(
                 &[],
                 open_ground(),
-                Role::Barracks.plot_at(Faction::Atreides, (MAP_MIDDLE_X, 2715.0))
+                Role::Barracks,
+                Faction::Atreides,
+                Role::Barracks.plot_at(Faction::Atreides, (MAP_MIDDLE_X, 2715.0)),
+                Facing::default()
             ),
             "not on the sand"
         );
@@ -14189,17 +14270,26 @@ mod tests {
         assert!(!can_place_building(
             &units,
             terrain,
-            Role::Barracks.plot_at(Faction::Atreides, (barracks.x, barracks.z))
+            Role::Barracks,
+            Faction::Atreides,
+            Role::Barracks.plot_at(Faction::Atreides, (barracks.x, barracks.z)),
+            Facing::default()
         ));
         assert!(!can_place_building(
             &units,
             terrain,
-            Role::Barracks.plot_at(Faction::Atreides, (barracks.x + 67.88, barracks.z))
+            Role::Barracks,
+            Faction::Atreides,
+            Role::Barracks.plot_at(Faction::Atreides, (barracks.x + 67.88, barracks.z)),
+            Facing::default()
         ));
         assert!(can_place_building(
             &units,
             terrain,
-            Role::Barracks.plot_at(Faction::Atreides, (barracks.x - 633.6, barracks.z))
+            Role::Barracks,
+            Faction::Atreides,
+            Role::Barracks.plot_at(Faction::Atreides, (barracks.x - 633.6, barracks.z)),
+            Facing::default()
         ));
         let mut plane = Unit::for_test(barracks.x + 362.0, barracks.z, UnitKind::Aircraft);
         plane.alive = true;
@@ -14207,7 +14297,10 @@ mod tests {
             can_place_building(
                 &[plane],
                 terrain,
-                Role::Barracks.plot_at(Faction::Atreides, (plane.x, plane.z))
+                Role::Barracks,
+                Faction::Atreides,
+                Role::Barracks.plot_at(Faction::Atreides, (plane.x, plane.z)),
+                Facing::default()
             ),
             "what flies is not in the way"
         );
@@ -14218,13 +14311,19 @@ mod tests {
         assert!(!can_place_building(
             &[sitting],
             terrain,
-            Role::Barracks.plot_at(Faction::Atreides, (plane.x, plane.z))
+            Role::Barracks,
+            Faction::Atreides,
+            Role::Barracks.plot_at(Faction::Atreides, (plane.x, plane.z)),
+            Facing::default()
         ));
         assert!(
             !can_place_building(
                 &[],
                 terrain,
-                Role::Barracks.plot_at(Faction::Atreides, (MAP_MIDDLE_X - 45250.0, 2715.0))
+                Role::Barracks,
+                Faction::Atreides,
+                Role::Barracks.plot_at(Faction::Atreides, (MAP_MIDDLE_X - 45250.0, 2715.0)),
+                Facing::default()
             ),
             "off the map"
         );

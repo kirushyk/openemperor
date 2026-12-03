@@ -4819,7 +4819,7 @@ impl Game {
         };
         let terrain = battlefield::terrain(self.battle_map);
         let reachable = self.can_produce(role) && units::is_near_building_of(&self.units, plot, 0);
-        plot.cells()
+        role.plan_squares(self.faction_of(0), plot, self.placing_facing)
             .map(|(u, v)| {
                 let (x, z) = battlefield::grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
                 let can = reachable
@@ -10768,8 +10768,14 @@ mod tests {
         let (x, y) = buildable_spot_on_screen(&mut game);
         game.handle(Event::MouseMove(x, y));
         let squares = game.placing_squares();
+        // All its plot but the squares its `Occupy` leaves open ground.
         let (cols, rows) = Role::Factory.plot_size(game.faction_of(0));
-        assert_eq!(squares.len(), (cols * rows) as usize);
+        let open = match game.faction_of(0) {
+            Faction::Atreides => 1,
+            Faction::Harkonnen => 4,
+            _ => 0,
+        };
+        assert_eq!(squares.len(), (cols * rows) as usize - open);
         assert!(squares.iter().all(|&(_, s)| s != PlaceSquare::Blocked));
         let exits: Vec<_> = squares
             .iter()
@@ -13989,10 +13995,17 @@ mod tests {
                 !units::is_short_of_power(&game.units, owner),
                 "owner {owner} is not short of power"
             );
-            for role in [Role::Barracks, Role::Factory, lesser, greater] {
+            for role in [Role::Barracks, Role::Factory] {
                 assert_eq!(
                     has(&game, owner, role),
                     1,
+                    "owner {owner} builds a {role:?}"
+                );
+            }
+            // Its order has each tower twice, and it may be on to the second by now.
+            for role in [lesser, greater] {
+                assert!(
+                    has(&game, owner, role) >= 1,
                     "owner {owner} builds a {role:?}"
                 );
             }
@@ -15294,8 +15307,14 @@ mod tests {
             .find(|&(x, y)| {
                 game.view().land_at(terrain, x, y).is_some_and(|at| {
                     let plot = role.plot_facing(game.faction_of(0), at, game.placing_facing);
-                    units::can_place_building(&game.units, terrain, plot)
-                        && units::is_near_building_of(&game.units, plot, 0)
+                    units::can_place_building(
+                        &game.units,
+                        terrain,
+                        role,
+                        game.faction_of(0),
+                        plot,
+                        game.placing_facing,
+                    ) && units::is_near_building_of(&game.units, plot, 0)
                 })
             })
             .expect("somewhere to build")
@@ -18496,8 +18515,14 @@ mod tests {
             .find(|&(x, y)| {
                 game.view().land_at(terrain, x, y).is_some_and(|at| {
                     let plot = role.plot_facing(game.faction_of(0), at, game.placing_facing);
-                    units::can_place_building(&game.units, terrain, plot)
-                        && units::is_near_building_of(&game.units, plot, 0)
+                    units::can_place_building(
+                        &game.units,
+                        terrain,
+                        role,
+                        game.faction_of(0),
+                        plot,
+                        game.placing_facing,
+                    ) && units::is_near_building_of(&game.units, plot, 0)
                 })
             })
     }
@@ -18535,9 +18560,13 @@ mod tests {
         let mut game = in_setup();
         click_widget(&mut game, Action::CycleAlly(0));
         click_widget(&mut game, Action::CycleAlly(1));
+        // Opponents with no army and nothing to spend on one, so that no attack of theirs
+        // holds the player up.
+        game.skirmish.units = 0;
         click_widget(&mut game, Action::StartBattle);
         game.update(LOADING_SECONDS);
         assert_eq!(game.player_allies(), [Ally::Tleilaxu, Ally::Ix]);
+        game.money[1..].fill(0);
         game.units[0].selected = true;
         game.toggle_deploy();
         for _ in 0..200 {

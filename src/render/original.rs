@@ -1361,7 +1361,19 @@ struct Shape {
 struct Particles {
     system: xbf::ParticleSystem,
     layers: Vec<usize>,
-    added: bool,
+    blend: Blend,
+}
+
+/// How a particle's picture is laid over what is behind it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Blend {
+    /// Added whole, as GAME.EXE adds a picture not marked `@`.
+    #[default]
+    Added,
+    /// Added as much as the alpha GAME.EXE makes it shows, as a building's flares are.
+    Glowing,
+    /// Laid over by its alpha, as GAME.EXE lays a picture marked `@`.
+    SeenThrough,
 }
 
 /// One of a model's particle systems started or stopped on one of its parts, by their
@@ -2404,7 +2416,8 @@ fn read_shape(
         &mut shape.parts,
     );
     take_turns(&mut shape.parts);
-    read_particles(archive, &model, pictures, &mut shape);
+    let building = name.to_lowercase().starts_with(BUILDINGS);
+    read_particles(archive, &model, pictures, &mut shape, building);
     // With no part to lift its barrel, it is what holds the end of its first weapon that does.
     if !shape.parts.iter().any(|part| part.lift)
         && let Some(holder) = shape
@@ -2426,6 +2439,7 @@ fn read_particles(
     model: &xbf::Model,
     pictures: &mut HashMap<String, Picture>,
     shape: &mut Shape,
+    building: bool,
 ) {
     for system in &model.particle_systems {
         let names: Vec<String> = match system.frames {
@@ -2434,26 +2448,32 @@ fn read_particles(
                 .collect(),
             _ => vec![format!("{}.tga", system.picture)],
         };
-        // A light of its own, marked `%`, whose picture keeps no alpha is added, as a
-        // building's flares are, rather than shown as faintly as GAME.EXE would.
+        // A building's light of its own, marked `%`, whose picture keeps no alpha is added
+        // by the alpha GAME.EXE makes it, rather than laid over by it: as faint, and never
+        // darkening what is behind.
         let marks = &system.picture[..system.picture.len()
             - system
                 .picture
                 .trim_start_matches(|c: char| !c.is_alphanumeric())
                 .len()];
-        let own_light = marks.contains('%')
+        let own_light = building
+            && marks.contains('%')
             && names.first().is_some_and(|name| {
                 archive
                     .read(&format!("{TEXTURES}{name}"))
                     .is_some_and(|file| !xbf::tga_has_alpha(&file))
             });
-        let added = !system.picture.contains('@') || own_light;
+        let blend = match () {
+            _ if !system.picture.contains('@') => Blend::Added,
+            _ if own_light => Blend::Glowing,
+            _ => Blend::SeenThrough,
+        };
         let layers = names
             .into_iter()
             .filter_map(|name| {
-                // Seen through, it shows by the alpha GAME.EXE makes it, kept apart from the
-                // same picture added whole, as a model's glowing parts show it.
-                let key = if added {
+                // Not added whole, it shows by the alpha GAME.EXE makes it, kept apart from
+                // the same picture added whole, as a model's glowing parts show it.
+                let key = if blend == Blend::Added {
                     name.clone()
                 } else {
                     format!("{name}{MADE_ALPHA}")
@@ -2464,7 +2484,7 @@ fn read_particles(
                         .filter(|picture| picture.layer().is_some())
                         .count();
                     let mut picture = read_picture(archive, &name, layer);
-                    if !added {
+                    if blend != Blend::Added {
                         make_alpha(archive, &name, &mut picture);
                     }
                     pictures.insert(key.clone(), picture);
@@ -2475,7 +2495,7 @@ fn read_particles(
         shape.particles.push(Particles {
             system: system.clone(),
             layers,
-            added,
+            blend,
         });
     }
     shape.emissions = model
@@ -3309,7 +3329,11 @@ pub(super) fn mote_look(mote: &Mote) -> Option<MoteLook> {
         layer,
         color,
         half: system.size * 0.5 * system.growth.powi(changes(system.growth_after)),
-        added: particles.added,
+        level: match particles.blend {
+            Blend::Added => ADDED,
+            Blend::Glowing => GLOW,
+            Blend::SeenThrough => SEEN_THROUGH,
+        },
     })
 }
 
@@ -3318,7 +3342,8 @@ pub(super) struct MoteLook {
     pub layer: usize,
     pub color: [f32; 3],
     pub half: f32,
-    pub added: bool,
+    /// The level it is drawn at among the decals: `ADDED`, `GLOW` or `SEEN_THROUGH`.
+    pub level: f32,
 }
 
 /// Of a building's damaged models, the one for this share of its health left: the worst it
@@ -4873,7 +4898,7 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
 /// What a decal's level is for a light's glow, which adds all of its picture.
 const GLOW: f32 = -1.0;
 /// What it is for an effect's part added whole, its picture's alpha left aside.
-pub(super) const ADDED: f32 = -2.0;
+const ADDED: f32 = -2.0;
 /// What it is for what is seen through, which lays all of its picture over what is behind.
 pub(super) const SEEN_THROUGH: f32 = 1.0;
 /// What it is for a model's part that is seen through, such as a worm's dust or the joins of
@@ -6407,7 +6432,7 @@ mod tests {
     }
 
     #[test]
-    fn a_buildings_flares_are_added_while_debris_with_alpha_of_its_own_is_seen_through() {
+    fn a_buildings_flares_are_added_by_their_alpha_while_sand_and_debris_are_seen_through() {
         let Some(original) = read_original() else {
             return;
         };
@@ -6424,14 +6449,30 @@ mod tests {
             .filter(|particles| particles.system.picture == "@!%Engine")
             .collect();
         assert!(!flares.is_empty());
-        assert!(flares.iter().all(|particles| particles.added));
+        assert!(
+            flares
+                .iter()
+                .all(|particles| particles.blend == Blend::Glowing)
+        );
+        // The sand a Mongoose's steps throw up is no building's, and is seen through by the
+        // alpha GAME.EXE makes it.
+        let mongoose = given_off("Units\\AT_mongoose_H0.xbf");
+        let sand: Vec<_> = mongoose
+            .iter()
+            .filter(|particles| particles.system.picture == "!%09@sand")
+            .collect();
+        assert!(!sand.is_empty());
+        assert!(
+            sand.iter()
+                .all(|particles| particles.blend == Blend::SeenThrough)
+        );
         // A debris picture marked `%` with an alpha of its own is still seen through by it.
         assert!(
             original
                 .particles
                 .iter()
                 .filter(|particles| particles.system.picture == "!@%DebrisBru")
-                .all(|particles| !particles.added)
+                .all(|particles| particles.blend == Blend::SeenThrough)
         );
     }
 
@@ -6446,7 +6487,7 @@ mod tests {
             .iter()
             .find(|particles| particles.system.picture == "!@sm")
             .unwrap();
-        assert!(!smoke.added);
+        assert_eq!(smoke.blend, Blend::SeenThrough);
         let side = PICTURE_SIDE * PICTURE_SIDE * 4;
         let picture = &original.pictures[smoke.layers[5] * side..][..side];
         let pixel = |x: usize, y: usize| &picture[(y * PICTURE_SIDE + x) * 4..][..4];
@@ -6562,7 +6603,7 @@ mod tests {
             .collect();
         let flash = flashes.first().expect("the starport's flash");
         assert_eq!(flash.layers.len(), 5, "five pictures, !%RFlash0 to 4");
-        assert!(flash.added, "added to what is behind it, not marked @");
+        assert_eq!(flash.blend, Blend::Added, "not marked @");
         let landing = flashes.len();
         assert!(landing >= 4, "its landing and centre lights");
     }
@@ -6711,7 +6752,7 @@ mod tests {
         assert_eq!(first.layer, fire.layers[0]);
         assert_eq!(first.color, [1.0, 152.0 / 255.0, 136.0 / 255.0]);
         assert_eq!(first.half, 11.0);
-        assert!(first.added);
+        assert_eq!(first.level, ADDED);
         // Its twelve pictures, each three updates; and fifteen out of 255 off each color an
         // update from its sixth on.
         assert_eq!(mote_look(&mote(4)).unwrap().layer, fire.layers[1]);

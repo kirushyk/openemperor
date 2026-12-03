@@ -34,11 +34,11 @@ these is in the original's executable is in [game-exe.md](game-exe.md).
     second;
   - its lights casting light.
 
-  Ours differ on purpose in one way: a particle whose picture is marked `%`, light of its own,
-  and `@`, and keeps no alpha, is added to what is behind it, where GAME.EXE lays it over by
-  the faint alpha it makes it. These are the `@!%Engine` flares on the Ordos buildings, the
-  smelters and the Ordos hangar, and the `!%09@sand` of the sonic tank's shot and the
-  Mongoose.
+  Ours differ on purpose in one way: a building's particle whose picture is marked `%`, light
+  of its own, and `@`, and keeps no alpha, is added to what is behind it as much as the alpha
+  GAME.EXE makes it shows, where GAME.EXE lays it over by that alpha: as faint, never
+  darkening. These are the `@!%Engine` flares on the Ordos buildings, the smelters and the
+  Ordos hangar.
 - **How the effects block is laid out**: the particle systems and the table of what the
   animation sets off at each frame are read as GAME.EXE reads them. The sounds, new pictures
   and slides are still found by a guess at the table that puts each one frame later than the

@@ -195,7 +195,7 @@ The picture loader at `0x41c931` reads the marks in a picture's name: `!` sets f
 Atreides palace's beam and the hawk over what flees, painted with `eaglebeam.tga`, whose alpha
 is nothing anywhere, and its hawk's `eaglewing.tga`, show only added.
 
-A picture marked `!` is drawn blended and without writing depth (`0x40ee20`): added with
+A picture marked `!` is drawn blended, with alpha testing off (`0x40ee20`): added with
 `0x200` (D3D `ONE`/`ONE`), multiplied with `0x80` (`ZERO`/`SRCCOLOR`), and otherwise laid over
 what is behind by its alpha (`SRCALPHA`/`INVSRCALPHA`). One whose file keeps no alpha, as a
 24-bit TGA, is given one as it is handed to Direct3D (`0x408980`, `0x408d0d`): the figure of
@@ -253,6 +253,10 @@ its next picture after its updates for each. There are at most 2000 particles; a
 that takes the place of one by chance. None are given off where the player cannot see, and
 fewer when the game runs below 25 frames a second. A particle's picture is added to what is
 behind it unless its name has `@`, when it is seen through (`0x4b34c0` sets flag `0x200`).
+Particles are not turned: each update writes for each into one of two lists of points (2000
+and 100, made at `0x4b1764`) only where it is, half its size and its color, with the place of
+its picture among the system's frames copied beside it (`0x4b30ff`), and nothing to turn it
+by; each shows square to the screen.
 
 The picture loader reads a figure only from the two characters right after a `!`, and only if
 both are digits (`0x41c973`): `!05halfblack` has 5, while `!%01fire` and `!5flash` have none.

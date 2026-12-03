@@ -2818,11 +2818,7 @@ fn draw_mote(
             g: look.color[1],
             b: look.color[2],
             seen: battlefield::edge_light(terrain.extent(), at[0], at[2]),
-            level: if look.added {
-                original::ADDED
-            } else {
-                original::SEEN_THROUGH
-            },
+            level: look.level,
             stain: [0.0; 3],
             picture: [(across + 1.0) / 2.0, (down + 1.0) / 2.0, look.layer as f32],
             team: [0.0; 3],

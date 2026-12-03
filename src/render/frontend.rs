@@ -6,6 +6,7 @@ use super::original::{IDENTITY, PICTURE_SIDE, point, times};
 use crate::archive::Archive;
 use crate::platform::Vertex;
 use crate::xbf::{self, Animation, Image, Object};
+use std::collections::HashMap;
 
 /// Where the scene is in the disc's interface archive.
 pub(super) const SCENE: &str = "FRONTEND\\MAIN.XBF";
@@ -37,6 +38,11 @@ struct Picture {
     tiles: usize,
     light: bool,
 }
+
+/// The pictures already given to the backend for scenes, by their names, so that scenes
+/// showing the same picture share its layers: none for a picture that cannot be read.
+#[derive(Default)]
+pub(super) struct Given(HashMap<String, Option<Picture>>);
 
 /// A triangle of the scene: its corners, where each is on its picture, and which picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -76,6 +82,7 @@ pub(super) fn read(
     textures: &Archive,
     pictures: &mut Vec<u8>,
     layers: &mut usize,
+    given: &mut Given,
 ) -> Option<Scene> {
     let model = xbf::parse(model)?;
     let roots = model
@@ -83,7 +90,7 @@ pub(super) fn read(
         .iter()
         .map(|object| (object, IDENTITY))
         .collect();
-    build(&model, roots, textures, pictures, layers)
+    build(&model, roots, textures, pictures, layers, given)
 }
 
 /// Reads only the parts of a model of these names, and what sits in them, as a scene, the
@@ -94,6 +101,7 @@ pub(super) fn read_parts(
     textures: &Archive,
     pictures: &mut Vec<u8>,
     layers: &mut usize,
+    given: &mut Given,
 ) -> Option<Scene> {
     fn find<'a>(
         object: &'a Object,
@@ -128,7 +136,7 @@ pub(super) fn read_parts(
         .filter(|(part, _)| !roots.iter().any(|(other, _)| holds(other, &part.name)))
         .copied()
         .collect();
-    build(&model, roots, textures, pictures, layers)
+    build(&model, roots, textures, pictures, layers, given)
 }
 
 /// A scene of these parts of a model, each with where what it sits in stands.
@@ -138,36 +146,40 @@ fn build(
     textures: &Archive,
     pictures: &mut Vec<u8>,
     layers: &mut usize,
+    given: &mut Given,
 ) -> Option<Scene> {
     let mut scene = Scene::default();
     for name in &model.textures {
-        let image = textures
-            .read(&format!("{TEXTURES}{name}"))
-            .and_then(|data| xbf::tga(&data));
-        scene.pictures.push(image.map(|image| {
-            let tiles = (image.width / PICTURE_SIDE).clamp(1, MOST_TILES);
-            let picture = Picture {
-                first: *layers,
-                tiles,
-                light: name.starts_with(LIGHT),
-            };
-            for (across, down) in (0..tiles * tiles).map(|n| (n % tiles, n / tiles)) {
-                let mut tile = tile(&image, tiles, (across, down));
-                // Light adds only as much as its picture shows: none where it is see-through,
-                // as round the triangle of the hourglass's and the pointer's pictures.
-                if picture.light {
-                    for texel in tile.chunks_exact_mut(4) {
-                        let shown = u16::from(texel[3]);
-                        for channel in &mut texel[..3] {
-                            *channel = (u16::from(*channel) * shown / 255) as u8;
+        let picture = given.0.entry(name.clone()).or_insert_with(|| {
+            let image = textures
+                .read(&format!("{TEXTURES}{name}"))
+                .and_then(|data| xbf::tga(&data));
+            image.map(|image| {
+                let tiles = (image.width / PICTURE_SIDE).clamp(1, MOST_TILES);
+                let picture = Picture {
+                    first: *layers,
+                    tiles,
+                    light: name.starts_with(LIGHT),
+                };
+                for (across, down) in (0..tiles * tiles).map(|n| (n % tiles, n / tiles)) {
+                    let mut tile = tile(&image, tiles, (across, down));
+                    // Light adds only as much as its picture shows: none where it is see-through,
+                    // as round the triangle of the hourglass's and the pointer's pictures.
+                    if picture.light {
+                        for texel in tile.chunks_exact_mut(4) {
+                            let shown = u16::from(texel[3]);
+                            for channel in &mut texel[..3] {
+                                *channel = (u16::from(*channel) * shown / 255) as u8;
+                            }
                         }
                     }
+                    pictures.extend(tile);
                 }
-                pictures.extend(tile);
-            }
-            *layers += tiles * tiles;
-            picture
-        }));
+                *layers += tiles * tiles;
+                picture
+            })
+        });
+        scene.pictures.push(*picture);
     }
     for (object, above) in roots {
         gather(object, &above, &model.slides, &mut scene);

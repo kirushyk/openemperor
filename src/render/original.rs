@@ -1988,8 +1988,9 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         })
         .collect();
     let symbols = read_symbols(disc).unwrap_or_default();
+    let mut given = frontend::Given::default();
     let menu = read_interface(disc, frontend::SCENE)
-        .and_then(|model| frontend::read(&model, &archive, &mut pictures, &mut layers));
+        .and_then(|model| frontend::read(&model, &archive, &mut pictures, &mut layers, &mut given));
     let lettering = archive
         .read(&format!("{TEXTURES}{FONT_PICTURE}"))
         .and_then(|bytes| xbf::tga(&bytes))
@@ -1999,25 +2000,46 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         .iter()
         .map(|(_, name)| {
             let model = read_interface(disc, &format!("{CURSOR_FOLDER}{name}.xbf"))?;
-            frontend::read(&model, &archive, &mut pictures, &mut layers)
+            frontend::read(&model, &archive, &mut pictures, &mut layers, &mut given)
         })
         .collect();
     let sidebar = read_interface(disc, SIDEBAR);
     let sidebar_frame = sidebar.as_ref().and_then(|model| {
-        frontend::read_parts(model, &SIDEBAR_FRAME, &archive, &mut pictures, &mut layers)
+        frontend::read_parts(
+            model,
+            &SIDEBAR_FRAME,
+            &archive,
+            &mut pictures,
+            &mut layers,
+            &mut given,
+        )
     });
     let symbol_scenes = SYMBOLS
         .iter()
         .map(|(_, parts)| {
             let model = sidebar.as_ref()?;
-            frontend::read_parts(model, parts, &archive, &mut pictures, &mut layers)
+            frontend::read_parts(
+                model,
+                parts,
+                &archive,
+                &mut pictures,
+                &mut layers,
+                &mut given,
+            )
         })
         .collect();
     let tab_glows = TAB_GLOWS
         .iter()
         .map(|&(_, part)| {
             let model = sidebar.as_ref()?;
-            frontend::read_parts(model, &[part], &archive, &mut pictures, &mut layers)
+            frontend::read_parts(
+                model,
+                &[part],
+                &archive,
+                &mut pictures,
+                &mut layers,
+                &mut given,
+            )
         })
         .collect();
     (!shapes.is_empty()).then_some(Original {
@@ -6326,6 +6348,21 @@ mod tests {
         let original = read_shapes(Path::new("/Volumes/EMPEROR1"))?;
         let _ = ORIGINAL.set(original);
         ORIGINAL.get()
+    }
+
+    #[test]
+    fn the_pictures_with_any_maps_ground_fit_the_most_layers_metal_takes() {
+        /// The most pictures Metal takes in one array of them.
+        const METAL_LAYERS_AT_MOST: usize = 2048;
+        let Some(original) = read_original() else {
+            return;
+        };
+        let side = PICTURE_SIDE * PICTURE_SIDE * 4;
+        for map in 0..crate::maps::list().len() {
+            let ground = land(map).map_or(0, |land| land.pictures.len() / side);
+            let layers = original.layers + ground;
+            assert!(layers <= METAL_LAYERS_AT_MOST, "map {map}: {layers}");
+        }
     }
 
     /// The names of the systems a model starts and stops going on over these postures, one

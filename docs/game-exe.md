@@ -195,6 +195,14 @@ The picture loader at `0x41c931` reads the marks in a picture's name: `!` sets f
 Atreides palace's beam and the hawk over what flees, painted with `eaglebeam.tga`, whose alpha
 is nothing anywhere, and its hawk's `eaglewing.tga`, show only added.
 
+A picture marked `!` is drawn blended and without writing depth (`0x40ee20`): added with
+`0x200` (D3D `ONE`/`ONE`), multiplied with `0x80` (`ZERO`/`SRCCOLOR`), and otherwise laid over
+what is behind by its alpha (`SRCALPHA`/`INVSRCALPHA`). One whose file keeps no alpha, as a
+24-bit TGA, is given one as it is handed to Direct3D (`0x408980`, `0x408d0d`): the figure of
+the two digits right after its `!`, if there are, 17 times over; otherwise the brightest of
+its red, green and blue shifted down by 2, a quarter of it. So a particle's smoke such as
+`!@sm`, grey puffs on black, shows faintly and nothing of its black.
+
 ## How the models' particle systems run
 
 A model's effects block starts with `FXDataHeader`, padded to `0x14` bytes, then its version

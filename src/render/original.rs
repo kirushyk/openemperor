@@ -2434,24 +2434,35 @@ fn read_particles(
                 .collect(),
             _ => vec![format!("{}.tga", system.picture)],
         };
+        let added = !system.picture.contains('@');
         let layers = names
             .into_iter()
             .filter_map(|name| {
-                if !pictures.contains_key(&name) {
+                // Seen through, it shows by the alpha GAME.EXE makes it, kept apart from the
+                // same picture added whole, as a model's glowing parts show it.
+                let key = if added {
+                    name.clone()
+                } else {
+                    format!("{name}{MADE_ALPHA}")
+                };
+                if !pictures.contains_key(&key) {
                     let layer = pictures
                         .values()
                         .filter(|picture| picture.layer().is_some())
                         .count();
-                    let picture = read_picture(archive, &name, layer);
-                    pictures.insert(name.clone(), picture);
+                    let mut picture = read_picture(archive, &name, layer);
+                    if !added {
+                        make_alpha(archive, &name, &mut picture);
+                    }
+                    pictures.insert(key.clone(), picture);
                 }
-                pictures[&name].layer()
+                pictures[&key].layer()
             })
             .collect();
         shape.particles.push(Particles {
             system: system.clone(),
             layers,
-            added: !system.picture.contains('@'),
+            added,
         });
     }
     shape.emissions = model
@@ -2605,6 +2616,38 @@ fn read_picture(archive: &Archive, name: &str, layer: usize) -> Picture {
             self_lit: is_self_lit(name),
         },
         None => Picture::Missing,
+    }
+}
+
+/// What follows the name of a particle's picture seen through among the pictures read, kept
+/// apart from the picture of that name: `:` is in no picture's name.
+const MADE_ALPHA: &str = ":made alpha";
+
+/// Gives a picture marked `!` whose file has no alpha of its own the one GAME.EXE makes it as
+/// it hands it over (`0x408d0d`): from the two digits right after its `!`, if they are, that
+/// figure up to 15, 17 times over (`0x41c973`); otherwise its brightest of red, green and
+/// blue, a quarter of it.
+fn make_alpha(archive: &Archive, name: &str, picture: &mut Picture) {
+    let (Picture::Glow { image, .. } | Picture::SeeThrough { image, .. }) = picture else {
+        return;
+    };
+    let Some(after) = name.find('!').map(|at| &name.as_bytes()[at + 1..]) else {
+        return;
+    };
+    let file = archive.read(&format!("{TEXTURES}{name}"));
+    if file.as_deref().is_none_or(xbf::tga_has_alpha) {
+        return;
+    }
+    let figure = match after {
+        [tens, ones, ..] if tens.is_ascii_digit() && ones.is_ascii_digit() => {
+            Some((u32::from(tens - b'0') * 10 + u32::from(ones - b'0')).min(15) as u8)
+        }
+        _ => None,
+    };
+    for pixel in &mut image.pixels {
+        pixel[3] = figure.map_or(pixel[0].max(pixel[1]).max(pixel[2]) >> 2, |figure| {
+            figure * 17
+        });
     }
 }
 
@@ -6348,6 +6391,31 @@ mod tests {
         let original = read_shapes(Path::new("/Volumes/EMPEROR1"))?;
         let _ = ORIGINAL.set(original);
         ORIGINAL.get()
+    }
+
+    #[test]
+    fn a_seen_through_particles_picture_with_no_alpha_shows_by_the_one_game_exe_makes_it() {
+        let Some(original) = read_original() else {
+            return;
+        };
+        // `!@sm5.tga` is a grey puff on black, with no alpha of its own.
+        let smoke = original
+            .particles
+            .iter()
+            .find(|particles| particles.system.picture == "!@sm")
+            .unwrap();
+        assert!(!smoke.added);
+        let side = PICTURE_SIDE * PICTURE_SIDE * 4;
+        let picture = &original.pictures[smoke.layers[5] * side..][..side];
+        let pixel = |x: usize, y: usize| &picture[(y * PICTURE_SIDE + x) * 4..][..4];
+        // None of its black corner shows, and of the rest a quarter of its brightest.
+        assert_eq!(pixel(0, 0)[3], 0);
+        let middle = pixel(PICTURE_SIDE / 2, PICTURE_SIDE / 2);
+        let brightest = middle[..3].iter().max().unwrap();
+        assert!(
+            middle[3] > 0 && middle[3].abs_diff(brightest >> 2) <= 2,
+            "{middle:?}"
+        );
     }
 
     #[test]

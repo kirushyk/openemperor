@@ -1043,6 +1043,12 @@ impl Image {
     }
 }
 
+/// Whether a TGA file keeps an alpha for its pixels: bits of it in a pixel of 16 or 32.
+pub fn tga_has_alpha(data: &[u8]) -> bool {
+    data.get(16..18)
+        .is_some_and(|head| matches!(head[0], 16 | 32) && head[1] & 0x0f != 0)
+}
+
 /// The picture in an uncompressed true-color TGA file, if it is one.
 pub fn tga(data: &[u8]) -> Option<Image> {
     const TRUE_COLOR: u8 = 2;

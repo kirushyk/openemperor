@@ -2434,7 +2434,20 @@ fn read_particles(
                 .collect(),
             _ => vec![format!("{}.tga", system.picture)],
         };
-        let added = !system.picture.contains('@');
+        // A light of its own, marked `%`, whose picture keeps no alpha is added, as a
+        // building's flares are, rather than shown as faintly as GAME.EXE would.
+        let marks = &system.picture[..system.picture.len()
+            - system
+                .picture
+                .trim_start_matches(|c: char| !c.is_alphanumeric())
+                .len()];
+        let own_light = marks.contains('%')
+            && names.first().is_some_and(|name| {
+                archive
+                    .read(&format!("{TEXTURES}{name}"))
+                    .is_some_and(|file| !xbf::tga_has_alpha(&file))
+            });
+        let added = !system.picture.contains('@') || own_light;
         let layers = names
             .into_iter()
             .filter_map(|name| {
@@ -6391,6 +6404,35 @@ mod tests {
         let original = read_shapes(Path::new("/Volumes/EMPEROR1"))?;
         let _ = ORIGINAL.set(original);
         ORIGINAL.get()
+    }
+
+    #[test]
+    fn a_buildings_flares_are_added_while_debris_with_alpha_of_its_own_is_seen_through() {
+        let Some(original) = read_original() else {
+            return;
+        };
+        let given_off = |model: &str| -> Vec<&Particles> {
+            original.shapes[model]
+                .emissions
+                .iter()
+                .map(|emission| &original.particles[emission.system as usize])
+                .collect()
+        };
+        let factory = given_off("Buildings\\or_factory_H0.XBF");
+        let flares: Vec<_> = factory
+            .iter()
+            .filter(|particles| particles.system.picture == "@!%Engine")
+            .collect();
+        assert!(!flares.is_empty());
+        assert!(flares.iter().all(|particles| particles.added));
+        // A debris picture marked `%` with an alpha of its own is still seen through by it.
+        assert!(
+            original
+                .particles
+                .iter()
+                .filter(|particles| particles.system.picture == "!@%DebrisBru")
+                .all(|particles| !particles.added)
+        );
     }
 
     #[test]

@@ -16448,6 +16448,98 @@ mod tests {
     }
 
     #[test]
+    fn harvesters_dock_at_a_refinery_hemmed_in_but_for_a_lane_to_the_room_it_keeps_clear() {
+        let mut units = refinery_and_harvesters(3);
+        let house = Faction::Atreides;
+        let (cols, rows) = Role::Refinery.plot_size(house);
+        let (factory_cols, factory_rows) = Role::Factory.plot_size(house);
+        let mut put = |x: f32, z: f32, id: u32| {
+            let mut factory = unit_at(x, z, UnitKind::Building);
+            (factory.role, factory.weapon, factory.id) = (Role::Factory, WeaponKind::Unarmed, id);
+            units.push(factory);
+        };
+        // Against both its sides, and in front just past the rows it keeps clear, but for a
+        // lane three squares wide in the middle.
+        let apart = (cols + factory_cols) as f32 * CELL_SIDE / 2.0;
+        put(MAP_MIDDLE_X - apart, 2715.0, 10);
+        put(MAP_MIDDLE_X + apart, 2715.0, 11);
+        let ahead = (rows as f32 / 2.0 + 3.0 + factory_rows as f32 / 2.0) * CELL_SIDE;
+        let aside = (1.5 + factory_cols as f32 / 2.0) * CELL_SIDE;
+        put(MAP_MIDDLE_X - aside, 2715.0 + ahead, 12);
+        put(MAP_MIDDLE_X + aside, 2715.0 + ahead, 13);
+        for (n, harvester) in units[1..4].iter_mut().enumerate() {
+            harvester.x = MAP_MIDDLE_X + (n as f32 - 1.0) * 90.51;
+            harvester.z = 2715.0 + ahead + 1086.0;
+        }
+        let mut money = [0];
+        let mut docked = [false; 3];
+        for _ in 0..2400 {
+            work(&mut units, &mut money, 0.05);
+            for harvester in &units[1..4] {
+                if let Harvest::Dumping(dock) = harvester.harvest {
+                    docked[dock.pad] = true;
+                }
+            }
+        }
+        assert_eq!(docked, [true; 3], "each pad was got onto");
+    }
+
+    #[test]
+    fn harvesters_dock_at_a_refinery_with_cliffs_all_round_but_for_a_way_to_its_clear_rows() {
+        // The refinery's own squares and the rows it keeps clear are room enough.
+        let mut units = refinery_and_harvesters(4);
+        let refinery = units[0];
+        let plot = refinery.plot().unwrap();
+        let clear: Vec<_> = refinery.squares_kept_clear().collect();
+        let (mid_u, mid_v) = (plot.u + plot.cols / 2, plot.v + plot.rows / 2);
+        let (clear_u, clear_v) = (
+            clear.iter().map(|c| c.0).sum::<i32>() / clear.len() as i32,
+            clear.iter().map(|c| c.1).sum::<i32>() / clear.len() as i32,
+        );
+        let out = ((clear_u - mid_u).signum(), (clear_v - mid_v).signum());
+        let mut open: Vec<(i32, i32)> = plot.cells().chain(clear.iter().copied()).collect();
+        for step in 0..24 {
+            for side in -1..=1 {
+                let (along_u, along_v) = (clear_u + out.0 * step, clear_v + out.1 * step);
+                open.push((along_u + side * out.1.abs(), along_v + side * out.0.abs()));
+            }
+        }
+        let mut terrain = Terrain::open_rock().with_ground(
+            Ground::Cliff,
+            ((plot.u - 12) as usize, (plot.v - 12) as usize),
+            (plot.cols as usize + 24, plot.rows as usize + 24),
+        );
+        for &(u, v) in &open {
+            terrain = terrain.with_ground(Ground::Rock, (u as usize, v as usize), (1, 1));
+        }
+        let (far_u, far_v) = (clear_u + out.0 * 22, clear_v + out.1 * 22);
+        for (n, harvester) in units[1..5].iter_mut().enumerate() {
+            let n = n % 3;
+            let (x, z) = grid_to_world(
+                far_u as f32 + 0.5 + out.1.abs() as f32 * (n as f32 - 1.0),
+                far_v as f32 + 0.5 + out.0.abs() as f32 * (n as f32 - 1.0),
+            );
+            // The fourth behind the others.
+            (harvester.x, harvester.z) = (x, z);
+        }
+        units[4].x += out.0 as f32 * 2.0 * CELL_SIDE;
+        units[4].z += out.1 as f32 * 2.0 * CELL_SIDE;
+        let mut money = [0];
+        let mut emptied = [false; 4];
+        for _ in 0..4800 {
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
+            tend_harvesters(&mut units, &terrain, &mut money, 0.05);
+            for (n, harvester) in units[1..5].iter().enumerate() {
+                emptied[n] |= matches!(harvester.harvest, Harvest::Dumping(_));
+            }
+        }
+        assert_eq!(
+            emptied, [true; 4],
+            "each emptied its load, the last after waiting"
+        );
+    }
+
+    #[test]
     fn a_refinery_takes_three_harvesters_at_once_and_the_fourth_waits() {
         let mut units = refinery_and_harvesters(4);
         let mut money = [0];

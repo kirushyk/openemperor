@@ -34,11 +34,11 @@ pub use original::names_icon;
 pub use original::{
     PICTURE_SIDE, Symbol, icon as original_icon, is_read as original_is_read,
     launch_point as original_launch_point, load as load_original_models,
-    muzzles as original_muzzles, noise_sounds as original_noise_sounds,
-    pictures as original_pictures, spectacle_sounds as original_spectacle_sounds,
-    symbol as original_symbol, unit_sounds as original_unit_sounds,
-    upgrade_icon as original_upgrade_icon, wash as original_wash,
-    wormsign_sounds as original_wormsign_sounds,
+    model_particles as original_model_particles, muzzles as original_muzzles,
+    noise_sounds as original_noise_sounds, pictures as original_pictures,
+    spectacle_sounds as original_spectacle_sounds, symbol as original_symbol,
+    unit_sounds as original_unit_sounds, upgrade_icon as original_upgrade_icon,
+    wash as original_wash, wormsign_sounds as original_wormsign_sounds,
 };
 
 type Color = [f32; 4];
@@ -2291,8 +2291,11 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
         let thin = (2.5 * s).max(1.0);
         canvas.deep_line(view, beam.from, beam.to, thin, faded(core, beam.life));
     }
-    for spray in game.combat.sprays.iter().filter(|s| seen(s.from)) {
-        draw_spray(canvas, view, spray);
+    // The models' particle systems fire with their own flame and gas, in place of ours.
+    if !original::shows_particles() {
+        for spray in game.combat.sprays.iter().filter(|s| seen(s.from)) {
+            draw_spray(canvas, view, spray);
+        }
     }
     for flamelet in game.combat.flamelets.iter().filter(|f| seen(f.position)) {
         draw_flamelet(canvas, view, flamelet);
@@ -2475,6 +2478,9 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     }
     for wisp in game.combat.wisps.iter().filter(|w| seen(w.position)) {
         draw_wisp(canvas, view, wisp);
+    }
+    for mote in game.combat.motes.iter().filter(|m| seen(m.position)) {
+        draw_mote(canvas, game, view, mote);
     }
     // The starport's frigate, as the disc has it.
     if let Some(frigate) = game.frigate.as_ref() {
@@ -2773,6 +2779,59 @@ fn draw_puff(
             EffectVertex::of(Vertex::new(corners[2], edge), depth),
         ]);
     }
+}
+
+/// A particle of one of the models' particle systems: its picture facing the camera, colored
+/// as its system has it, added to what is behind it or seen through, as the original draws
+/// them. It is brought towards the camera by half its width, and shrunk to look as big as it
+/// is, so that the ground or the wall it is given off at does not cut it.
+fn draw_mote(
+    canvas: &mut Canvas,
+    game: &Game,
+    view: &battlefield::View,
+    mote: &crate::weapons::Mote,
+) {
+    let Some(look) = original::mote_look(mote) else {
+        return;
+    };
+    let (x, y, z) = mote.position;
+    let eye = view.position();
+    let toward = [eye[0] - x, eye[1] - y, eye[2] - z];
+    let far = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
+    if far <= look.half * 2.0 {
+        return;
+    }
+    let toward = toward.map(|c| c / far);
+    let right = unit_vector(cross([0.0, 1.0, 0.0], toward));
+    let up = cross(toward, right);
+    let half = look.half * (far - look.half) / far;
+    let middle = offset([x, y, z], toward, look.half);
+    let terrain = battlefield::terrain(game.battle_map);
+    let corner = |across: f32, down: f32| {
+        let at = offset(offset(middle, right, across * half), up, -down * half);
+        WorldVertex {
+            x: at[0],
+            y: at[1],
+            z: at[2],
+            normal: toward,
+            r: look.color[0],
+            g: look.color[1],
+            b: look.color[2],
+            seen: battlefield::edge_light(terrain.extent(), at[0], at[2]),
+            level: if look.added {
+                original::ADDED
+            } else {
+                original::SEEN_THROUGH
+            },
+            stain: [0.0; 3],
+            picture: [(across + 1.0) / 2.0, (down + 1.0) / 2.0, look.layer as f32],
+            team: [0.0; 3],
+            fog: battlefield::fog_at(game.fog.as_ref(), at[0], at[2]),
+        }
+    };
+    let [a, b, c, d] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(across, down)| corner(across, down));
+    canvas.decals.extend([a, b, c, a, c, d]);
 }
 
 /// A cone of fire or gas, solid where it leaves the nozzle and fading towards its far edge,
@@ -3282,7 +3341,8 @@ fn draw_unit(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &
         if unit.role == Role::AtAdp {
             draw_jet_flame(canvas, game, view, unit, models::DRONE_NOZZLE);
         }
-        if unit.role == Role::Carryall {
+        // The disc's carryall gives off its own particles from its engines.
+        if unit.role == Role::Carryall && !original::has_model(unit) {
             let [a, u, c] = units::CARRYALL_JET_NOZZLE;
             for c in [-c, c] {
                 draw_jet_flame(canvas, game, view, unit, [a, u, c]);

@@ -225,6 +225,7 @@ fn main() {
         render::load_original_models(disc);
         units::fire_from(render::original_muzzles);
         weapons::launch_from(render::original_launch_point);
+        weapons::give_off_particles_with(render::original_model_particles());
         let disc = disc.to_path_buf();
         let houses = all_discs.clone();
         std::thread::spawn(move || {

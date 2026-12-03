@@ -18,9 +18,9 @@ use crate::units::{
     Teleport, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
 };
 use crate::weapons::{
-    BODY_SECONDS, BODY_SINK_SECONDS, Body, DEATH_HAND_SPLAT_SIZE, Effect, Gun, Made, Noise,
-    REVEAL_SECONDS, Ruin, SPLAT_SIZE, Show, Spectacle, Splat, Stain, Superweapon, Tornado,
-    WeaponKind,
+    BODY_SECONDS, BODY_SINK_SECONDS, Body, Cue, Cues, DEATH_HAND_SPLAT_SIZE, Effect, Gun, Made,
+    ModelParticles, Mote, Noise, Posing, REVEAL_SECONDS, Ruin, SPLAT_SIZE, Show, Spectacle, Splat,
+    Stain, Superweapon, Tornado, WeaponKind,
 };
 use crate::xbf::{self, Animation, Bending, Image, Object, Sequence, Slide};
 pub(super) use crate::xbf::{point, times};
@@ -1191,6 +1191,8 @@ struct Original {
     symbols: Vec<Vec<[(f32, f32); 3]>>,
     archive: Archive,
     spice: Option<Spice>,
+    /// The particle systems of all the models, each once, by the numbers their emissions have.
+    particles: Vec<Particles>,
 }
 
 /// How spice is laid on the ground: its picture, which it is of those given to the backend, and
@@ -1345,6 +1347,31 @@ struct Shape {
     cued: Vec<String>,
     /// The part that is the warhead a Harkonnen palace raises, for one that has it.
     warhead: Option<usize>,
+    /// Its particle systems, as it was read, and the frames its animation starts and stops
+    /// them on its parts at: by their numbers among its own systems as it is read, and among
+    /// all the models' once they all are.
+    particles: Vec<Particles>,
+    emissions: Vec<Emission>,
+}
+
+/// One of a model's particle systems, with the pictures its particles show one after another,
+/// each the backend's layer, and whether they are added to what is behind them, as GAME.EXE
+/// adds each whose name is not marked `@` to be seen through (0x4b34c0).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Particles {
+    system: xbf::ParticleSystem,
+    layers: Vec<usize>,
+    added: bool,
+}
+
+/// One of a model's particle systems started or stopped on one of its parts, by their
+/// numbers, as its animation comes to a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Emission {
+    frame: usize,
+    system: u32,
+    part: u32,
+    starts: bool,
 }
 
 /// A part of a model: its faces, the part it sits in, where it is in that one, and whether it
@@ -1827,7 +1854,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             .flat_map(|look| [look.muzzle, look.bullet, look.hit])
             .flatten(),
     );
-    let shapes: HashMap<_, _> = names
+    let mut shapes: HashMap<_, _> = names
         .filter_map(|name| Some((name, read_shape(&archive, name, &mut pictures)?)))
         .collect();
     let variant = |name: &str, of: &str| {
@@ -1844,14 +1871,14 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         .copied()
         .filter(|name| name.to_lowercase().starts_with(BUILDINGS))
         .collect();
-    let damaged = buildings
+    let mut damaged: HashMap<_, _> = buildings
         .iter()
         .map(|&name| {
             let shape = |of: &str| read_shape(&archive, &variant(name, of)?, &mut pictures);
             (name, DAMAGED.map(shape))
         })
         .collect();
-    let fallen = buildings
+    let mut fallen: HashMap<_, _> = buildings
         .iter()
         .filter_map(|&name| {
             Some((
@@ -1860,6 +1887,16 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             ))
         })
         .collect();
+    let particles = number_particles(
+        shapes
+            .values_mut()
+            .chain(
+                damaged
+                    .values_mut()
+                    .flat_map(|both| both.iter_mut().flatten()),
+            )
+            .chain(fallen.values_mut()),
+    );
     let ruins = buildings
         .iter()
         .filter_map(|&name| {
@@ -2006,6 +2043,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         symbol_scenes,
         archive,
         spice,
+        particles,
     })
 }
 
@@ -2344,6 +2382,7 @@ fn read_shape(
         &mut shape.parts,
     );
     take_turns(&mut shape.parts);
+    read_particles(archive, &model, pictures, &mut shape);
     // With no part to lift its barrel, it is what holds the end of its first weapon that does.
     if !shape.parts.iter().any(|part| part.lift)
         && let Some(holder) = shape
@@ -2355,6 +2394,85 @@ fn read_shape(
         shape.parts[holder].lift = true;
     }
     Some(shape)
+}
+
+/// Gives a shape its model's particle systems, their pictures read as the others are, each
+/// numbered after its own (`%s%d.tga`, 0x4b34c0), and the frames its animation starts and
+/// stops them on its parts at, those of parts it has.
+fn read_particles(
+    archive: &Archive,
+    model: &xbf::Model,
+    pictures: &mut HashMap<String, Picture>,
+    shape: &mut Shape,
+) {
+    for system in &model.particle_systems {
+        let names: Vec<String> = match system.frames {
+            frames if frames > 0 => (0..frames)
+                .map(|frame| format!("{}{frame}.tga", system.picture))
+                .collect(),
+            _ => vec![format!("{}.tga", system.picture)],
+        };
+        let layers = names
+            .into_iter()
+            .filter_map(|name| {
+                if !pictures.contains_key(&name) {
+                    let layer = pictures
+                        .values()
+                        .filter(|picture| picture.layer().is_some())
+                        .count();
+                    let picture = read_picture(archive, &name, layer);
+                    pictures.insert(name.clone(), picture);
+                }
+                pictures[&name].layer()
+            })
+            .collect();
+        shape.particles.push(Particles {
+            system: system.clone(),
+            layers,
+            added: !system.picture.contains('@'),
+        });
+    }
+    shape.emissions = model
+        .emissions
+        .iter()
+        .filter_map(|emission| {
+            let system = model
+                .particle_systems
+                .iter()
+                .position(|system| system.name == emission.system)?;
+            Some(Emission {
+                frame: emission.frame,
+                system: system as u32,
+                part: part_named(&model.objects, &emission.part)? as u32,
+                starts: emission.starts,
+            })
+        })
+        .collect();
+}
+
+/// Numbers the particle systems of all the shapes among them all, each once by its name, and
+/// has each shape's emissions say a system by that number.
+fn number_particles<'a>(shapes: impl Iterator<Item = &'a mut Shape>) -> Vec<Particles> {
+    let mut all: Vec<Particles> = Vec::new();
+    for shape in shapes {
+        let numbers: Vec<u32> = std::mem::take(&mut shape.particles)
+            .into_iter()
+            .map(|particles| {
+                let named = |known: &Particles| known.system.name == particles.system.name;
+                match all.iter().position(named) {
+                    Some(at) => at as u32,
+                    None => {
+                        all.push(particles);
+                        all.len() as u32 - 1
+                    }
+                }
+            })
+            .collect();
+        for emission in &mut shape.emissions {
+            emission.system = numbers[emission.system as usize];
+        }
+    }
+    all
 }
 
 /// Which part a model's object of this name became, the parts being gathered from the objects
@@ -2979,6 +3097,152 @@ pub fn unit_sounds(unit: &Unit, before: f32, now: f32) -> Vec<(f32, String)> {
 /// The most frames a unit's animation is taken to have gone on by between two looks.
 const FRAMES_PASSED_AT_MOST: usize = 4;
 
+/// What the models say of their particle systems, for the battle to run them by.
+pub fn model_particles() -> ModelParticles {
+    ModelParticles {
+        cues: particle_cues,
+        nozzle: particle_nozzle,
+        system: |number| Some(&particles(number)?.system),
+        has_systems: |unit| shape_of(unit).is_some_and(|shape| !shape.emissions.is_empty()),
+    }
+}
+
+/// One of the models' particle systems by its number, once they are read.
+fn particles(number: u32) -> Option<&'static Particles> {
+    ORIGINAL.get()?.particles.get(number as usize)
+}
+
+/// A unit's or a dead soldier's model, and the frame it is at now.
+fn frame_of(posing: Posing) -> Option<(&'static Shape, usize)> {
+    match posing {
+        Posing::Unit(unit, time) => {
+            let shape = shape_of(unit)?;
+            Some((shape, frame(shape, unit, time)))
+        }
+        Posing::Body(body) => {
+            let shape = shape_of(&body.unit)?;
+            Some((shape, body_frame(shape, body)))
+        }
+    }
+}
+
+/// The particle systems a model's animation starts and stops going on from the frame it was
+/// last at to the one it is at now, in turn: at the frames it has passed, on in the same run;
+/// or else at those of the run it was in that it did not get to, up to that run's last, and
+/// at those of the run it has come to, from that run's first, as GAME.EXE plays each run to
+/// its last frame. A model not looked at before comes to its run from its first frame.
+fn particle_cues(posing: Posing, before: Option<u32>) -> Cues {
+    let Some((shape, now)) = frame_of(posing).filter(|(shape, _)| !shape.emissions.is_empty())
+    else {
+        return (Vec::new(), None);
+    };
+    let before = before.map(|frame| frame as usize);
+    if before == Some(now) {
+        return (Vec::new(), Some(now as u32));
+    }
+    let run_of = |frame: usize| {
+        shape
+            .sequences
+            .iter()
+            .flat_map(|sequence| sequence.ranges.iter().copied())
+            .filter(|&(first, last)| (first..=last).contains(&frame))
+            .min_by_key(|&(first, last)| last - first)
+            .unwrap_or((frame, frame))
+    };
+    let passed = match before {
+        Some(before) if now > before && run_of(before) == run_of(now) => {
+            vec![(before + 1, now)]
+        }
+        Some(before) => vec![(before + 1, run_of(before).1), (run_of(now).0, now)],
+        None => vec![(run_of(now).0, now)],
+    };
+    let cues = passed
+        .into_iter()
+        .flat_map(|(first, last)| {
+            shape
+                .emissions
+                .iter()
+                .filter(move |emission| (first..=last).contains(&emission.frame))
+        })
+        .map(|emission| Cue {
+            system: emission.system,
+            part: emission.part,
+            starts: emission.starts,
+        })
+        .collect();
+    (cues, Some(now as u32))
+}
+
+/// Where a part of a unit's or a dead soldier's model is on the battlefield now, and the way
+/// its particle systems give off their particles from it, as GAME.EXE has it (0x410510): out of
+/// its middle, along its -z. None if its model has no such system on that part.
+fn particle_nozzle(posing: Posing, system: u32, part: u32) -> Option<(Point, Point)> {
+    let (shape, frame) = frame_of(posing)?;
+    let unit = match posing {
+        Posing::Unit(unit, _) => *unit,
+        Posing::Body(body) => sunk(body),
+    };
+    shape
+        .emissions
+        .iter()
+        .any(|emission| emission.system == system && emission.part == part)
+        .then_some(())?;
+    let index = part as usize;
+    let part = shape.parts.get(index)?;
+    let world = pose(shape, unit.tube_pitch, unit.gun_turn, frame)
+        .into_iter()
+        .nth(index)?;
+    let (body, head) = places(shape, &unit);
+    let (place, from) = if part.head {
+        (head, shape.pivot.unwrap_or_default())
+    } else {
+        (body, [0.0; 3])
+    };
+    let middle = to_place(point(&world, [0.0; 3]));
+    let ahead = to_place(point(&world, [0.0, 0.0, -1.0]));
+    let [x, y, z] = place.point(std::array::from_fn(|i| middle[i] - from[i]));
+    let [dx, dy, dz] = place.way(std::array::from_fn(|i| ahead[i] - middle[i]));
+    let length = (dx * dx + dy * dy + dz * dz).sqrt().max(f32::EPSILON);
+    Some(((x, y, z), (dx / length, dy / length, dz / length)))
+}
+
+/// How a particle of one of the models' particle systems looks after the updates it has been
+/// moved for, as GAME.EXE changes it each update (0x4b2fde): which of its system's pictures it
+/// shows, its color, which it shows its pictures in, half how wide it is, and whether it is
+/// added to what is behind it. None for one with no picture to show.
+pub(super) fn mote_look(mote: &Mote) -> Option<MoteLook> {
+    let particles = particles(mote.system)?;
+    let system = &particles.system;
+    let moved = mote.moves.checked_sub(1)? as i32;
+    let picture = moved / (system.frame_updates + 1).max(1) % system.frames.max(1);
+    let layer = *particles.layers.get(picture as usize)?;
+    let changes = |after: i32| {
+        if after < 0 {
+            0
+        } else {
+            (moved - after + 1).max(0)
+        }
+    };
+    let color = std::array::from_fn(|i| {
+        let color = system.color[i] + system.color_step[i] * changes(system.color_after);
+        color.clamp(0, 255) as f32 / 255.0
+    });
+    Some(MoteLook {
+        layer,
+        color,
+        half: system.size * 0.5 * system.growth.powi(changes(system.growth_after)),
+        added: particles.added,
+    })
+}
+
+/// How a particle of one of the models' particle systems looks: see `mote_look`.
+pub(super) struct MoteLook {
+    pub layer: usize,
+    pub color: [f32; 3],
+    pub half: f32,
+    pub added: bool,
+}
+
 /// Of a building's damaged models, the one for this share of its health left: the worst it
 /// is down to that there is, or none while it is still whole enough.
 fn as_damaged<T>(share: f32, shapes: &[Option<T>; 2]) -> Option<&T> {
@@ -3483,10 +3747,20 @@ pub fn glints(unit: &Unit, time: f32) -> Vec<(f32, f32, f32)> {
         unit.gun_turn,
         frame(shape, unit, time),
     );
+    // A light its model's particle systems are given off at shows as they do instead.
+    let lit_by_particles = |at: usize| {
+        shape
+            .emissions
+            .iter()
+            .any(|emission| emission.part as usize == at)
+    };
     shape
         .parts
         .iter()
         .zip(&worlds)
+        .enumerate()
+        .filter(|&(at, _)| !lit_by_particles(at))
+        .map(|(_, posed)| posed)
         .filter(|(part, _)| part.turn.is_none_or(|turn| has_turn(turn, time)))
         .filter_map(|(part, world)| {
             let place = to_place(point(world, part.glint?));
@@ -3686,8 +3960,7 @@ pub(super) fn draw_body(canvas: &mut Canvas, body: &Body, team: [f32; 3]) -> boo
     let Some(shape) = shape_of(&body.unit) else {
         return false;
     };
-    let mut unit = body.unit;
-    unit.y -= (body.age - (BODY_SECONDS - BODY_SINK_SECONDS)).max(0.0) * BODY_SINKING;
+    let unit = sunk(body);
     let (body_place, head) = places(shape, &unit);
     let frame = body_frame(shape, body);
     let posed = Posed {
@@ -3705,6 +3978,13 @@ pub(super) fn draw_body(canvas: &mut Canvas, body: &Body, team: [f32; 3]) -> boo
 
 /// How fast a body sinks into the sand as it goes.
 const BODY_SINKING: f32 = 18.1;
+
+/// Who a dead soldier was, as deep in the sand as he has sunk.
+fn sunk(body: &Body) -> Unit {
+    let mut unit = body.unit;
+    unit.y -= (body.age - (BODY_SECONDS - BODY_SINK_SECONDS)).max(0.0) * BODY_SINKING;
+    unit
+}
 
 /// Which frame of its model a dead soldier is at: as far into the run of its death as it has
 /// got, and its last frame once that is over.
@@ -3826,6 +4106,14 @@ pub(super) fn shows_gunfire() -> bool {
             .filter_map(|look| look.muzzle)
             .any(|name| original.shapes.contains_key(name))
     })
+}
+
+/// Whether the models' particle systems are read, which fire with their flame and gas in place
+/// of our sprays.
+pub(super) fn shows_particles() -> bool {
+    ORIGINAL
+        .get()
+        .is_some_and(|original| !original.particles.is_empty())
 }
 
 /// Which frame of its model's sequence of this name a shot is at, this many seconds in, going
@@ -4507,7 +4795,7 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
 /// What a decal's level is for a light's glow, which adds all of its picture.
 const GLOW: f32 = -1.0;
 /// What it is for an effect's part added whole, its picture's alpha left aside.
-const ADDED: f32 = -2.0;
+pub(super) const ADDED: f32 = -2.0;
 /// What it is for what is seen through, which lays all of its picture over what is behind.
 pub(super) const SEEN_THROUGH: f32 = 1.0;
 /// What it is for a model's part that is seen through, such as a worm's dust or the joins of
@@ -6033,32 +6321,71 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_atreides_factorys_and_a_starports_lights_glow_where_their_marks_are_not_as_boxes() {
-        let disc = Path::new("/Volumes/EMPEROR1");
-        let Some(original) = read_shapes(disc) else {
-            return;
-        };
+    /// The disc's models, once read, if the disc is there.
+    fn read_original() -> Option<&'static Original> {
+        let original = read_shapes(Path::new("/Volumes/EMPEROR1"))?;
         let _ = ORIGINAL.set(original);
+        ORIGINAL.get()
+    }
+
+    /// The names of the systems a model starts and stops going on over these postures, one
+    /// after another as the battle would look at them, each with the part it is on.
+    fn cues_over<'a>(postures: impl IntoIterator<Item = Posing<'a>>) -> Vec<(bool, String, u32)> {
+        let original = ORIGINAL.get().unwrap();
+        let mut last = None;
+        let mut heard = Vec::new();
+        for posing in postures {
+            let (cues, frame) = particle_cues(posing, last);
+            last = frame;
+            heard.extend(cues.into_iter().map(|cue| {
+                let system = &original.particles[cue.system as usize].system;
+                (cue.starts, system.name.clone(), cue.part)
+            }));
+        }
+        heard
+    }
+
+    #[test]
+    fn the_atreides_factorys_and_a_starports_lights_flash_as_their_particle_systems_have_them() {
+        if read_original().is_none() {
+            return;
+        }
         let mut factory = Unit::for_test(1000.0, 1000.0, UnitKind::Building);
         (factory.role, factory.house) = (Role::Factory, Faction::Atreides);
         let mut starport = factory;
         starport.role = Role::Starport;
-        // Those of its numbered lights that stay still glow one at a time, in turn with the
-        // others of their name; those that move glow all the time.
-        for (unit, lights) in [(factory, 6), (starport, 6)] {
-            let glints = glints(&unit, 0.0);
-            assert_eq!(glints.len(), lights, "{:?}", unit.role);
-            for (x, _, z) in glints {
+        for unit in [factory, starport] {
+            let shape = shape_of(&unit).unwrap();
+            // Its lights are given off by its particle systems, on its marks of them, and
+            // show no glint of ours there.
+            let lit: Vec<u32> = cues_over((0..800).map(|n| Posing::Unit(&unit, n as f32 * 0.04)))
+                .into_iter()
+                .filter(|(starts, _, _)| *starts)
+                .map(|(_, _, part)| part)
+                .collect();
+            assert!(!lit.is_empty(), "{:?}", unit.role);
+            for &part in &lit {
+                assert!(shape.parts[part as usize].faces.is_empty(), "a mark");
+                let system = shape
+                    .emissions
+                    .iter()
+                    .find(|e| e.part == part)
+                    .unwrap()
+                    .system;
+                let ((x, _, z), _) =
+                    particle_nozzle(Posing::Unit(&unit, 0.0), system, part).expect("on its model");
                 assert!((x - unit.x).hypot(z - unit.z) < 200.0, "on it");
             }
-            let shape = shape_of(&unit).unwrap();
             let marks = shape.parts.iter().filter(|part| part.glint.is_some());
             assert!(
                 marks
                     .into_iter()
                     .all(|part| part.faces.is_empty() && part.veils.is_empty())
             );
+            for time in [0.0, 5.0, 20.0] {
+                let glints = glints(&unit, time);
+                assert!(glints.len() < shape.parts.iter().filter(|p| p.glint.is_some()).count());
+            }
         }
         let mut windtrap = factory;
         windtrap.role = Role::Windtrap;
@@ -6072,29 +6399,178 @@ mod tests {
     }
 
     #[test]
-    fn the_lights_round_the_top_of_a_deployed_atreides_yard_glow_one_after_another() {
-        let disc = Path::new("/Volumes/EMPEROR1");
-        let Some(original) = read_shapes(disc) else {
+    fn a_starports_landing_lights_flash_with_the_red_flash_of_its_model_every_21_updates() {
+        let Some(original) = read_original() else {
             return;
         };
-        let _ = ORIGINAL.set(original);
-        let mut yard = Unit::for_test(1000.0, 1000.0, UnitKind::Building);
-        (yard.role, yard.house, yard.deployed) = (Role::Mcv, Faction::Atreides, true);
-        // Its nine still lights in turn, besides the two that sweep and the one that turns.
-        let lit: Vec<_> = (0..9)
-            .map(|step| glints(&yard, step as f32 * LIGHT_TURN_SECONDS + 0.01))
-            .collect();
-        assert!(lit.iter().all(|glints| glints.len() == 4), "{:?}", lit[0]);
-        let mut turning: Vec<_> = lit
+        let mut starport = Unit::for_test(1000.0, 1000.0, UnitKind::Building);
+        (starport.role, starport.house) = (Role::Starport, Faction::Atreides);
+        let shape = shape_of(&starport).unwrap();
+        let flashes: Vec<&Particles> = shape
+            .emissions
             .iter()
-            .map(|glints| {
-                let low = glints.iter().filter(|(_, y, _)| *y < 1000.0);
-                format!("{:?}", low.collect::<Vec<_>>())
-            })
+            .filter(|e| e.starts)
+            .map(|e| &original.particles[e.system as usize])
+            .filter(|p| p.system.picture == "!%RFlash" && p.system.every == 20)
             .collect();
-        turning.sort();
-        turning.dedup();
-        assert!(turning.len() >= 9, "each in its turn");
+        let flash = flashes.first().expect("the starport's flash");
+        assert_eq!(flash.layers.len(), 5, "five pictures, !%RFlash0 to 4");
+        assert!(flash.added, "added to what is behind it, not marked @");
+        let landing = flashes.len();
+        assert!(landing >= 4, "its landing and centre lights");
+    }
+
+    #[test]
+    fn a_flamer_run_over_or_blown_up_gives_off_the_flash_its_death_starts() {
+        let Some(original) = read_original() else {
+            return;
+        };
+        let mut flamer = Unit::for_test(1000.0, 1000.0, UnitKind::Infantry);
+        flamer.role = Role::HkFlamer;
+        for wound in [Wound::RunOver, Wound::BlownUp, Wound::Shot] {
+            let bodies: Vec<Body> = (1..40)
+                .map(|n| Body {
+                    unit: flamer,
+                    wound,
+                    second: false,
+                    age: n as f32 * 0.04,
+                })
+                .collect();
+            let cues = cues_over(bodies.iter().map(Posing::Body));
+            // Its `#flash`, the sixteen pictures of `!cexp`, ninety across, for a moment.
+            let flash = |starts: bool| {
+                cues.iter()
+                    .any(|(s, name, _)| *s == starts && name == "73D83BE0#322")
+            };
+            assert!(flash(true) && flash(false), "{wound:?}: {cues:?}");
+            let shape = shape_of(&flamer).unwrap();
+            let part = cues[0].2;
+            let system = shape
+                .emissions
+                .iter()
+                .find(|e| e.part == part)
+                .unwrap()
+                .system;
+            let flash = &original.particles[system as usize];
+            assert_eq!((flash.system.size, flash.layers.len()), (90.0, 16));
+            let ((x, _, z), _) = particle_nozzle(Posing::Body(&bodies[4]), system, part).unwrap();
+            assert!((x - 1000.0).hypot(z - 1000.0) < 30.0, "where it fell");
+        }
+    }
+
+    #[test]
+    fn flame_infantry_flame_tanks_and_chemical_troopers_fire_with_their_models_particles() {
+        if read_original().is_none() {
+            return;
+        }
+        for (role, kind, fire) in [
+            (Role::HkFlamer, UnitKind::Infantry, "73D83BE0#320"),
+            (Role::HkFlame, UnitKind::Vehicle, "724036C0#301"),
+            (Role::OrChemical, UnitKind::Infantry, "8C9ABC20#456"),
+        ] {
+            let mut unit = Unit::for_test(1000.0, 1000.0, kind);
+            unit.role = role;
+            unit.heading = 0.0;
+            // Firing again every second and a half, as long as it sprays.
+            let units: Vec<Unit> = (0..120)
+                .map(|n| {
+                    let mut firing = unit;
+                    firing.revealed = REVEAL_SECONDS - (n % 40) as f32 * 0.04;
+                    firing
+                })
+                .collect();
+            let postures = units.iter().enumerate();
+            let cues = cues_over(postures.map(|(n, unit)| Posing::Unit(unit, n as f32 * 0.04)));
+            let fired = |starts: bool| {
+                cues.iter()
+                    .filter(|(s, name, _)| *s == starts && name == fire)
+                    .count()
+            };
+            assert!(fired(true) >= 3 && fired(false) >= 3, "{role:?}: {cues:?}");
+            // Out of the end of its gun, ahead.
+            let shape = shape_of(&unit).unwrap();
+            let gun = shape
+                .emissions
+                .iter()
+                .find(|e| e.starts && shape.parts[e.part as usize].muzzle == Some(0))
+                .unwrap();
+            let mut firing = unit;
+            firing.revealed = REVEAL_SECONDS - 0.4;
+            let (at, way) =
+                particle_nozzle(Posing::Unit(&firing, 0.0), gun.system, gun.part).unwrap();
+            assert!(way.0 > 0.9, "{role:?} ahead: {way:?}");
+            assert!(at.0 > 1000.0, "{role:?} in front: {at:?}");
+        }
+    }
+
+    #[test]
+    fn a_flying_carryall_gives_off_its_engines_particles() {
+        if read_original().is_none() {
+            return;
+        }
+        let mut carryall = Unit::for_test(1000.0, 1000.0, UnitKind::Aircraft);
+        carryall.role = Role::Carryall;
+        carryall.altitude = 181.0;
+        let cues = cues_over((0..20).map(|n| Posing::Unit(&carryall, n as f32 * 0.04)));
+        let shape = shape_of(&carryall).unwrap();
+        let engines: Vec<&str> = cues
+            .iter()
+            .filter(|(starts, name, _)| *starts && name == "6A948F70#118")
+            .map(|&(_, _, part)| shape_part_name(shape, part))
+            .collect();
+        assert!(
+            engines.contains(&"enginel") && engines.contains(&"enginer"),
+            "{cues:?}"
+        );
+    }
+
+    /// The name of a part of a shape as the disc has it, in small letters.
+    fn shape_part_name(shape: &Shape, part: u32) -> &'static str {
+        let model = xbf::parse(
+            &ORIGINAL
+                .get()
+                .unwrap()
+                .archive
+                .read("Units\\G_Carryall_H0.XbF")
+                .unwrap(),
+        )
+        .unwrap();
+        fn names(objects: &[Object], into: &mut Vec<String>) {
+            for object in objects {
+                into.push(object.name.to_lowercase());
+                names(&object.children, into);
+            }
+        }
+        let mut all = Vec::new();
+        names(&model.objects, &mut all);
+        assert_eq!(all.len(), shape.parts.len());
+        all[part as usize].clone().leak()
+    }
+
+    #[test]
+    fn a_flamers_fire_turns_from_its_first_picture_and_darkens_after_five_updates() {
+        let Some(original) = read_original() else {
+            return;
+        };
+        let number = original
+            .particles
+            .iter()
+            .position(|particles| particles.system.name == "73D83BE0#321")
+            .unwrap() as u32;
+        let mote = |moves| Mote::for_test(number, moves);
+        assert!(mote_look(&mote(0)).is_none(), "not yet moved");
+        let first = mote_look(&mote(1)).unwrap();
+        let fire = &original.particles[number as usize];
+        assert_eq!(first.layer, fire.layers[0]);
+        assert_eq!(first.color, [1.0, 152.0 / 255.0, 136.0 / 255.0]);
+        assert_eq!(first.half, 11.0);
+        assert!(first.added);
+        // Its twelve pictures, each three updates; and fifteen out of 255 off each color an
+        // update from its sixth on.
+        assert_eq!(mote_look(&mote(4)).unwrap().layer, fire.layers[1]);
+        assert_eq!(mote_look(&mote(5)).unwrap().color, first.color);
+        let darker = mote_look(&mote(7)).unwrap();
+        assert_eq!(darker.color, [225.0 / 255.0, 122.0 / 255.0, 106.0 / 255.0]);
     }
 
     #[test]

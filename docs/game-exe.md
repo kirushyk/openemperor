@@ -136,7 +136,7 @@ only that subsystem uses, and *Code* where the code refers to it.
 | Mission files and house opinions | `[HEADER]` `0x1fdc30`, `HOUSE OPINIONS` `0x202b58` | `0xf7353`, `0xf74e0` | None | TASK-171 |
 | Campaign reserves, AI turns | `Difficulty.txt` `0x1f1b18`, `MoveReserves` `0x1f1a14` | `0x8d95b`, `0x92f9c` | By chance | TASK-172 |
 | Reinforcements, retreat | `CReinforcements` `0x20e264`, `CRetreat` `0x20e6ac` | `0x123374`, `0x124973` | In part | TASK-173 |
-| Model effects | `FXDataHeader` `0x1c75c3`, `0x1f603c` | `0xb3bdf`, `0xb4376` | In part | TASK-174, TASK-129 |
+| Model effects | `FXDataHeader` `0x1c75c3`, `0x1f603c` | `0xb3bdf`, `0xb4376` | In part: the particle systems run (see below) | TASK-174, TASK-129 |
 | Spice mounds, debris, scrap, splats | `SpiceMound.CPP` `0x22112c`, `debris.cpp` `0x1f4bf8`, `Splat.CPP` `0x22117c` | `0x141db6`, `0xa103c`, `0x143417` | Debris in part | TASK-175 |
 | Movies, splash, credits | `0x2214e8`, `0x1f90c8`, `0x2223c8` | `0xd6c3b`, `0x15ade5` | Movies play | TASK-176 |
 | Upgraded mini-house units | `UnitProjector.CPP` `0x222b2c`, `unitNiabTank.cpp` `0x222ad8` | `0x17024f`, `0x16e007` | Projector and its replicas (projector `0x16f890`–`0x1706eb`, vtable `0x1cd1c4`; replica `0x170b50`–`0x1710f9`, vtable `0x1cd71c`), NIAB tank | TASK-16, TASK-224 |
@@ -194,6 +194,60 @@ The picture loader at `0x41c931` reads the marks in a picture's name: `!` sets f
 `0x4cfdb0` sets `0x200` on its picture whatever it is named. Hence the Hawk Strike's beams, the
 Atreides palace's beam and the hawk over what flees, painted with `eaglebeam.tga`, whose alpha
 is nothing anywhere, and its hawk's `eaglewing.tga`, show only added.
+
+## How the models' particle systems run
+
+A model's effects block starts with `FXDataHeader`, padded to `0x14` bytes, then its version
+(5 on the disc), a count, and a byte: if the version is above 2 and the byte is not 0, the
+particle systems follow, read at `0x4b3880`. They are a count, then each system (`0x4b34c0`,
+`0x6c` bytes in memory), then the size of the table of what the animation sets off and the
+table (`0x5447c0`). Each system is read in this order:
+
+| Read | In memory | What |
+| --- | --- | --- |
+| Name's length and name | `+0x44` | As `73D83BE0#320`; the events name it |
+| 32 bits | `+0x00` | Not used by the particles (0, 1 or 2) |
+| 32 bits | `+0x04` | How many particles at a time |
+| 32 bits, 32 bits | `+0x08`, `+0x0c` | Life in updates, and up to how many more by chance |
+| float | `+0x10` | Speed, in world units an update |
+| float | `+0x14` | Fall, read again further on and kept then |
+| float | `+0x18` | Size; half of it is set on the particle |
+| 3 × 32 bits | `+0x1c`–`+0x24` | Red, green, blue as given off |
+| 32 bits | `+0x34` | Updates each picture shows after the first |
+| 32 bits | `+0x38` | Updates between bursts; -1 for one burst whose particles stay on the part |
+| float | `+0x3c` | Spread in degrees: 0 any way; above 0 a cone; -1, -2 and others a ring |
+| float | `+0x40` | How much less far each update it flies along the way it was given off |
+| float | `+0x14` | Fall: how much farther each update it falls than the last |
+| 32 bits | `+0x2c` | How many pictures, read as the name then 0, 1… then `.tga` (`%s%d.tga`) |
+| Name's length and name | `+0x30` | The pictures' name |
+| From version 4: 32 bits | `+0x28` | Alpha as given off, never used |
+| 3 × 32 bits | `+0x54`–`+0x5c` | What is added to each color an update, clamped to 0…255 |
+| 32 bits | `+0x60` | What is added to the alpha, never used |
+| 32 bits, 32 bits, float | `+0x50`, `+0x68`, `+0x64` | Updates before the color changes, and before the size is multiplied, each -1 for never; and what it is multiplied by |
+
+The table is a count of tracks, each its number of frames, the length of a name, how many
+effects each frame from 0 sets off, the name, then the effects one frame after another
+(`0x46edc0`). Each effect is its kind, 100, and bits for what it carries: names for `0x02`,
+`0x04` and `0x10`, and 8, 4, 8, 96 and 12 bytes for `0x08`, `0x20`, `0x40`, `0x80` and
+`0x100`. The FX manager's switch (`0x46e170`) hides a part for kind 1, shows it for 2, starts
+the named system on the named part for 3 (`0x4b1cc0`) and stops it for 4 (`0x4b1de0`), which
+also takes away the particles that stay on that part (`0x4b3990`).
+
+Once an update (`0x4b2190`), each system going waits out its updates between bursts; then it
+gives off its particles at its part's middle (`0x410510`), the way the part's -z points: each
+with its life, its picture from the first, its color, and flying at its speed that way, or
+turned off it, or round a ring, by its spread (`0x4b2671`). Then each particle (`0x4b2ca0`)
+loses an update of life, unless it stays on its part, and goes when it has none; one on its
+part goes where the part is; any other moves by its speed less how much it has slowed, along
+the way it was given off, and down by how far it has fallen, then slows and falls by more.
+Its color changes and its size grows each update from their own updates on, and it shows
+its next picture after its updates for each. There are at most 2000 particles; a new one past
+that takes the place of one by chance. None are given off where the player cannot see, and
+fewer when the game runs below 25 frames a second. A particle's picture is added to what is
+behind it unless its name has `@`, when it is seen through (`0x4b34c0` sets flag `0x200`).
+
+The picture loader reads a figure only from the two characters right after a `!`, and only if
+both are digits (`0x41c973`): `!05halfblack` has 5, while `!%01fire` and `!5flash` have none.
 
 ## Saved games
 

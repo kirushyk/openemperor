@@ -423,15 +423,16 @@ fragment float4 fs_world(WorldOut in [[stage_in]], constant Sky &sky [[buffer(0)
    * surface where the picture has a hole. */
   if (in.picture.z >= 0.0) {
     float4 texel = pictures.sample(tiled, in.picture.xy, uint(in.picture.z + 0.5));
-    /* A decal, drawn as material 9, unlit, shows as much of its picture as its level says;
-     * one whose level is below 0, a light's glow, adds its picture to what is behind it, and
-     * one at -2, an effect's part added whole, all of its color whatever its alpha; one above
-     * 1, a model's part seen through, shows its level less 1 and is lit as models are. */
+    /* A decal, drawn as material 9, unlit, shows as much of its picture as its level says,
+     * tinted by its color; one whose level is below 0, a light's glow, adds its picture to
+     * what is behind it, and one at -2, an effect's part added whole, all of its color
+     * whatever its alpha; one above 1, a model's part seen through, shows its level less 1
+     * and is lit as models are. */
     if (sky.material == 9) {
       bool part = in.level > 1.0;
       float cover = in.level < -1.5 ? 1.0 : texel.a * (part ? in.level - 1.0 : abs(in.level));
       if (cover <= 0.0) discard_fragment();
-      float3 shown = part ? light_on(texel.rgb, in.world, normal, in_sun, sky) : texel.rgb;
+      float3 shown = (part ? light_on(texel.rgb, in.world, normal, in_sun, sky) : texel.rgb) * color;
       return float4(shown * in.seen * cover, in.level < 0.0 ? 0.0 : cover);
     }
     if (texel.a < 0.25) discard_fragment();

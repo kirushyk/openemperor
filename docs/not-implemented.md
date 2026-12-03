@@ -18,18 +18,25 @@ these is in the original's executable is in [game-exe.md](game-exe.md).
   - the sandworm's mouth (`?sandymouth`, `?worm02`).
 
   Many of these have picture slides in the model that would play once they are drawn.
-- **The effects block of a model**: we read its animation runs, its picture slides (kind 7)
-  and its sounds (kind 9), each at its frame. The rest is not used. That is:
-  - its effect definitions: `Dlight`, the smoke (`sm`), `GFlash`, `fire`, `Engine`;
-  - its other event kinds: 1–5, 8, 10–12. Kind 6, which gives a part a new picture from a
-    frame on, is read: a Buzzsaw's blades blur as it moves.
-
-  So the model's smoke, fire and flashes don't play, and its lights cast no light.
-- **How the effects block is laid out** is only partly worked out. Ahead of the effects is a
-  table of how many start at each frame. Those it gives the first frame are not among the
-  effects that follow, and each group of effects has one more than the table counts. We
-  take that one to be at the last frame, which puts the infantry's "Crush" in "Run Over"
-  where it belongs, but it is a guess.
+- **The effects block of a model**: we read its animation runs, its picture slides (kind 7),
+  its sounds (kind 9), its new pictures for parts (kind 6) and its particle systems with the
+  frames its animation starts (kind 3) and stops (kind 4) them at. The models' particle
+  systems run as GAME.EXE runs them (see [game-exe.md](game-exe.md#how-the-models-particle-systems-run)):
+  the flame infantry's, flame tank's and chemical trooper's fire and gas, the carryalls' engine
+  smoke and downwash, the flash and smoke as infantry die, the buildings' smoke, lights and
+  flashes, the beacon's flare. Not done yet:
+  - its other event kinds: 1, 2 (hiding and showing a part), 5, 8, 10–12;
+  - a particle system's first number, its alpha and how its alpha changes, which GAME.EXE
+    reads but its particles never use;
+  - giving off no particles where the player cannot see, as the original does: ours are given
+    off and not drawn there;
+  - thinning them out when the game runs slowly, as the original does below 25 frames a
+    second;
+  - its lights casting light.
+- **How the effects block is laid out**: the particle systems and the table of what the
+  animation sets off at each frame are read as GAME.EXE reads them. The sounds, new pictures
+  and slides are still found by a guess at the table that puts each one frame later than the
+  table has it (TASK-262).
 - **Animation runs played**: besides standing, moving, firing, deploying, harvesting and
   dying, a machine turning on the spot plays "Turn Left" or "Turn Right"; a soldier standing
   still plays "Idle 0" and "Idle 1" in turn, every 8 seconds (our own timing); on infantry
@@ -52,13 +59,9 @@ these is in the original's executable is in [game-exe.md](game-exe.md).
 - **Deaths without the disc**: our ragdoll is commented out, so without the disc's models a
   dead soldier is not shown. A wound comes from the last weapon that hurt the soldier; mines,
   the superweapon and the saw count as shots.
-- **Smoke from buildings** comes from our own pipe and stack positions, not from the models'
-  `#smokey…` nodes. This covers the deployed MCV, the refinery and the factory. A beacon
-  flare sends up puffs from its model's `#smoke` mark with the figures its model's effect data
-  (`FXDataHeader`, effect 269) gives, taken by hand: 25 a second, starting white and losing 17
-  red, 7 green and 17 blue out of 255 each frame while fading out in 15, so turning green. How
-  fast they rise (5 a frame) and how big they are is our reading or our choice; the effect
-  data is not read from the models yet, so the other effects (`GP_SFX_…Smoke`) are not shown.
+- **Smoke from buildings** comes from the models' particle systems where the disc is read;
+  without it, from our own pipe and stack positions on the deployed MCV, the refinery and the
+  factory, and a beacon's puffs from the figures of its model's effect 269, taken by hand.
 - **Tracks** start their picture from the beginning again whenever a machine stops. The
   original probably keeps them where they were.
 - **Firing points** are taken from each model's rest pose, with its aim. The barrel's recoil
@@ -151,7 +154,9 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
 
 - **Salvos and sprays** keep our own rhythm: the missile tank's, ornithopter's, gunship's and
   rocket turret's salvos and the Minotaurus's four cannons, and flame and gas sprays. A spray
-  hit is the share of the original's shot that falls in its time.
+  hit is the share of the original's shot that falls in its time. A spray's run of firing,
+  with the particles its model gives off, plays again each time its gun has reloaded, as the
+  original's continuous fire does.
 - **Our own numbers** are still used for the gas a cistern leaves, the Tleilaxu's poison and
   the buzzsaw's saw.
 - **The superweapons** take the rules' figures: each charges for its kind's `BuildTime` in

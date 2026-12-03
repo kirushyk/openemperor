@@ -6940,6 +6940,8 @@ impl Game {
         units::board_apcs(&mut self.units);
         self.combat
             .advance(&mut self.units, &self.teams, terrain, dt);
+        self.combat
+            .run_model_particles(&self.units, self.battle_time, dt);
         self.note_attacks();
         for eye in units::release_eyes(&mut self.units, terrain, &mut self.next_unit_id) {
             self.combat.drop_bombs(&eye, terrain);

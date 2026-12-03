@@ -15,6 +15,60 @@ pub struct Model {
     /// The frames its animation sets something off on a part at, by the part's name: a
     /// picture put on it, or its picture set sliding.
     pub cues: Vec<(usize, String)>,
+    /// The particle systems its effects have, and the frames its animation starts and stops
+    /// them on its parts at.
+    pub particle_systems: Vec<ParticleSystem>,
+    pub emissions: Vec<Emission>,
+}
+
+/// One of a model's particle systems, as GAME.EXE reads it (0x4b34c0): how many particles it
+/// gives off and how often, how long they last, how they fly and how they look. Times are in
+/// the original's updates, distances in the world's units.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParticleSystem {
+    pub name: String,
+    /// How many it gives off at once, and how many updates it waits between; -1 for once,
+    /// particles that stay on the part it is on for as long as it goes, and never die.
+    pub per_burst: u32,
+    pub every: i32,
+    /// How many updates each lasts, and up to how many more by chance.
+    pub life: u32,
+    pub life_spread: u32,
+    /// How far it flies in an update as it is given off.
+    pub speed: f32,
+    /// How much farther each update it falls than the last, and the less far it flies on
+    /// along the way it was given off.
+    pub gravity: f32,
+    pub drag: f32,
+    /// How far from the way it is given off a particle may fly, in degrees: 0 for any way at
+    /// all; below 0, round a ring: -1 upright across that way, -2 upright along it, and any
+    /// other flat.
+    pub spread: f32,
+    /// How wide it is as it is given off, what that is multiplied by each update from the
+    /// `growth_after`th on, and that, below 0 for never.
+    pub size: f32,
+    pub growth: f32,
+    pub growth_after: i32,
+    /// Its color out of 255 as it is given off, what is added to it each update from the
+    /// `color_after`th on, and that, below 0 for never.
+    pub color: [i32; 3],
+    pub color_step: [i32; 3],
+    pub color_after: i32,
+    /// The name its pictures are numbered after, how many there are, and how many updates
+    /// each shows for after the first.
+    pub picture: String,
+    pub frames: i32,
+    pub frame_updates: i32,
+}
+
+/// One of a model's particle systems started or stopped on one of its parts as its animation
+/// comes to a frame, by their names.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Emission {
+    pub frame: usize,
+    pub system: String,
+    pub part: String,
+    pub starts: bool,
 }
 
 /// A picture a model's animation puts on one of its parts from a frame on, in place of the
@@ -176,6 +230,7 @@ pub fn parse(data: &[u8]) -> Option<Model> {
     let (sequences, slides, sounds) = (sequences(effects), slides(effects), sounds(effects));
     let repaints = repaints(effects);
     let cues = cues(effects);
+    let (particle_systems, emissions) = particles(effects).unwrap_or_default();
     let names = reader.count()?;
     // Some names have a 2 in front of them; empty ones stand between the rest.
     let textures = reader
@@ -201,7 +256,168 @@ pub fn parse(data: &[u8]) -> Option<Model> {
         sounds,
         repaints,
         cues,
+        particle_systems,
+        emissions,
     })
+}
+
+/// What a model's effects start with, where their version is, and where the byte is that
+/// says whether particle systems follow.
+const FX_HEADER: &[u8] = b"FXDataHeader";
+const FX_VERSION_AT: usize = 0x14;
+const FX_PARTICLES_AT: usize = 0x1c;
+/// The last version with no particle systems, and the first whose systems say how their
+/// particles' color and size change.
+const FX_UNPARTICLED: i32 = 2;
+const FX_CHANGES_FROM: i32 = 4;
+/// The kinds of effect that start and stop one of a model's particle systems on a part.
+const STARTS_PARTICLES: i32 = 3;
+const STOPS_PARTICLES: i32 = 4;
+
+/// A model's particle systems, and the frames its animation starts and stops them on its
+/// parts at, as GAME.EXE reads them (0x4b4310, 0x4b3880): after the effects' header, the
+/// systems, then the size of the table of what the animation sets off at each frame, and the
+/// table. None for a model whose effects have none.
+fn particles(effects: &[u8]) -> Option<(Vec<ParticleSystem>, Vec<Emission>)> {
+    if !effects.starts_with(FX_HEADER) {
+        return None;
+    }
+    let reader = &mut Reader {
+        data: effects,
+        at: FX_VERSION_AT,
+    };
+    let version = reader.i32()?;
+    reader.at = FX_PARTICLES_AT;
+    if version <= FX_UNPARTICLED || reader.bytes(1)?[0] == 0 {
+        return None;
+    }
+    let count = reader.count()?;
+    let systems = (0..count)
+        .map(|_| particle_system(reader, version))
+        .collect::<Option<Vec<_>>>()?;
+    let length = reader.count()?;
+    let table = &mut Reader {
+        data: reader.bytes(length)?,
+        at: 0,
+    };
+    Some((systems, emissions(table)?))
+}
+
+/// A name as the effects keep it: its length, then its letters, ending in a zero.
+fn named(reader: &mut Reader) -> Option<String> {
+    let length = reader.count()?;
+    Some(text(reader.bytes(length)?))
+}
+
+/// The letters up to the first zero.
+fn text(bytes: &[u8]) -> String {
+    let end = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(bytes.len());
+    bytes[..end].iter().map(|&byte| char::from(byte)).collect()
+}
+
+/// One particle system, read in GAME.EXE's order, which is not that of its fields in memory:
+/// its fall is read twice, and kept the second time.
+fn particle_system(reader: &mut Reader, version: i32) -> Option<ParticleSystem> {
+    let name = named(reader)?;
+    let _kind = reader.i32()?;
+    let per_burst = reader.count()? as u32;
+    let life = reader.count()? as u32;
+    let life_spread = reader.count()? as u32;
+    let speed = reader.f32()?;
+    let _gravity = reader.f32()?;
+    let size = reader.f32()?;
+    let color = [reader.i32()?, reader.i32()?, reader.i32()?];
+    let frame_updates = reader.i32()?;
+    let every = reader.i32()?;
+    let spread = reader.f32()?;
+    let drag = reader.f32()?;
+    let gravity = reader.f32()?;
+    let frames = reader.i32()?;
+    let picture = named(reader)?;
+    let mut system = ParticleSystem {
+        name,
+        per_burst,
+        every,
+        life,
+        life_spread,
+        speed,
+        gravity,
+        drag,
+        spread,
+        size,
+        growth: 0.0,
+        growth_after: -1,
+        color,
+        color_step: [0; 3],
+        color_after: -1,
+        picture,
+        frames,
+        frame_updates,
+    };
+    if version >= FX_CHANGES_FROM {
+        let _alpha = reader.i32()?;
+        system.color_step = [reader.i32()?, reader.i32()?, reader.i32()?];
+        let _alpha_step = reader.i32()?;
+        system.color_after = reader.i32()?;
+        system.growth_after = reader.i32()?;
+        system.growth = reader.f32()?;
+    }
+    Some(system)
+}
+
+/// The particle systems started and stopped in the table of what a model's animation sets off
+/// (0x5447c0, 0x46edc0): how many tracks it has, and for each, its number of frames, the
+/// length of a name, how many effects each frame sets off from the first, the name, and the
+/// effects one frame after another.
+fn emissions(table: &mut Reader) -> Option<Vec<Emission>> {
+    let mut list = Vec::new();
+    for _ in 0..table.count()? {
+        let frames = table.count()?;
+        let name = table.count()?;
+        let counts = (0..frames)
+            .map(|_| table.count())
+            .collect::<Option<Vec<_>>>()?;
+        table.skip(name)?;
+        for (frame, count) in counts.into_iter().enumerate() {
+            for _ in 0..count {
+                let (kind, names) = effect(table)?;
+                let starts = kind == STARTS_PARTICLES;
+                if let [system, part, ..] = &names[..]
+                    && (starts || kind == STOPS_PARTICLES)
+                {
+                    list.push(Emission {
+                        frame,
+                        system: system.clone(),
+                        part: part.clone(),
+                        starts,
+                    });
+                }
+            }
+        }
+    }
+    Some(list)
+}
+
+/// One effect of the table: its kind, a hundred, a bit for each thing it carries, and the
+/// names and numbers those bits say, in turn. Its kind and its names.
+fn effect(table: &mut Reader) -> Option<(i32, Vec<String>)> {
+    let (kind, mark, carries) = (table.i32()?, table.i32()?, table.i32()?);
+    if mark != EFFECT_MARK {
+        return None;
+    }
+    let mut names = Vec::new();
+    for _ in NAMED.iter().filter(|&&bit| carries & bit != 0) {
+        let rest = table.data.get(table.at..)?;
+        let length = rest.iter().position(|&byte| byte == 0)?;
+        names.push(text(table.bytes(length + 1)?));
+    }
+    for &(_, bytes) in NUMBERED.iter().filter(|&&(bit, _)| carries & bit != 0) {
+        table.skip(bytes)?;
+    }
+    Some((kind, names))
 }
 
 /// What starts one of a model's effects that slides a part's picture: its kind, any number,
@@ -1094,6 +1310,102 @@ mod tests {
         assert_eq!(bending.at(1, 0), Some([1.5, 0.5, -2.0]));
         assert_eq!(bending.at(2, 0), Some([2.0, 1.0, -2.0]));
         assert_eq!(bending.at(9, 0), Some([2.0, 1.0, -2.0]));
+    }
+
+    #[test]
+    fn a_models_particle_systems_and_the_frames_it_starts_and_stops_them_at_are_read() {
+        let word = |n: i32| n.to_le_bytes().to_vec();
+        let float = |n: f32| n.to_le_bytes().to_vec();
+        let name = |text: &str| {
+            [
+                word(text.len() as i32 + 1),
+                text.as_bytes().to_vec(),
+                vec![0],
+            ]
+            .concat()
+        };
+        let mut effects = b"FXDataHeader".to_vec();
+        effects.resize(FX_VERSION_AT, 0xcc);
+        effects.extend([word(5), word(1), vec![1], word(1)].concat());
+        // The flamer's fire, as GAME.EXE reads it: its fall twice, its picture after.
+        effects.extend(
+            [
+                name("73D83BE0#321"),
+                word(2),
+                word(2),
+                word(11),
+                word(20),
+                float(5.0),
+                float(0.03),
+                float(22.0),
+                word(255),
+                word(152),
+                word(136),
+                word(2),
+                word(0),
+                float(2.0),
+                float(0.01),
+                float(0.03),
+                word(12),
+                name("!%01fire"),
+                word(255),
+                word(-15),
+                word(-15),
+                word(-15),
+                word(0),
+                word(5),
+                word(-1),
+                float(0.0),
+            ]
+            .concat(),
+        );
+        let event = |kind: i32, names: &[&str], more: i32| {
+            let carries = 0x06 | more;
+            let mut bytes = [word(kind), word(EFFECT_MARK), word(carries)].concat();
+            for name in names {
+                bytes.extend(name.as_bytes());
+                bytes.push(0);
+            }
+            if more != 0 {
+                bytes.extend(word(0));
+            }
+            bytes
+        };
+        let table = [
+            word(1),
+            word(3),
+            word(4),
+            word(0),
+            word(2),
+            word(1),
+            b"name".to_vec(),
+            event(3, &["73D83BE0#321", ">>0gun#"], 0),
+            event(9, &["MedFlameSpray", "x"], 0x20),
+            event(4, &["73D83BE0#321", ">>0gun#"], 0),
+        ]
+        .concat();
+        effects.extend([word(table.len() as i32), table].concat());
+        let (systems, emissions) = particles(&effects).unwrap();
+        let fire = &systems[0];
+        assert_eq!(fire.name, "73D83BE0#321");
+        assert_eq!((fire.per_burst, fire.life, fire.life_spread), (2, 11, 20));
+        assert_eq!((fire.speed, fire.gravity, fire.drag), (5.0, 0.03, 0.01));
+        assert_eq!((fire.size, fire.spread, fire.every), (22.0, 2.0, 0));
+        assert_eq!(fire.color, [255, 152, 136]);
+        assert_eq!((fire.color_step, fire.color_after), ([-15; 3], 5));
+        assert_eq!((fire.growth_after, fire.growth), (-1, 0.0));
+        assert_eq!(
+            (&fire.picture[..], fire.frames, fire.frame_updates),
+            ("!%01fire", 12, 2)
+        );
+        let found: Vec<(usize, bool)> = emissions.iter().map(|e| (e.frame, e.starts)).collect();
+        assert_eq!(
+            found,
+            [(1, true), (2, false)],
+            "from frame 0, the sound left out"
+        );
+        assert!(emissions.iter().all(|e| e.part == ">>0gun#"));
+        assert!(particles(b"FXDataHeader").is_none());
     }
 
     #[test]

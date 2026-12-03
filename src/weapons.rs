@@ -6,6 +6,7 @@
 
 use crate::battlefield::{self, CELL_SIDE, Terrain, next_random};
 use crate::game::{Faction, TeamColor};
+use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
 use crate::units::{
@@ -1391,6 +1392,121 @@ pub struct Body {
     pub age: f32,
 }
 
+/// The most particles of the models' particle systems about at once: GAME.EXE's 2000
+/// (0x4b1687); past that, a new one takes the place of one by chance.
+const MOTES_AT_MOST: usize = 2000;
+
+/// Whose model gives off particles: a unit's, or a dead soldier's, by its id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Giver {
+    Unit(u32),
+    Body(u32),
+}
+
+/// A unit's model as it is at a time of the battle, or a dead soldier's as far into his death
+/// as he has got.
+#[derive(Clone, Copy, Debug)]
+pub enum Posing<'a> {
+    Unit(&'a Unit, f32),
+    Body(&'a Body),
+}
+
+/// One of the models' particle systems, by its number, started or stopped on a part of a
+/// model, by its number in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cue {
+    pub system: u32,
+    pub part: u32,
+    pub starts: bool,
+}
+
+/// The particle systems a model's animation starts and stops, in turn, and the frame it has
+/// come to: none for a model with no systems.
+pub type Cues = (Vec<Cue>, Option<u32>);
+
+/// What the models say of their particle systems, once they are read.
+pub struct ModelParticles {
+    /// What a model's animation sets off going on from the frame it was last at, if it was
+    /// looked at before, to the one it is at now.
+    pub cues: fn(Posing, Option<u32>) -> Cues,
+    /// Where a part of a model is on the battlefield, and the way it gives off particles:
+    /// none once the model no longer has that system on it.
+    pub nozzle: fn(Posing, u32, u32) -> Option<(Point, Point)>,
+    /// A system by its number.
+    pub system: fn(u32) -> Option<&'static crate::xbf::ParticleSystem>,
+    /// Whether a unit's model has particle systems, which show in place of our own wisps.
+    pub has_systems: fn(&Unit) -> bool,
+}
+
+static MODEL_PARTICLES: std::sync::OnceLock<ModelParticles> = std::sync::OnceLock::new();
+
+/// Has the models give off their particle systems' particles, once they are there to say.
+pub fn give_off_particles_with(particles: ModelParticles) {
+    let _ = MODEL_PARTICLES.set(particles);
+}
+
+/// Whether a unit's model gives off its own particles, so that ours are not given off too.
+fn has_systems(unit: &Unit) -> bool {
+    MODEL_PARTICLES
+        .get()
+        .is_some_and(|particles| (particles.has_systems)(unit))
+}
+
+/// One of a model's particle systems going on one of its parts, as GAME.EXE keeps it
+/// (0x4b1cc0): how many updates it waits before it gives off particles again, below 0 for
+/// never.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Emitter {
+    giver: Giver,
+    system: u32,
+    part: u32,
+    wait: i32,
+}
+
+impl Emitter {
+    fn key(&self) -> (Giver, u32, u32) {
+        (self.giver, self.system, self.part)
+    }
+}
+
+/// A particle given off by one of a model's particle systems, moved as GAME.EXE moves them
+/// (0x4b2ca0): along the way it was given off, slowing along it, and falling ever faster.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mote {
+    pub system: u32,
+    pub position: Point,
+    velocity: Point,
+    /// The way it was given off, which it slows along.
+    way: Point,
+    slowed: f32,
+    fallen: f32,
+    /// How many updates it has left.
+    life: u32,
+    /// How many updates it has been moved for.
+    pub moves: u32,
+    /// The system it stays on the part of, for one that does.
+    held: Option<(Giver, u32, u32)>,
+}
+
+#[cfg(test)]
+impl Mote {
+    /// One of a system's particles that has been moved for so many updates, where it was given
+    /// off.
+    pub fn for_test(system: u32, moves: u32) -> Self {
+        Mote {
+            system,
+            position: (0.0, 0.0, 0.0),
+            velocity: (0.0, 0.0, 0.0),
+            way: (1.0, 0.0, 0.0),
+            slowed: 0.0,
+            fallen: 0.0,
+            life: 1,
+            moves,
+            held: None,
+        }
+    }
+}
+
 /// A palace's superweapon on its way: the palace opening for it, then it going from there to
 /// where it was sent.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1598,6 +1714,13 @@ pub struct Combat {
     pub ruins: Vec<Ruin>,
     /// What has been heard since they were last taken.
     pub noises: Vec<Noise>,
+    /// The models' particle systems going, the frames of the models giving them off when last
+    /// looked at, the particles they have given off, and how long since the last update they
+    /// were moved at.
+    emitters: Vec<Emitter>,
+    posed: HashMap<Giver, u32>,
+    pub motes: Vec<Mote>,
+    motes_since: f32,
 }
 
 /// What dust thrown up from the land looks like: paler than the land, which would hide it.
@@ -2302,6 +2425,94 @@ impl Combat {
         self.bite_with_drills(units, dt);
     }
 
+    /// Runs the models' particle systems as GAME.EXE does: starts and stops them as the units'
+    /// and the dead soldiers' animations come to their cues, `now` being the battle's time,
+    /// and once an update has each give off its particles and moves them all (0x4b2190).
+    pub fn run_model_particles(&mut self, units: &[Unit], now: f32, dt: f32) {
+        if let Some(models) = MODEL_PARTICLES.get() {
+            self.run_particles_of(models, units, now, dt);
+        }
+    }
+
+    /// Runs the particle systems of these models: see `run_model_particles`.
+    fn run_particles_of(&mut self, models: &ModelParticles, units: &[Unit], now: f32, dt: f32) {
+        // What is still going up gives off nothing until it is up.
+        let units: HashMap<u32, &Unit> = units
+            .iter()
+            .filter(|unit| unit.alive && !unit.is_under_construction())
+            .map(|unit| (unit.id, unit))
+            .collect();
+        let bodies: HashMap<u32, &Body> = self
+            .bodies
+            .iter()
+            .map(|body| (body.unit.id, body))
+            .collect();
+        let posing = |giver: Giver| match giver {
+            Giver::Unit(id) => units.get(&id).map(|&unit| Posing::Unit(unit, now)),
+            Giver::Body(id) => bodies.get(&id).map(|&body| Posing::Body(body)),
+        };
+        let givers = units
+            .keys()
+            .map(|&id| Giver::Unit(id))
+            .chain(bodies.keys().map(|&id| Giver::Body(id)));
+        for giver in givers {
+            let Some(posed) = posing(giver) else {
+                continue;
+            };
+            let (cues, frame) = (models.cues)(posed, self.posed.get(&giver).copied());
+            match frame {
+                Some(frame) => self.posed.insert(giver, frame),
+                None => self.posed.remove(&giver),
+            };
+            for cue in cues {
+                let key = (giver, cue.system, cue.part);
+                if !cue.starts {
+                    self.emitters.retain(|emitter| emitter.key() != key);
+                } else if !self.emitters.iter().any(|emitter| emitter.key() == key) {
+                    self.emitters.push(Emitter {
+                        giver,
+                        system: cue.system,
+                        part: cue.part,
+                        wait: 0,
+                    });
+                }
+            }
+        }
+        self.emitters
+            .retain(|emitter| posing(emitter.giver).is_some());
+        self.posed.retain(|&giver, _| posing(giver).is_some());
+        // What stayed on a part goes with its system (0x4b3990).
+        let emitters = &self.emitters;
+        self.motes.retain(|mote| {
+            mote.held
+                .is_none_or(|held| emitters.iter().any(|emitter| emitter.key() == held))
+        });
+        self.motes_since += dt;
+        while self.motes_since >= 1.0 / UPDATES_PER_SECOND {
+            self.motes_since -= 1.0 / UPDATES_PER_SECOND;
+            // Where each system's part is now, and which systems are gone from their models.
+            let nozzles: HashMap<(Giver, u32, u32), (Point, Point)> = self
+                .emitters
+                .iter()
+                .filter_map(|emitter| {
+                    let at = (models.nozzle)(posing(emitter.giver)?, emitter.system, emitter.part)?;
+                    Some((emitter.key(), at))
+                })
+                .collect();
+            self.emitters
+                .retain(|emitter| nozzles.contains_key(&emitter.key()));
+            let random = &mut self.random;
+            give_off_motes(
+                models,
+                &nozzles,
+                &mut self.emitters,
+                &mut self.motes,
+                random,
+            );
+            move_motes(models, &nozzles, &mut self.motes);
+        }
+    }
+
     /// Sparks and dust thrown up from where an MCV is boring its drill into the ground.
     fn bite_with_drills(&mut self, units: &[Unit], dt: f32) {
         const SPARKS_PER_SECOND: f32 = 90.0;
@@ -2441,18 +2652,22 @@ impl Combat {
             }
         }
         self.wisps.retain(|w| w.life > 0.0);
-        let leaves_vapor =
-            |u: &Unit| matches!(u.role, Role::AdvCarryall | Role::Carryall) && u.is_moving();
+        // What a model's own particle systems give off in its place is not given off too.
+        let leaves_vapor = |u: &Unit| {
+            matches!(u.role, Role::AdvCarryall | Role::Carryall) && u.is_moving() && !has_systems(u)
+        };
         let smokes = |u: &Unit| {
             u.role == Role::Factory
                 && u.house == Faction::Harkonnen
                 && u.alive
                 && !u.is_under_construction()
+                && !has_systems(u)
         };
-        let stacks_smoke =
-            |u: &Unit| u.role == Role::Refinery && u.alive && !u.is_under_construction();
+        let stacks_smoke = |u: &Unit| {
+            u.role == Role::Refinery && u.alive && !u.is_under_construction() && !has_systems(u)
+        };
         let raises_dust = |u: &Unit| u.role.rolls() && u.is_moving() && !terrain.is_rock(u.x, u.z);
-        let flares = |u: &Unit| u.alive && u.flare_top().is_some();
+        let flares = |u: &Unit| u.alive && u.flare_top().is_some() && !has_systems(u);
         let eats = |u: &Unit| u.is_harvesting() && !terrain.is_rock(u.x, u.z);
         if !units.iter().any(|u| {
             leaves_vapor(u)
@@ -2522,7 +2737,7 @@ impl Combat {
             }
             // A beacon sends up flare puffs from the top of its post as its model's effect has
             // them: white, turning green as they fade out within 15 updates.
-            if let Some(top) = unit.flare_top().filter(|_| unit.alive) {
+            if let Some(top) = unit.flare_top().filter(|_| flares(unit)) {
                 for _ in 0..(FLARE_PER_SECOND * dt + next()) as usize {
                     wisps.push(Wisp {
                         position: top,
@@ -2783,8 +2998,11 @@ impl Combat {
             bullet_of(&units[i]).reload
         };
         // Firing gives an invisible unit away for a while; a rocket turret's run of firing
-        // plays on from its first two rockets.
-        if !twin_follows {
+        // plays on from its first two rockets, and a spray's, as the original's continuous
+        // fire, each time its gun has reloaded.
+        let spraying_on = weapon.spray_angle().is_some()
+            && REVEAL_SECONDS - units[i].revealed < bullet_of(&units[i]).reload;
+        if !twin_follows && !spraying_on {
             units[i].revealed = REVEAL_SECONDS;
         }
         if units[i].role.rocket_load().is_some() {
@@ -3964,6 +4182,130 @@ fn nearest_enemy(units: &[Unit], shooter: usize, teams: &Relations) -> Option<us
     best
 }
 
+/// Has each system that has waited long enough give off its particles at its part, the
+/// way its part faces, and wait again (0x4b225c).
+fn give_off_motes(
+    models: &ModelParticles,
+    nozzles: &HashMap<(Giver, u32, u32), (Point, Point)>,
+    emitters: &mut [Emitter],
+    motes: &mut Vec<Mote>,
+    seed: &mut u32,
+) {
+    let mut random = *seed | 1;
+    let mut next = || next_random(&mut random);
+    for emitter in emitters {
+        if emitter.wait != 0 {
+            if emitter.wait > 0 {
+                emitter.wait -= 1;
+            }
+            continue;
+        }
+        let (Some(system), Some(&(at, facing))) =
+            ((models.system)(emitter.system), nozzles.get(&emitter.key()))
+        else {
+            continue;
+        };
+        emitter.wait = system.every;
+        let held = (system.every < 0).then(|| emitter.key());
+        for _ in 0..system.per_burst {
+            let spread = system.life_spread + 1;
+            let life = system.life + (next() * spread as f32) as u32 % spread;
+            let (going, way) = given_off(system, facing, &mut next);
+            let mote = Mote {
+                system: emitter.system,
+                position: at,
+                velocity: (
+                    going.0 * system.speed,
+                    going.1 * system.speed,
+                    going.2 * system.speed,
+                ),
+                way,
+                slowed: 0.0,
+                fallen: 0.0,
+                life,
+                moves: 0,
+                held,
+            };
+            if motes.len() < MOTES_AT_MOST {
+                motes.push(mote);
+            } else {
+                let taken = (next() * MOTES_AT_MOST as f32) as usize % MOTES_AT_MOST;
+                motes[taken] = mote;
+            }
+        }
+    }
+    *seed = random;
+}
+
+/// Moves each particle on by an update, as GAME.EXE does (0x4b2ca0): one on a part stays
+/// on it while its system goes on there; any other lives out its updates, flying on, ever
+/// slower along the way it was given off and falling ever faster.
+fn move_motes(
+    models: &ModelParticles,
+    nozzles: &HashMap<(Giver, u32, u32), (Point, Point)>,
+    motes: &mut Vec<Mote>,
+) {
+    motes.retain_mut(|mote| {
+        if let Some(key) = mote.held {
+            let Some(&(at, _)) = nozzles.get(&key) else {
+                return false;
+            };
+            mote.position = at;
+        } else {
+            let Some(system) = (models.system)(mote.system) else {
+                return false;
+            };
+            mote.life = mote.life.saturating_sub(1);
+            if mote.life == 0 {
+                return false;
+            }
+            let (way, slowed) = (mote.way, mote.slowed);
+            mote.position.0 += mote.velocity.0 - way.0 * slowed;
+            mote.position.1 += mote.velocity.1 - mote.fallen - way.1 * slowed;
+            mote.position.2 += mote.velocity.2 - way.2 * slowed;
+            mote.fallen += system.gravity;
+            mote.slowed += system.drag;
+        }
+        mote.moves += 1;
+        true
+    });
+}
+
+/// Which way a particle of a system given off facing this way flies, and the way it slows
+/// along, as GAME.EXE has it (0x4b2671): with no spread any way at all, slowing along the way
+/// it was given off; with a spread, turned off that way about its up and about across it, each
+/// by up to twice the spread and a degree more, either way; with one below 0, any way round a
+/// ring, which it slows along.
+fn given_off(
+    system: &crate::xbf::ParticleSystem,
+    facing: Point,
+    next: &mut impl FnMut() -> f32,
+) -> (Point, Point) {
+    let mut wobble = || next() - next();
+    if system.spread == 0.0 {
+        let going = (wobble(), wobble(), wobble());
+        (direction_to((0.0, 0.0, 0.0), going), facing)
+    } else if system.spread > 0.0 {
+        let most = (2.0 * system.spread + 1.0).to_radians();
+        let tilt = facing.1.clamp(-1.0, 1.0).acos() + wobble() * most;
+        let around = facing.2.atan2(facing.0) + wobble() * most;
+        let going = (
+            tilt.sin() * around.cos(),
+            tilt.cos(),
+            tilt.sin() * around.sin(),
+        );
+        (going, facing)
+    } else {
+        let (sin, cos) = (next() * TAU).sin_cos();
+        let ring = match system.spread.floor() as i32 {
+            -1 => (0.0, cos, sin),
+            -2 => (cos, sin, 0.0),
+            _ => (cos, 0.0, sin),
+        };
+        (ring, ring)
+    }
+}
+
 fn direction_to(from: Point, to: Point) -> Point {
     let length = distance(from, to).max(0.004525);
     (
@@ -4031,6 +4373,9 @@ crate::save::saved! {
     struct DebrisPiece { debris, at, before, ways, ways_before, velocity, spin, left, since }
     struct Ragdoll { unit, joints, velocities, rest, age }
     struct Body { unit, wound, second, age }
+    enum Giver { Unit(id), Body(id) }
+    struct Emitter { giver, system, part, wait }
+    struct Mote { system, position, velocity, way, slowed, fallen, life, moves, held }
     struct Launch { weapon, shooter, from, to, age }
     enum Show { DeathHandAway, DeathHandBlast, HawkBeam, HawkStrike, PalaceLightning, ChaosStrike }
     struct Spectacle { show, at, palace, age }
@@ -4039,7 +4384,7 @@ crate::save::saved! {
     struct Splat { at, age }
     struct Noise { unit, made }
     enum Made { Fired { second }, Died { wound, second }, Shield { up }, Projected }
-    struct Combat { missiles, shells, beams, flares, sprays, blasts, particles, wisps, flamelets, gas_clouds, walker_rockets, tornados, tornado_wait, tornado_random, eruptions, streaks, effects, wrecks, ragdolls, bodies, shatters, debris, random, launches, spectacles, stains, shows_heard, splats, ruins, noises }
+    struct Combat { missiles, shells, beams, flares, sprays, blasts, particles, wisps, flamelets, gas_clouds, walker_rockets, tornados, tornado_wait, tornado_random, eruptions, streaks, effects, wrecks, ragdolls, bodies, shatters, debris, random, launches, spectacles, stains, shows_heard, splats, ruins, noises, emitters, posed, motes, motes_since }
 }
 
 #[cfg(test)]
@@ -4053,6 +4398,176 @@ mod tests {
     fn flat() -> &'static Terrain {
         static OPEN: std::sync::OnceLock<Terrain> = std::sync::OnceLock::new();
         OPEN.get_or_init(|| Terrain::open())
+    }
+
+    /// Particles thrown forward from a unit, two every other update, each for three; and
+    /// one that stays on it.
+    static THROWN: crate::xbf::ParticleSystem = crate::xbf::ParticleSystem {
+        name: String::new(),
+        per_burst: 2,
+        every: 1,
+        life: 3,
+        life_spread: 0,
+        speed: 2.0,
+        gravity: 0.5,
+        drag: 0.0,
+        spread: 1.0,
+        size: 4.0,
+        growth: 0.0,
+        growth_after: -1,
+        color: [255; 3],
+        color_step: [0; 3],
+        color_after: -1,
+        picture: String::new(),
+        frames: 1,
+        frame_updates: 0,
+    };
+    static HELD: crate::xbf::ParticleSystem = crate::xbf::ParticleSystem {
+        name: String::new(),
+        per_burst: 1,
+        every: -1,
+        life: 1,
+        life_spread: 0,
+        speed: 0.0,
+        gravity: 0.0,
+        drag: 0.0,
+        spread: 0.0,
+        size: 4.0,
+        growth: 0.0,
+        growth_after: -1,
+        color: [255; 3],
+        color_step: [0; 3],
+        color_after: -1,
+        picture: String::new(),
+        frames: 1,
+        frame_updates: 0,
+    };
+
+    /// A model that starts both systems at its first frame and stops them once its unit is
+    /// revealed, at its second; its part a little over the unit, facing east.
+    fn emitting_model() -> ModelParticles {
+        ModelParticles {
+            cues: |posing, last| match (posing, last) {
+                (Posing::Unit(..), None) => {
+                    let cue = |system| Cue {
+                        system,
+                        part: 0,
+                        starts: true,
+                    };
+                    (vec![cue(0), cue(1)], Some(0))
+                }
+                (Posing::Unit(unit, _), Some(0)) if unit.revealed > 0.0 => {
+                    let cue = |system| Cue {
+                        system,
+                        part: 0,
+                        starts: false,
+                    };
+                    (vec![cue(0), cue(1)], Some(1))
+                }
+                (_, last) => (Vec::new(), last),
+            },
+            nozzle: |posing, _, _| match posing {
+                Posing::Unit(unit, _) => Some(((unit.x, unit.y + 10.0, unit.z), (1.0, 0.0, 0.0))),
+                Posing::Body(_) => None,
+            },
+            system: |number| [&THROWN, &HELD].get(number as usize).copied(),
+            has_systems: |_| true,
+        }
+    }
+
+    #[test]
+    fn a_models_particle_systems_give_off_fly_fall_and_die_as_the_originals_do() {
+        let model = emitting_model();
+        let mut combat = Combat::default();
+        let mut units = vec![Unit::for_test(100.0, 100.0, UnitKind::Vehicle)];
+        units[0].id = 7;
+        let update = 1.0 / UPDATES_PER_SECOND;
+        combat.run_particles_of(&model, &units, 0.0, update);
+        let thrown = |combat: &Combat| -> Vec<Mote> {
+            combat
+                .motes
+                .iter()
+                .filter(|m| m.held.is_none())
+                .copied()
+                .collect()
+        };
+        assert_eq!(thrown(&combat).len(), 2, "two given off at once");
+        assert_eq!(combat.motes.len(), 3, "and one held on the part");
+        for mote in thrown(&combat) {
+            assert!(
+                mote.position.0 > 101.9 && mote.position.0 < 102.1,
+                "{mote:?}"
+            );
+            assert!((mote.position.1 - 10.0).abs() < 0.2, "not falling yet");
+            assert_eq!(mote.moves, 1);
+        }
+        // Falling half as far again each update, and none given off in between.
+        combat.run_particles_of(&model, &units, update, update);
+        assert_eq!(thrown(&combat).len(), 2);
+        for mote in thrown(&combat) {
+            assert!(mote.position.1 < 9.7, "{mote:?}");
+        }
+        // Their three updates are up as the next two come; what stays on the part goes where
+        // it goes, for as long as its system goes on.
+        units[0].x = 150.0;
+        combat.run_particles_of(&model, &units, 2.0 * update, update);
+        let fresh = thrown(&combat);
+        assert_eq!(fresh.len(), 2);
+        assert!(fresh.iter().all(|mote| mote.moves == 1));
+        let held = combat.motes.iter().find(|m| m.held.is_some()).unwrap();
+        assert_eq!(held.position, (150.0, 10.0, 100.0));
+        units[0].revealed = 1.0;
+        combat.run_particles_of(&model, &units, 3.0 * update, update);
+        assert!(combat.emitters.is_empty(), "stopped");
+        assert!(combat.motes.iter().all(|m| m.held.is_none()));
+        assert!(
+            !combat.motes.is_empty(),
+            "what was thrown lives out its life"
+        );
+        for n in 5..9 {
+            combat.run_particles_of(&model, &units, n as f32 * update, update);
+        }
+        assert!(combat.motes.is_empty());
+    }
+
+    #[test]
+    fn a_models_particle_systems_stop_with_the_unit_and_never_pass_the_originals_most() {
+        let model = emitting_model();
+        let mut combat = Combat::default();
+        let mut units: Vec<Unit> = (0..1100)
+            .map(|id| {
+                let mut unit = Unit::for_test(100.0, 100.0, UnitKind::Vehicle);
+                unit.id = id;
+                unit
+            })
+            .collect();
+        let update = 1.0 / UPDATES_PER_SECOND;
+        combat.run_particles_of(&model, &units, 0.0, update);
+        assert_eq!(combat.motes.len(), MOTES_AT_MOST);
+        for unit in &mut units {
+            unit.alive = false;
+        }
+        combat.run_particles_of(&model, &units, update, update);
+        assert!(combat.emitters.is_empty() && combat.posed.is_empty());
+    }
+
+    #[test]
+    fn a_spray_plays_its_run_of_firing_again_only_once_its_gun_has_reloaded() {
+        let mut units = [sprayer(WeaponKind::Flame), target_at(67.9, 2715.0)];
+        units[0].role = Role::HkFlamer;
+        units[1].health = 1_000_000.0;
+        let reload = bullet_of(&units[0]).reload;
+        let mut combat = Combat::default();
+        let (mut restarts, mut last) = (0, 0.0);
+        for _ in 0..(3.0 * reload / 0.05).round() as usize {
+            run(&mut combat, &mut units, 0.05);
+            if units[0].revealed > last {
+                restarts += 1;
+            }
+            last = units[0].revealed;
+        }
+        assert!(units[1].health < 1_000_000.0, "burning all along");
+        assert!((2..=4).contains(&restarts), "{restarts} runs");
     }
 
     fn shooter(weapon: WeaponKind) -> Unit {

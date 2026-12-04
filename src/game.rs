@@ -387,6 +387,9 @@ const OPPONENT_ECONOMY: [(Role, usize); 3] = [
     (Role::Carryall, 1),
     (Role::AtRepairUnit, 2),
 ];
+/// How many MCVs opponents keep, their yard among them, once their economy is seen to: one
+/// to spare, to start again with if they lose the other.
+const OPPONENT_MCVS: usize = 2;
 /// What opponents build, one at random whenever they get to. They leave out what only helps
 /// others, since they have no plan for it yet.
 const OPPONENT_BUILDS: [Role; 28] = [
@@ -4154,11 +4157,18 @@ impl Game {
                         && units::has_free_maker(&self.units, role, owner, None)
                 };
                 let refineries = has(&self.units, Role::Refinery);
-                let short = OPPONENT_ECONOMY.into_iter().find(|&(role, each)| {
-                    affordable(role) && has(&self.units, role) < each * refineries
-                });
+                let short = OPPONENT_ECONOMY
+                    .into_iter()
+                    .find(|&(role, each)| {
+                        affordable(role) && has(&self.units, role) < each * refineries
+                    })
+                    .map(|(role, _)| role)
+                    .or_else(|| {
+                        let spare = has(&self.units, Role::Mcv) < OPPONENT_MCVS;
+                        (spare && affordable(Role::Mcv)).then_some(Role::Mcv)
+                    });
                 let role = match short {
-                    Some((role, _)) => role,
+                    Some(role) => role,
                     None => {
                         let can_build: Vec<Role> = OPPONENT_BUILDS
                             .into_iter()
@@ -13509,6 +13519,28 @@ mod tests {
                 .iter()
                 .any(|u| u.owner == 1 && u.orders_for(Role::AtRepairUnit) > 0)
         );
+    }
+
+    #[test]
+    fn opponents_make_an_mcv_to_spare_and_another_when_they_lose_their_yard() {
+        let mut game = in_battle();
+        game.money[1] = 100_000;
+        opponents_building(&mut game, Role::Factory);
+        let mcvs = |game: &Game| {
+            game.units
+                .iter()
+                .filter(|u| u.alive && u.owner == 1)
+                .map(|u| usize::from(u.role == Role::Mcv) + u.orders_for(Role::Mcv))
+                .sum::<usize>()
+        };
+        assert_eq!(mcvs(&game), 1, "its yard");
+        game.update(0.01);
+        assert_eq!(mcvs(&game), OPPONENT_MCVS, "and one on its way");
+        game.finish_all_making();
+        game.units
+            .retain(|u| u.owner != 1 || u.role != Role::Mcv || !u.deployed);
+        game.update(0.01);
+        assert_eq!(mcvs(&game), OPPONENT_MCVS, "the spare, and the next");
     }
 
     #[test]

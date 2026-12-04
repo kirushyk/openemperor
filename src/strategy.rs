@@ -314,6 +314,7 @@ impl Strategy {
         };
         self.work_or_kobras(units, teams);
         self.post_repairers(units, terrain, held, rally);
+        self.keep_spares_home(units, terrain, held, base);
         let owner = self.owner;
         // What is deployed stays where it is, out of the army's orders until it packs up.
         let soldier = |u: &Unit| {
@@ -460,6 +461,29 @@ impl Strategy {
             }
         }
         holding
+    }
+
+    /// Keeps the MCVs it has to spare, while its yard stands, in the middle of its base rather
+    /// than out with its army.
+    fn keep_spares_home(
+        &self,
+        units: &mut [Unit],
+        terrain: &Terrain,
+        held: &[u32],
+        base: (f32, f32),
+    ) {
+        let owner = self.owner;
+        let mcv = |u: &Unit| u.alive && u.owner == owner && u.role == Role::Mcv;
+        if !units.iter().any(|u| mcv(u) && u.deployed) {
+            return;
+        }
+        for i in 0..units.len() {
+            let unit = &units[i];
+            let off = (unit.destination.0 - base.0).hypot(unit.destination.1 - base.1);
+            if mcv(unit) && !unit.deployed && !held.contains(&unit.id) && off > RALLY_REACH {
+                units::send_to_spot(units, i, base, terrain);
+            }
+        }
     }
 
     /// Now and then deploys a Kobra that has an enemy in its deployed reach, and packs up
@@ -890,6 +914,20 @@ mod tests {
             assert_eq!(raiding.count(), if all { RAID_SIZE } else { 0 });
         }
         assert_eq!(strategy.wave_size, 5, "no ground wave went");
+    }
+
+    #[test]
+    fn a_spare_mcv_waits_in_the_base_while_the_yard_stands() {
+        let [mut yard, ..] = or_kobra_at(0.0);
+        yard.role = Role::Mcv;
+        yard.deployed = true;
+        let mut spare = Unit::for_test(yard.x + 1600.0, yard.z, UnitKind::Vehicle);
+        (spare.id, spare.owner, spare.role) = (2, 1, Role::Mcv);
+        let mut units = vec![yard, spare];
+        let mut strategy = Strategy::new(1, OpponentKind::Competent);
+        think_for(&mut strategy, &mut units, 1);
+        let (x, z) = units[1].destination;
+        assert!((x - yard.x).hypot(z - yard.z) <= RALLY_REACH);
     }
 
     #[test]

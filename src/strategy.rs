@@ -302,6 +302,7 @@ impl Strategy {
             return;
         };
         self.work_or_kobras(units, teams);
+        self.post_repairers(units, terrain, held, rally);
         let owner = self.owner;
         // What is deployed stays where it is, out of the army's orders until it packs up.
         let soldier = |u: &Unit| {
@@ -359,6 +360,41 @@ impl Strategy {
         for i in 0..units.len() {
             if self.attackers.contains(&units[i].id) && soldier(&units[i]) {
                 self.press_on(units, i, terrain, teams);
+            }
+        }
+    }
+
+    /// Keeps its repair vehicles at their posts, those with nothing to mend: one by each of its
+    /// refineries, for the harvesters, and one by its army at home, in turn. From there they
+    /// see to whoever near them is hurt.
+    fn post_repairers(
+        &self,
+        units: &mut [Unit],
+        terrain: &Terrain,
+        held: &[u32],
+        guards: (f32, f32),
+    ) {
+        let owner = self.owner;
+        let posts: Vec<(f32, f32)> = units
+            .iter()
+            .filter(|u| u.alive && u.owner == owner && u.role == Role::Refinery)
+            .map(|u| (u.x, u.z))
+            .chain([guards])
+            .collect();
+        let repairers: Vec<usize> = (0..units.len())
+            .filter(|&i| {
+                let u = &units[i];
+                u.alive
+                    && u.owner == owner
+                    && u.weapon == WeaponKind::Repair
+                    && !held.contains(&u.id)
+            })
+            .collect();
+        for (&i, &post) in repairers.iter().zip(posts.iter().cycle()) {
+            let unit = &units[i];
+            let off = (unit.destination.0 - post.0).hypot(unit.destination.1 - post.1);
+            if unit.target.is_none() && off > RALLY_REACH {
+                units::send_to_spot(units, i, post, terrain);
             }
         }
     }
@@ -557,6 +593,35 @@ mod tests {
         }
         assert_eq!(units[1].target, None);
         assert_eq!(units[1].destination, sent, "it was at {at:?}");
+    }
+
+    #[test]
+    fn repair_vehicles_take_turns_at_posts_by_the_refineries_and_by_the_army_at_home() {
+        let [mut base, ..] = or_kobra_at(0.0);
+        base.role = Role::Refinery;
+        let mut refinery = base;
+        refinery.id = 2;
+        refinery.x += 1086.0;
+        let mut units = vec![base, refinery];
+        for id in 3..6 {
+            let mut fixer = Unit::for_test(4000.0, 4000.0, UnitKind::Vehicle);
+            fixer.id = id;
+            fixer.owner = 1;
+            fixer.role = Role::AtRepairUnit;
+            fixer.weapon = WeaponKind::Repair;
+            units.push(fixer);
+        }
+        let mut strategy = Strategy::new(1, OpponentKind::Competent);
+        think_for(&mut strategy, &mut units, 1);
+        let rally = strategy
+            .rally(&units, &Relations::of_teams(&TEAMS))
+            .unwrap();
+        let posts = [(base.x, base.z), (refinery.x, refinery.z), rally];
+        for (fixer, post) in units[2..].iter().zip(posts) {
+            let (x, z) = fixer.destination;
+            let off = (x - post.0).hypot(z - post.1);
+            assert!(off <= RALLY_REACH, "{} is {off} off {post:?}", fixer.id);
+        }
     }
 
     #[test]

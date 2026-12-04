@@ -380,8 +380,13 @@ const CRATES_AT_MOST: usize = 6;
 const CRATE_MONEY: (i32, i32) = (250, 1500);
 
 /// What opponents make before anything else, while they have fewer than this many of each for
-/// each of their refineries: harvesters to bring in money, and carryalls to help them.
-const OPPONENT_ECONOMY: [(Role, usize); 2] = [(Role::Harvester, 2), (Role::Carryall, 1)];
+/// each of their refineries: harvesters to bring in money, carryalls to help them, and, where
+/// they can make them, repair vehicles to post by those refineries and by their army at home.
+const OPPONENT_ECONOMY: [(Role, usize); 3] = [
+    (Role::Harvester, 2),
+    (Role::Carryall, 1),
+    (Role::AtRepairUnit, 2),
+];
 /// What opponents build, one at random whenever they get to. They leave out what only helps
 /// others, since they have no plan for it yet.
 const OPPONENT_BUILDS: [Role; 28] = [
@@ -13474,6 +13479,36 @@ mod tests {
         game.update(0.01);
         assert!(!game.combat.particles.is_empty());
         assert!(crate::render::build(&game).len() > before);
+    }
+
+    #[test]
+    fn an_atreides_opponent_makes_repair_vehicles_once_its_refineries_have_their_harvesters() {
+        let mut game = in_setup();
+        game.skirmish.opponents[0].faction = Faction::Atreides;
+        click_widget(&mut game, Action::StartBattle);
+        game.update(LOADING_SECONDS);
+        with_bases(&mut game);
+        game.money[1] = 100_000;
+        opponents_building(&mut game, Role::Refinery);
+        opponents_building(&mut game, Role::Factory);
+        let refineries = game
+            .units
+            .iter()
+            .filter(|u| u.owner == 1 && u.role == Role::Refinery)
+            .count();
+        for _ in 0..2 * refineries {
+            let mut harvester = Unit::for_test(0.0, 0.0, UnitKind::Vehicle);
+            (harvester.owner, harvester.role, harvester.id) =
+                (1, Role::Harvester, game.next_unit_id);
+            game.next_unit_id += 1;
+            game.units.push(harvester);
+        }
+        game.update(0.01);
+        assert!(
+            game.units
+                .iter()
+                .any(|u| u.owner == 1 && u.orders_for(Role::AtRepairUnit) > 0)
+        );
     }
 
     #[test]

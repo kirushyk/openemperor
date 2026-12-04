@@ -26,6 +26,9 @@ const HOLD_EACH: usize = 2;
 const HOLD_REACH: f32 = 135.8;
 /// The largest army an opponent waits for before setting off.
 const WAVE_AT_MOST: usize = 30;
+/// How many aircraft an opponent gathers, apart from its army on the ground, before they set
+/// off together on a raid.
+const RAID_SIZE: usize = 4;
 /// What an opponent builds from its MCV, in order. It always builds the first of these it has
 /// fewer of than the list holds up to there, so it also builds again what it loses.
 fn build_order(house: Faction) -> [Role; 12] {
@@ -355,16 +358,24 @@ impl Strategy {
             }
         }
 
-        // Once enough have gathered, they set off together.
+        // Once enough have gathered, they set off together: those on the ground as a wave,
+        // and its aircraft, counted apart, as a raid.
         home.retain(|&i| {
             let unit = &units[i];
             unit.target.is_none()
                 && !unit.is_moving()
                 && (unit.x - rally.0).hypot(unit.z - rally.1) <= RALLY_REACH * 1.5
         });
-        if self.first_attack_in <= 0.0 && home.len() >= self.wave_size {
-            self.attackers.extend(home.iter().map(|&i| units[i].id));
-            self.wave_size = (self.wave_size + self.growth).min(WAVE_AT_MOST);
+        let (air, ground): (Vec<usize>, Vec<usize>) =
+            home.into_iter().partition(|&i| units[i].kind.flies());
+        if self.first_attack_in <= 0.0 {
+            if ground.len() >= self.wave_size {
+                self.attackers.extend(ground.iter().map(|&i| units[i].id));
+                self.wave_size = (self.wave_size + self.growth).min(WAVE_AT_MOST);
+            }
+            if air.len() >= RAID_SIZE {
+                self.attackers.extend(air.iter().map(|&i| units[i].id));
+            }
         }
 
         for i in 0..units.len() {
@@ -853,6 +864,32 @@ mod tests {
             })
             .count();
         assert_eq!(at_gap, HOLD_EACH);
+    }
+
+    #[test]
+    fn aircraft_wait_apart_for_enough_of_them_then_raid_together() {
+        let [base, _, mut enemy] = or_kobra_at(4000.0);
+        enemy.kind = UnitKind::Building;
+        let mut units = vec![base, enemy];
+        let mut strategy = Strategy::new(1, OpponentKind::Attacker);
+        strategy.first_attack_in = 0.0;
+        let rally = strategy
+            .rally(&units, &Relations::of_teams(&TEAMS))
+            .unwrap();
+        for id in 3..3 + RAID_SIZE as u32 {
+            let mut orni = Unit::for_test(rally.0, rally.1 + id as f32 * 32.0, UnitKind::Aircraft);
+            (orni.id, orni.owner, orni.role) = (id, 1, Role::AtOrni);
+            orni.weapon = WeaponKind::Cannon;
+            orni.destination = (orni.x, orni.z);
+            units.push(orni);
+            think_for(&mut strategy, &mut units, 1);
+            let all = units.len() - 2 == RAID_SIZE;
+            let raiding = units[2..]
+                .iter()
+                .filter(|u| strategy.attackers.contains(&u.id));
+            assert_eq!(raiding.count(), if all { RAID_SIZE } else { 0 });
+        }
+        assert_eq!(strategy.wave_size, 5, "no ground wave went");
     }
 
     #[test]

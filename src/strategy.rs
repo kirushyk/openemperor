@@ -5,9 +5,11 @@
 //! it deploys that where it stands and builds its base around it, one building at a time,
 //! paying for each bit by bit as it goes up.
 
-use crate::battlefield::{Terrain, grid_to_world, next_random};
+use std::collections::BTreeSet;
+
+use crate::battlefield::{Ground, Terrain, grid_to_world, next_random, world_to_grid};
 use crate::game::{Faction, OpponentKind};
-use crate::units::{self, BuildTerms, Facing, Plot, Relations, Role, Unit};
+use crate::units::{self, BuildTerms, Facing, Plot, Relations, Role, Unit, UnitKind};
 use crate::weapons::WeaponKind;
 
 /// Seconds between one look at the battle and the next.
@@ -18,6 +20,10 @@ const RALLY_AHEAD: f32 = 135.8;
 const RALLY_REACH: f32 = 271.5;
 /// How near its base an enemy has to come for what is at home to go after it.
 const GUARD_REACH: f32 = 633.6;
+/// How many vehicles an opponent posts at the top of each way up onto its rock, and how near
+/// that a vehicle has to be headed to count as there.
+const HOLD_EACH: usize = 2;
+const HOLD_REACH: f32 = 135.8;
 /// The largest army an opponent waits for before setting off.
 const WAVE_AT_MOST: usize = 30;
 /// What an opponent builds from its MCV, in order. It always builds the first of these it has
@@ -338,7 +344,9 @@ impl Strategy {
             }
         }
 
-        // The rest gather at the rally point.
+        // Some of its vehicles hold the ways up onto its rock; the rest gather at the rally point.
+        let holding = self.hold_ways_up(units, terrain, &home, base, rally);
+        home.retain(|i| !holding.contains(i));
         for &i in &home {
             let unit = &units[i];
             let off = (unit.destination.0 - rally.0).hypot(unit.destination.1 - rally.1);
@@ -399,6 +407,48 @@ impl Strategy {
                 units::send_to_spot(units, i, post, terrain);
             }
         }
+    }
+
+    /// Posts up to half of its vehicles at home at the tops of the ways up onto the rock its
+    /// base stands on, a few at each, those nearest the rally point first: where the enemy
+    /// comes from. Returns those posted.
+    fn hold_ways_up(
+        &self,
+        units: &mut [Unit],
+        terrain: &Terrain,
+        home: &[usize],
+        base: (f32, f32),
+        rally: (f32, f32),
+    ) -> Vec<usize> {
+        let mut free: Vec<usize> = home
+            .iter()
+            .copied()
+            .filter(|&i| units[i].kind == UnitKind::Vehicle)
+            .collect();
+        let most = free.len() / 2;
+        let mut ways = ways_up(units, self.owner, terrain, base);
+        let off = |(x, z): (f32, f32), at: (f32, f32)| (x - at.0).hypot(z - at.1);
+        ways.sort_by(|&a, &b| off(a, rally).total_cmp(&off(b, rally)));
+        let mut holding = Vec::new();
+        for way in ways {
+            for _ in 0..HOLD_EACH {
+                if holding.len() >= most {
+                    return holding;
+                }
+                let Some(n) = (0..free.len()).min_by(|&a, &b| {
+                    let away = |i: usize| off((units[i].x, units[i].z), way);
+                    away(free[a]).total_cmp(&away(free[b]))
+                }) else {
+                    return holding;
+                };
+                let i = free.swap_remove(n);
+                holding.push(i);
+                if units[i].target.is_none() && off(units[i].destination, way) > HOLD_REACH {
+                    units::send_to_spot(units, i, way, terrain);
+                }
+            }
+        }
+        holding
     }
 
     /// Now and then deploys a Kobra that has an enemy in its deployed reach, and packs up
@@ -495,6 +545,67 @@ fn spot_for(
         .or_else(|| room_near(units, terrain, role, house, at, |_| true))
 }
 
+/// The tops of the ways up onto the rock an owner's base stands on, near enough to hold: the
+/// rock its buildings stand on that can be driven over, out to where it guards, and one place
+/// for each stretch of its edge where it can be driven down onto lower ground.
+fn ways_up(units: &[Unit], owner: usize, terrain: &Terrain, base: (f32, f32)) -> Vec<(f32, f32)> {
+    let middle = |(u, v): (i32, i32)| grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
+    let high = |cell: (i32, i32)| {
+        let (x, z) = middle(cell);
+        matches!(terrain.ground_at(x, z), Ground::Rock | Ground::NbRock)
+            && (x - base.0).hypot(z - base.1) <= GUARD_REACH
+    };
+    let lower = |cell: (i32, i32)| {
+        let (x, z) = middle(cell);
+        terrain.can_walk(x, z) && !matches!(terrain.ground_at(x, z), Ground::Rock | Ground::NbRock)
+    };
+    let side_by_side = |(u, v): (i32, i32)| [(u + 1, v), (u - 1, v), (u, v + 1), (u, v - 1)];
+    let mut upland = BTreeSet::new();
+    let mut todo: Vec<(i32, i32)> = units
+        .iter()
+        .filter(|u| u.alive && u.owner == owner && u.kind.is_building())
+        .map(|u| {
+            let (gu, gv) = world_to_grid(u.x, u.z);
+            (gu.floor() as i32, gv.floor() as i32)
+        })
+        .filter(|&cell| high(cell))
+        .collect();
+    while let Some(cell) = todo.pop() {
+        if upland.insert(cell) {
+            todo.extend(side_by_side(cell).into_iter().filter(|&n| high(n)));
+        }
+    }
+    let mut edge: BTreeSet<(i32, i32)> = upland
+        .into_iter()
+        .filter(|&cell| side_by_side(cell).into_iter().any(lower))
+        .collect();
+    // Each stretch of edge, held at its square nearest its middle.
+    let mut ways = Vec::new();
+    while let Some(first) = edge.pop_first() {
+        let mut stretch = vec![first];
+        let mut todo = vec![first];
+        while let Some((u, v)) = todo.pop() {
+            for n in (-1..=1).flat_map(|du| (-1..=1).map(move |dv| (u + du, v + dv))) {
+                if edge.remove(&n) {
+                    stretch.push(n);
+                    todo.push(n);
+                }
+            }
+        }
+        let count = stretch.len() as f32;
+        let (su, sv) = stretch.iter().fold((0.0, 0.0), |(su, sv), &(u, v)| {
+            (su + u as f32, sv + v as f32)
+        });
+        let (mu, mv) = (su / count, sv / count);
+        let held = stretch.into_iter().min_by(|&(au, av), &(bu, bv)| {
+            let off = |u: i32, v: i32| (u as f32 - mu).hypot(v as f32 - mv);
+            off(au, av).total_cmp(&off(bu, bv))
+        });
+        ways.extend(held.map(middle));
+    }
+    ways
+}
+
 /// Whether the rock ends, at a cliff or down onto sand, a few squares from a plot.
 fn at_edge(terrain: &Terrain, plot: Plot) -> bool {
     let around = Plot {
@@ -559,7 +670,6 @@ crate::save::saved! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::UnitKind;
 
     const TEAMS: [usize; 2] = [0, 1];
 
@@ -703,6 +813,46 @@ mod tests {
             (tower.id, tower.owner, tower.role) = (n as u32 + 2, 1, role);
             units.push(tower);
         }
+    }
+
+    #[test]
+    fn half_the_vehicles_at_home_hold_the_way_up_onto_a_rock_walled_by_cliffs() {
+        use crate::battlefield::MAP_MIDDLE;
+        // A plateau 30 squares across in cliffs, with a gap three squares wide to the east.
+        let (u, v) = world_to_grid(MAP_MIDDLE.0, MAP_MIDDLE.1);
+        let (u, v) = (u as usize, v as usize);
+        let terrain = Terrain::open()
+            .with_ground(Ground::Cliff, (u - 16, v - 16), (32, 32))
+            .with_ground(Ground::Rock, (u - 15, v - 15), (30, 30))
+            .with_ground(Ground::Sand, (u + 15, v - 1), (1, 3));
+        let mut yard = Unit::for_test(MAP_MIDDLE.0, MAP_MIDDLE.1, UnitKind::Building);
+        (yard.id, yard.owner, yard.role) = (1, 1, Role::Mcv);
+        let gap = grid_to_world(u as f32 + 14.5, v as f32 + 0.5);
+        assert_eq!(ways_up(&[yard], 1, &terrain, (yard.x, yard.z)), [gap]);
+        let mut units = vec![yard];
+        for id in 2..6 {
+            let mut tank =
+                Unit::for_test(yard.x - 160.0, yard.z + id as f32 * 64.0, UnitKind::Vehicle);
+            (tank.id, tank.owner, tank.role) = (id, 1, Role::AtMongoose);
+            tank.weapon = WeaponKind::Cannon;
+            units.push(tank);
+        }
+        let mut strategy = Strategy::new(1, OpponentKind::Competent);
+        strategy.think(
+            &mut units,
+            &terrain,
+            &Relations::of_teams(&TEAMS),
+            &[],
+            THINK_SECONDS,
+        );
+        let at_gap = units[1..]
+            .iter()
+            .filter(|u| {
+                let (x, z) = u.destination;
+                (x - gap.0).hypot(z - gap.1) <= HOLD_REACH
+            })
+            .count();
+        assert_eq!(at_gap, HOLD_EACH);
     }
 
     #[test]

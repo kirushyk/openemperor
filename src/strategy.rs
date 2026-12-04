@@ -1,9 +1,12 @@
 //! What an opponent does with the army it makes: it gathers what comes out at a rally point in
 //! front of its base, holds it there until there are enough, then sends them all off together
-//! against the nearest enemy base, fighting whatever they meet on the way. Meanwhile whatever
-//! is still at home turns on enemies that come too close. It starts from nothing but its MCV:
-//! it deploys that where it stands and builds its base around it, one building at a time,
-//! paying for each bit by bit as it goes up.
+//! against the nearest enemy base, fighting whatever they meet on the way and going first for
+//! an enemy's factory and yard while it has both. Its aircraft gather apart and raid together.
+//! Meanwhile whatever is still at home turns on enemies that come too close, some of its
+//! vehicles hold the ways up onto its rock, its repair vehicles wait by its refineries and its
+//! army, and an MCV to spare waits in its base. It starts from nothing but its MCV: it deploys
+//! that where it stands and builds its base around it, one building at a time, paying for
+//! each bit by bit as it goes up, its later towers at the edge of its rock.
 
 use std::collections::BTreeSet;
 
@@ -512,11 +515,12 @@ impl Strategy {
     }
 
     /// Keeps an attacker going: it fights the nearest enemy it can see and catch, and otherwise
-    /// heads for the nearest enemy building.
+    /// heads for the nearest enemy building; first, though, for an enemy's factory or yard
+    /// while it has both, which together would build all the rest again.
     fn press_on(&self, units: &mut [Unit], i: usize, terrain: &Terrain, teams: &Relations) {
         let unit = units[i];
         let current = match unit.target {
-            Some(units::Target::Unit(id)) => units.iter().find(|u| u.alive && u.id == id),
+            Some(units::Target::Unit(id)) => units.iter().find(|u| u.alive && u.id == id).copied(),
             _ => None,
         };
         if current.is_some_and(|u| !u.kind.is_building()) {
@@ -533,11 +537,18 @@ impl Strategy {
             units[i].go_after(id);
             return;
         }
-        if current.is_some() {
+        let pair =
+            |u: &Unit| matches!(u.role, Role::Factory | Role::Mcv) && rebuilds(units, u.owner);
+        let first = nearest(units, (unit.x, unit.z), |u| {
+            pair(u) && unit.can_attack(u, teams)
+        });
+        if current.is_some_and(|u| first.is_none() || pair(&u)) {
             return;
         }
-        let building = nearest(units, (unit.x, unit.z), |u| {
-            u.kind.is_building() && u.role.counts_for_losing() && unit.can_attack(u, teams)
+        let building = first.or_else(|| {
+            nearest(units, (unit.x, unit.z), |u| {
+                u.kind.is_building() && u.role.counts_for_losing() && unit.can_attack(u, teams)
+            })
         });
         if let Some(building) = building {
             let id = units[building].id;
@@ -653,6 +664,16 @@ fn at_edge(terrain: &Terrain, plot: Plot) -> bool {
         let (x, z) = grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
         terrain.on_map(x, z) && !(terrain.is_rock(x, z) && terrain.can_walk(x, z))
     })
+}
+
+/// Whether an owner has both a factory and a yard or MCV, to build all it loses again.
+fn rebuilds(units: &[Unit], owner: usize) -> bool {
+    let has = |role: Role| {
+        units
+            .iter()
+            .any(|u| u.alive && u.owner == owner && u.role == role)
+    };
+    has(Role::Factory) && has(Role::Mcv)
 }
 
 /// The nearest place around a point with room for a building, ring by ring, among those
@@ -928,6 +949,36 @@ mod tests {
         think_for(&mut strategy, &mut units, 1);
         let (x, z) = units[1].destination;
         assert!((x - yard.x).hypot(z - yard.z) <= RALLY_REACH);
+    }
+
+    #[test]
+    fn attackers_go_first_for_a_factory_or_yard_of_an_enemy_with_both() {
+        for (with_yard, chosen) in [(true, 7), (false, 5)] {
+            let [_, mut tank, _] = or_kobra_at(0.0);
+            tank.role = Role::AtMongoose;
+            let mut units = vec![tank];
+            for (id, role, away) in [
+                (5, Role::Refinery, 1000.0),
+                (6, Role::Mcv, 2000.0),
+                (7, Role::Factory, 1500.0),
+            ] {
+                let mut building = Unit::for_test(tank.x + away, tank.z, UnitKind::Building);
+                (building.id, building.owner, building.role) = (id, 0, role);
+                building.deployed = true;
+                building.alive = role != Role::Mcv || with_yard;
+                units.push(building);
+            }
+            // Already on its way to another building, it turns to the pair.
+            units[0].go_after(5);
+            let strategy = Strategy::new(1, OpponentKind::Competent);
+            let terrain = crate::battlefield::terrain(0);
+            strategy.press_on(&mut units, 0, terrain, &Relations::of_teams(&TEAMS));
+            assert_eq!(
+                units[0].target,
+                Some(units::Target::Unit(chosen)),
+                "{with_yard}"
+            );
+        }
     }
 
     #[test]

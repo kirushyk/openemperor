@@ -5,9 +5,9 @@
 //! it deploys that where it stands and builds its base around it, one building at a time,
 //! paying for each bit by bit as it goes up.
 
-use crate::battlefield::{Terrain, next_random};
+use crate::battlefield::{Terrain, grid_to_world, next_random};
 use crate::game::{Faction, OpponentKind};
-use crate::units::{self, BuildTerms, Facing, Relations, Role, Unit};
+use crate::units::{self, BuildTerms, Facing, Plot, Relations, Role, Unit};
 use crate::weapons::WeaponKind;
 
 /// Seconds between one look at the battle and the next.
@@ -56,6 +56,8 @@ const BUILD_TRIES: usize = 12;
 /// How many empty squares an opponent leaves between its buildings, for its harvesters and
 /// the rest of its army to drive through.
 const LANE: i32 = 3;
+/// How few squares from the rock's end a tower stands to count as at the edge of its upland.
+const EDGE: i32 = 2;
 /// The chance, each look at the battle, that a Kobra with an enemy in its deployed reach
 /// deploys, and that a deployed one with nobody left in reach packs up.
 const OR_KOBRA_DEPLOY_CHANCE: f32 = 0.2;
@@ -152,7 +154,7 @@ impl Strategy {
         }
         // Done: it waits for room, if there is none just now.
         let maker = units[mcv];
-        let at = room_near(units, terrain, role, maker.house, (maker.x, maker.z))?;
+        let at = spot_for(units, terrain, owner, role, maker.house, (maker.x, maker.z))?;
         self.building = None;
         let mut building = units::new_building(terrain, at, role, (owner, maker.color), id);
         building.join_house(maker.house);
@@ -465,13 +467,57 @@ impl Strategy {
     }
 }
 
-/// The nearest place around a point with room for a building, ring by ring.
+/// Where a building of an owner's goes up, around its yard at this point: the nearest place
+/// with room for it; but once it has its first pair of towers by the yard, the rest at the
+/// edge of the rock its base stands on, if there is room there, to hold the ways up. They
+/// come after the hangar and the helipad in its order, so as not to take their room.
+fn spot_for(
+    units: &[Unit],
+    terrain: &Terrain,
+    owner: usize,
+    role: Role,
+    house: Faction,
+    at: (f32, f32),
+) -> Option<(f32, f32)> {
+    let towers = Role::towers_of(house);
+    let standing = units
+        .iter()
+        .filter(|u| u.alive && u.owner == owner && towers.contains(&u.role))
+        .count();
+    let to_edge = towers.contains(&role) && standing >= towers.len();
+    to_edge
+        .then(|| {
+            room_near(units, terrain, role, house, at, |plot| {
+                at_edge(terrain, plot)
+            })
+        })
+        .flatten()
+        .or_else(|| room_near(units, terrain, role, house, at, |_| true))
+}
+
+/// Whether the rock ends, at a cliff or down onto sand, a few squares from a plot.
+fn at_edge(terrain: &Terrain, plot: Plot) -> bool {
+    let around = Plot {
+        u: plot.u - EDGE,
+        v: plot.v - EDGE,
+        cols: plot.cols + 2 * EDGE,
+        rows: plot.rows + 2 * EDGE,
+    };
+    around.cells().any(|(u, v)| {
+        let (x, z) = grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
+        terrain.on_map(x, z) && !(terrain.is_rock(x, z) && terrain.can_walk(x, z))
+    })
+}
+
+/// The nearest place around a point with room for a building, ring by ring, among those
+/// that also fit.
 fn room_near(
     units: &[Unit],
     terrain: &Terrain,
     role: Role,
     house: Faction,
     (x, z): (f32, f32),
+    fit: impl Fn(Plot) -> bool,
 ) -> Option<(f32, f32)> {
     BUILD_RINGS.iter().enumerate().find_map(|(ring, &reach)| {
         // The wider the ring, the more places on it: as far apart on each.
@@ -482,7 +528,8 @@ fn room_near(
             let plot = role.plot_at(house, (x + reach * angle.cos(), z + reach * angle.sin()));
             let fits =
                 units::can_place_building(units, terrain, role, house, plot, Facing::default())
-                    && units::leaves_lanes(units, plot, LANE);
+                    && units::leaves_lanes(units, plot, LANE)
+                    && fit(plot);
             fits.then(|| plot.center())
         })
     })
@@ -621,6 +668,40 @@ mod tests {
             let (x, z) = fixer.destination;
             let off = (x - post.0).hypot(z - post.1);
             assert!(off <= RALLY_REACH, "{} is {off} off {post:?}", fixer.id);
+        }
+    }
+
+    #[test]
+    fn the_first_pair_of_towers_goes_up_by_the_yard_and_the_rest_at_the_edge_of_the_rock() {
+        use crate::battlefield::{CELL_SIDE, Ground, MAP_MIDDLE, world_to_grid};
+        // A plateau 40 squares across, the yard in its middle.
+        let (u, v) = world_to_grid(MAP_MIDDLE.0, MAP_MIDDLE.1);
+        let corner = (u as usize - 20, v as usize - 20);
+        let terrain = Terrain::open().with_ground(Ground::Rock, corner, (40, 40));
+        let mut yard = Unit::for_test(MAP_MIDDLE.0, MAP_MIDDLE.1, UnitKind::Building);
+        (yard.id, yard.owner, yard.role) = (1, 1, Role::Mcv);
+        let mut units = vec![yard];
+        let house = Faction::Atreides;
+        for (n, role) in Role::towers_of(house)
+            .into_iter()
+            .cycle()
+            .take(4)
+            .enumerate()
+        {
+            let at = (yard.x, yard.z);
+            let spot = spot_for(&units, &terrain, 1, role, house, at).unwrap();
+            let plot = role.plot_at(house, spot);
+            let away = (spot.0 - at.0).hypot(spot.1 - at.1);
+            if n >= 2 {
+                assert!(at_edge(&terrain, plot), "tower {n} at {away}");
+            } else {
+                assert!(away < BUILD_RINGS[2], "tower {n} at {away}");
+                assert!(!at_edge(&terrain, plot));
+            }
+            assert!(away < 20.0 * CELL_SIDE);
+            let mut tower = Unit::for_test(spot.0, spot.1, UnitKind::Building);
+            (tower.id, tower.owner, tower.role) = (n as u32 + 2, 1, role);
+            units.push(tower);
         }
     }
 

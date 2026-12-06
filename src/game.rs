@@ -731,6 +731,8 @@ pub enum Screen {
     Movie(Faction),
     /// The movie a house's campaign opens with, before its first battle.
     Opening(Faction),
+    /// The campaign's movies between its battles, this one of `Game::interlude`.
+    Interlude(usize),
     SkirmishSetup,
     Loading,
     InGame,
@@ -1962,6 +1964,7 @@ pub fn buttons(screen: Screen, width: f32, height: f32) -> Vec<Button> {
         | Screen::Loading
         | Screen::Movie(_)
         | Screen::Opening(_)
+        | Screen::Interlude(_)
         | Screen::InGame => return Vec::new(),
         Screen::MainMenu => MAIN_MENU,
         Screen::SinglePlayerMenu => SINGLE_PLAYER_MENU,
@@ -3341,6 +3344,8 @@ pub struct Game {
     /// Whether a movie is playing on the intro's or a faction's movie screen, which then lasts
     /// until it ends. Going to another screen clears it.
     movie_playing: bool,
+    /// The movies the campaign plays before its map comes back, by their files.
+    interlude: Vec<&'static str>,
     /// Whether a Control key is down, which turns clicks into attack orders.
     control_held: bool,
     /// The ids of the units assigned to each of the number keys 1 to 9.
@@ -3496,6 +3501,7 @@ impl Game {
             scrolled_since_press: false,
             menu_seconds: 0.0,
             movie_playing: false,
+            interlude: Vec::new(),
             control_held: false,
             control_groups: Default::default(),
             next_unit_id: 0,
@@ -6007,11 +6013,46 @@ impl Game {
                 if self.campaign.as_ref().map(|campaign| campaign.phase) != phase {
                     self.autosave();
                 }
-                match self.campaign.as_ref().map(Campaign::next) {
-                    Some(Next::Fight(Mission::Start)) => self.fight(Mission::Start),
-                    _ => self.set_screen(Screen::CampaignMap),
+                self.interlude = match (&self.campaign, phase) {
+                    (Some(campaign), Some(phase)) => campaign.interlude(phase),
+                    _ => Vec::new(),
+                };
+                if self.interlude.is_empty() {
+                    self.back_to_campaign();
+                } else {
+                    self.set_screen(Screen::Interlude(0));
                 }
             }
+        }
+    }
+
+    /// On from a campaign's battle and the movies after it: into its first battle again if
+    /// that was lost, else to its map.
+    fn back_to_campaign(&mut self) {
+        match self.campaign.as_ref().map(Campaign::next) {
+            Some(Next::Fight(Mission::Start)) => self.fight(Mission::Start),
+            _ => self.set_screen(Screen::CampaignMap),
+        }
+    }
+
+    /// On to the campaign's next movie between its battles, or past the last to its map.
+    fn next_interlude(&mut self) {
+        match self.screen {
+            Screen::Interlude(at) if at + 1 < self.interlude.len() => {
+                self.set_screen(Screen::Interlude(at + 1))
+            }
+            _ => {
+                self.interlude.clear();
+                self.back_to_campaign();
+            }
+        }
+    }
+
+    /// The file, without `.BIK`, of the campaign's movie the screen shows now, if it shows one.
+    pub fn interlude_movie(&self) -> Option<&'static str> {
+        match self.screen {
+            Screen::Interlude(at) => self.interlude.get(at).copied(),
+            _ => None,
         }
     }
 
@@ -6652,7 +6693,7 @@ impl Game {
     pub fn start_movie(&mut self) {
         self.movie_playing = matches!(
             self.screen,
-            Screen::Intro | Screen::Movie(_) | Screen::Opening(_)
+            Screen::Intro | Screen::Movie(_) | Screen::Opening(_) | Screen::Interlude(_)
         );
     }
 
@@ -6697,6 +6738,7 @@ impl Game {
                 Screen::Intro => self.set_screen(Screen::MainMenu),
                 Screen::Movie(faction) => self.finish_movie(faction),
                 Screen::Opening(house) => self.start_campaign(house),
+                Screen::Interlude(_) => self.next_interlude(),
                 _ => {}
             }
         }
@@ -6710,6 +6752,7 @@ impl Game {
                 Screen::Intro
                     | Screen::Movie(_)
                     | Screen::Opening(_)
+                    | Screen::Interlude(_)
                     | Screen::Loading
                     | Screen::InGame
             )
@@ -7108,6 +7151,7 @@ impl Game {
             | Screen::Loading
             | Screen::Movie(_)
             | Screen::Opening(_)
+            | Screen::Interlude(_)
             | Screen::BattleStats
             | Screen::CampaignMap => None,
         }
@@ -7300,6 +7344,11 @@ impl Game {
                 if !self.movie_playing && self.screen_elapsed >= OPENING_WAIT_SECONDS =>
             {
                 self.start_campaign(house)
+            }
+            Screen::Interlude(_)
+                if !self.movie_playing && self.screen_elapsed >= OPENING_WAIT_SECONDS =>
+            {
+                self.next_interlude()
             }
             Screen::InGame
                 if self.outcome.is_some() && self.outcome_elapsed + dt >= OUTCOME_SECONDS =>
@@ -7660,6 +7709,8 @@ impl Game {
                     self.finish_movie(faction);
                 } else if let Screen::Opening(house) = self.screen {
                     self.start_campaign(house);
+                } else if let Screen::Interlude(_) = self.screen {
+                    self.next_interlude();
                 } else if let Some(action) = pressed.filter(|a| Some(*a) == self.hovered()) {
                     self.activate(action);
                 } else {
@@ -7675,6 +7726,7 @@ impl Game {
                 (Screen::Intro, _) => self.set_screen(Screen::MainMenu),
                 (Screen::Movie(faction), _) => self.finish_movie(faction),
                 (Screen::Opening(house), _) => self.start_campaign(house),
+                (Screen::Interlude(_), _) => self.next_interlude(),
                 (Screen::InGame, Key::Pause) if self.pausable && self.outcome.is_none() => {
                     self.key_paused = !self.key_paused;
                     self.selection_anchor = None;
@@ -8304,7 +8356,7 @@ battle_state! {
         cut_buildings, console, name_focused, dropdown_open, map_folder, map_scroll, color_open, focused,
         key_paused, stats_open, minimap_dragging, reply, last_pick, placing_press, wall_start,
         aiming_strike, click_mode, speeches, last_said, selection_anchor, press_point,
-        scrolled_since_press, menu_seconds, movie_playing, control_held, battles_begun,
+        scrolled_since_press, menu_seconds, movie_playing, interlude, control_held, battles_begun,
         screen_elapsed, saves_folder, saves, saves_scroll, saves_picked, save_name,
         save_question, save_notice, saves_back,
     ]
@@ -10294,7 +10346,15 @@ mod tests {
     fn win_and_leave(game: &mut Game) {
         win(game);
         game.handle(Event::KeyDown(Key::Escape));
+        leave_stats(game);
+    }
+
+    /// Goes past the statistics and any movies that follow them.
+    fn leave_stats(game: &mut Game) {
         click(game, Action::LeaveBattleStats);
+        while let Screen::Interlude(_) = game.screen {
+            game.handle(Event::KeyDown(Key::Escape));
+        }
     }
 
     #[test]
@@ -10555,7 +10615,7 @@ mod tests {
         assert_eq!(game.mission, Some(Mission::Start));
         kill_owners(&mut game, &[0]);
         game.handle(Event::KeyDown(Key::Escape));
-        click(&mut game, Action::LeaveBattleStats);
+        leave_stats(&mut game);
         assert_eq!(game.screen, Screen::Loading, "the first battle again");
         assert_eq!(game.mission, Some(Mission::Start));
         game.update(LOADING_SECONDS);
@@ -10654,7 +10714,7 @@ mod tests {
             game.update(LOADING_SECONDS);
             kill_owners(&mut game, &[0]);
             game.handle(Event::KeyDown(Key::Escape));
-            click(&mut game, Action::LeaveBattleStats);
+            leave_stats(&mut game);
             if game.campaign.as_ref().unwrap().next() == Next::Fight(Mission::Heighliner) {
                 game.campaign
                     .as_mut()
@@ -10705,6 +10765,24 @@ mod tests {
             click(&mut game, Action::Back);
         }
         assert_eq!(game.briefing, Some(Mission::CivilWar(Side::Copec)));
+    }
+
+    #[test]
+    fn a_new_phase_plays_its_movies_before_the_map_and_each_key_goes_on() {
+        let mut game = campaign_battle();
+        game.update(LOADING_SECONDS);
+        win(&mut game);
+        game.handle(Event::KeyDown(Key::Escape));
+        click(&mut game, Action::LeaveBattleStats);
+        assert_eq!(game.screen, Screen::Interlude(0));
+        let first = game.interlude_movie();
+        assert!(first.is_some());
+        game.handle(Event::KeyDown(Key::Escape));
+        assert_ne!(game.interlude_movie(), first, "the next one in its chain");
+        while let Screen::Interlude(_) = game.screen {
+            game.handle(Event::KeyDown(Key::Escape));
+        }
+        assert_eq!(game.screen, Screen::CampaignMap);
     }
 
     #[test]

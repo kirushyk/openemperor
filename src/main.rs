@@ -37,6 +37,9 @@ use std::time::Instant;
 const DISC: &str = "/Volumes/EMPEROR1";
 #[cfg(target_os = "macos")]
 const INTRO_MOVIE: &str = "INSTALL/DATA/MOVIES/LEGALS.BIK";
+/// Where the first disc keeps the movies installed with the game.
+#[cfg(target_os = "macos")]
+const MOVIES: &str = "INSTALL/DATA/MOVIES";
 /// The movie on the disc that plays when a faction is picked for the campaign, before the
 /// player is asked to play for it.
 #[cfg(target_os = "macos")]
@@ -518,6 +521,15 @@ fn main() {
                 // A house's opening movie is on its own disc.
                 game::Screen::Opening(house) => discs::movie(&all_discs, opening_movie(house))
                     .and_then(|movie| video::Movie::open(std::path::Path::new(&movie))),
+                // The campaign's movies between battles: on the first disc, as its credits,
+                // or on the house's own.
+                game::Screen::Interlude(_) => game.interlude_movie().and_then(|name| {
+                    let installed = disc.join(format!("{MOVIES}/{}.BIK", name.to_uppercase()));
+                    video::Movie::open(&installed).or_else(|| {
+                        let movie = discs::movie(&all_discs, &format!("{name}.BIK"))?;
+                        video::Movie::open(std::path::Path::new(&movie))
+                    })
+                }),
                 _ => None,
             };
             if let Some(opened) = opened {

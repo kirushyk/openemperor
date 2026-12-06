@@ -20,6 +20,7 @@ use crate::maps;
 use crate::tok::{self, Token};
 use crate::units::{Facing, Role};
 use crate::xbf;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -36,6 +37,8 @@ const FORCED_MISSIONS: &str = "Forced Missions.txt";
 /// Every mission of the campaign, by the name of its text, kept with their scripts.
 const MISSION_LIST: &str = "missionlist.ini";
 const SCENE: &str = "FRONTEND\\CAMPAIGN.XBF";
+/// Which movies the campaign plays when, in the interface archive.
+const MOVIES: &str = "Movies.txt";
 /// The missions' scripts, and the rules whose lists of kinds the scripts' kinds count in.
 const MISSIONS_INDEX: &str = "\\data\\MISSIONS0001.RFH";
 const MISSIONS_DATA: &str = "\\data\\MISSIONS0001.RFD";
@@ -175,6 +178,86 @@ pub struct Data {
     /// `ATP1D7FR`: the house, the phase, an attack (`M`) or a defence (`D`), the territory's
     /// number, then whom the battle is with.
     mission_scripts: Vec<(String, Vec<Vec<Token>>)>,
+    /// The movies `Movies.txt` names, in its order.
+    movies: Vec<Movie>,
+}
+
+/// One of `Movies.txt`'s lines: what the movie is played for and for whom, its file without
+/// `.BIK`, and whether the movie after it in the file plays after it.
+#[derive(Clone, Debug, PartialEq)]
+struct Movie {
+    key: String,
+    category: u32,
+    file: String,
+    goes_on: bool,
+}
+
+/// `Movies.txt`'s categories: a house's own movies, and those that start each of its phases
+/// and that end it failed, each by the house's place among Atreides, Ordos and Harkonnen.
+const GENERIC: u32 = 1;
+const PHASE_START: u32 = 4;
+const PHASE_FAILED: u32 = 7;
+
+/// The movies of `Movies.txt`, each `Movie (key, category, file, goes on, disc);` line in
+/// turn, its category's and flag's names put for their numbers by its `#define`s.
+fn movies(text: &str) -> Vec<Movie> {
+    let mut names: HashMap<&str, u32> = HashMap::new();
+    let mut movies = Vec::new();
+    for line in text.lines() {
+        let line = line.split("//").next().unwrap_or_default().trim();
+        if let Some(define) = line.strip_prefix("#define") {
+            let mut words = define.split_whitespace();
+            if let (Some(name), Some(Ok(value))) = (words.next(), words.next().map(str::parse)) {
+                names.insert(name, value);
+            }
+            continue;
+        }
+        let Some(inside) = line
+            .strip_prefix("Movie")
+            .and_then(|rest| rest.trim().strip_prefix('('))
+            .and_then(|rest| rest.split(')').next())
+        else {
+            continue;
+        };
+        let fields: Vec<&str> = inside
+            .split(',')
+            .map(|f| f.trim().trim_matches('"'))
+            .collect();
+        let value = |field: &str| names.get(field).copied().or_else(|| field.parse().ok());
+        if let [key, category, file, goes_on, ..] = fields[..]
+            && let (Some(category), Some(goes_on)) = (value(category), value(goes_on))
+        {
+            movies.push(Movie {
+                key: key.to_string(),
+                category,
+                file: file.to_string(),
+                goes_on: goes_on != 0,
+            });
+        }
+    }
+    movies
+}
+
+impl Data {
+    /// The files of the movies played for a key in a category, as GAME.EXE finds the first
+    /// line of both (0x4fe290) and plays on through the lines after it while each says so.
+    fn movies(&self, key: &str, category: u32) -> Vec<&str> {
+        let Some(first) = self
+            .movies
+            .iter()
+            .position(|m| m.key == key && m.category == category)
+        else {
+            return Vec::new();
+        };
+        let mut files = Vec::new();
+        for movie in &self.movies[first..] {
+            files.push(movie.file.as_str());
+            if !movie.goes_on {
+                break;
+            }
+        }
+        files
+    }
 }
 
 impl Data {
@@ -261,6 +344,9 @@ fn read(disc: &Path) -> Option<Data> {
             Some((name.to_string(), tok::read(&script)?))
         })
         .collect();
+    let movies = from(UI_INDEX, UI_DATA, MOVIES)
+        .map(|bytes| movies(&String::from_utf8_lossy(&bytes)))
+        .unwrap_or_default();
     let kinds = from(MODEL_INDEX, MODEL_DATA, RULES)
         .map(|rules| tok::kinds(&String::from_utf8_lossy(&rules)))
         .unwrap_or_default();
@@ -276,6 +362,7 @@ fn read(disc: &Path) -> Option<Data> {
         gift_hint: named(GIFT_HINT),
         reinforcement_texts: REINFORCEMENT_TEXTS.map(named),
         mission_scripts,
+        movies,
     })
 }
 
@@ -1135,6 +1222,78 @@ impl Campaign {
         }
     }
 
+    /// The movies the campaign plays now that a battle has brought it on from this phase, as
+    /// GAME.EXE picks them by `Movies.txt` (0x48ae9b on): the end's once it is won, the
+    /// phase's failure's once it is lost, a new phase's start, or the house's warning once
+    /// the player has been warned. Their files, in order.
+    pub fn interlude(&self, from: u32) -> Vec<&'static str> {
+        let Some(data) = data() else {
+            return Vec::new();
+        };
+        // A house's own category among its three, Atreides first, then Ordos and Harkonnen.
+        let own = |first: u32| {
+            first
+                + match self.house {
+                    Faction::Atreides => 0,
+                    Faction::Ordos => 1,
+                    Faction::Harkonnen => 2,
+                }
+        };
+        // The Harkonnen's baron after their civil war, `a` for Gunseng and `b` for Copec;
+        // `a` for the others.
+        let baron = if self.reached.contains(&COPEC_PHASE) {
+            'b'
+        } else {
+            'a'
+        };
+        let phase = |category: u32| {
+            let key = format!("Phase{}", self.phase);
+            let keys = match self.phase {
+                // Whose homeworld is attacked: `a` the house after the player's, else `b`.
+                HOMEWORLD_PHASE | FINAL_PHASE => {
+                    let enemy = if self.homeworld_attacked() == Some(self.house.next()) {
+                        'a'
+                    } else {
+                        'b'
+                    };
+                    match self.house {
+                        Faction::Harkonnen => vec![format!("{key}{enemy}{baron}")],
+                        _ => vec![format!("{key}{enemy}")],
+                    }
+                }
+                _ => vec![format!("{key}{baron}"), format!("{key}a")],
+            };
+            keys.iter()
+                .map(|key| data.movies(key, category))
+                .find(|files| !files.is_empty())
+                .unwrap_or_default()
+        };
+        match self.over {
+            Some(true) => data.movies(&format!("HouseWon{baron}"), own(GENERIC)),
+            Some(false) => {
+                let failed = phase(own(PHASE_FAILED));
+                if failed.is_empty() {
+                    data.movies("HouseLost", own(GENERIC))
+                } else {
+                    failed
+                }
+            }
+            None if self.phase != from => phase(own(PHASE_START)),
+            None if self.warned => data.movies("HouseWarning", own(GENERIC)),
+            None => Vec::new(),
+        }
+    }
+
+    /// The house whose homeworld the player goes for: that of the other house's jump point
+    /// they hold.
+    fn homeworld_attacked(&self) -> Option<Faction> {
+        data()?
+            .jump_points
+            .iter()
+            .find(|&&(house, at)| house != self.house && self.owners.get(at) == Some(&self.house))
+            .map(|&(house, _)| house)
+    }
+
     fn enter(&mut self, phase: u32) {
         self.phase = phase;
         self.reached.push(phase);
@@ -1368,7 +1527,74 @@ pub(crate) mod tests {
                     vec![vec![Token::Text("defend".to_string())]],
                 ),
             ],
+            movies: movies(MOVIES_TXT),
         }
+    }
+
+    /// Lines of the disc's `Movies.txt`, as it writes them.
+    const MOVIES_TXT: &str = "#define Generic\t\t\t\t0\r\n#define GenericAT\t\t\t1\n\
+        #define GenericHK\t\t\t3\n#define PhaseStartAT\t\t4\n#define PhaseStartHK\t\t6\n\
+        #define PhaseFailedAT\t\t7\n#define TRUE 1\n#define FALSE 0\n#define HD 0\n#define CD_2 2\n\
+        \tMovie (\"Credits\",\tGeneric, \"Credits\", FALSE, HD);\n\
+        \tMovie (\"HouseWarning\", GenericAT, \"A09_F00E\", FALSE,\tCD_2);\t\t\t// Atreides Taunt\n\
+        \tMovie (\"HouseWona\",\t\tGenericAT,\t\"A08_F01E\", TRUE,\tCD_2);\n\
+        \tMovie (\"HouseWonae\",\tGenericAT,\t\"A08_F02E\", TRUE,\tCD_2);\n\
+        \tMovie (\"HouseWonaee\",\tGenericAT,\t\"Credits\",\tFALSE,\tHD);\n\
+        \tMovie (\"HouseLost\",\tGenericAT,\t\"A10_F00E\", FALSE,\tCD_2);\n\
+        \tMovie (\"Phase1a\",\tPhaseStartAT,\t\"A01_F00E\", TRUE,\tCD_2);\n\
+        \tMovie (\"Phase1e\",\tPhaseStartAT,\t\"A01_F02E\", FALSE,\tCD_2);\n\
+        \tMovie (\"Phase1a\",\tPhaseStartHK,\t\"H02_F00E\", FALSE,\tCD_3);\n\
+        \tMovie (\"Phase10a\",\tPhaseFailedAT,\t\"A10_F00E\", FALSE,\tCD_2);\n";
+
+    #[test]
+    fn movies_are_read_with_their_names_numbers_and_chains() {
+        let movies = movies(MOVIES_TXT);
+        assert_eq!(movies.len(), 10, "comments left aside");
+        assert_eq!(
+            movies[1],
+            Movie {
+                key: "HouseWarning".to_string(),
+                category: 1,
+                file: "A09_F00E".to_string(),
+                goes_on: false,
+            }
+        );
+        let data = super::data().unwrap();
+        assert_eq!(
+            data.movies("HouseWona", 1),
+            ["A08_F01E", "A08_F02E", "Credits"],
+            "on through the lines after it while each says so"
+        );
+        assert_eq!(data.movies("Phase1a", 4), ["A01_F00E", "A01_F02E"]);
+        assert_eq!(data.movies("Phase1a", 6), ["H02_F00E"], "a house's own");
+        assert!(data.movies("Phase2a", 4).is_empty());
+    }
+
+    #[test]
+    fn a_new_phase_the_end_a_loss_and_a_warning_each_bring_their_movies() {
+        let campaign = on_the_map(Faction::Atreides);
+        assert_eq!(campaign.phase, 1);
+        assert_eq!(
+            campaign.interlude(0),
+            ["A01_F00E", "A01_F02E"],
+            "phase 1 starts"
+        );
+        assert!(campaign.interlude(1).is_empty(), "nothing new");
+        let mut warned = campaign.clone();
+        warned.warned = true;
+        assert_eq!(warned.interlude(1), ["A09_F00E"]);
+        let mut won = campaign.clone();
+        won.over = Some(true);
+        assert_eq!(won.interlude(13), ["A08_F01E", "A08_F02E", "Credits"]);
+        let mut lost = campaign.clone();
+        lost.over = Some(false);
+        assert_eq!(
+            lost.interlude(1),
+            ["A10_F00E"],
+            "no failure of phase 1: the house's loss"
+        );
+        lost.phase = 10;
+        assert_eq!(lost.interlude(10), ["A10_F00E"], "the Heighliner's failure");
     }
 
     /// A campaign past its first battle, on the map of its first phase.

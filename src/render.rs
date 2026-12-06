@@ -1073,7 +1073,7 @@ fn canvas_of(game: &Game) -> Canvas {
 
     match game.screen {
         Screen::Intro | Screen::Movie(_) | Screen::Opening(_) if game.is_playing_movie() => {}
-        Screen::Opening(_) => {}
+        Screen::Opening(_) | Screen::Interlude(_) => {}
         Screen::Intro => {
             canvas.text_centered("INTRO PLACEHOLDER", cx, game.height / 2.0, 6.0 * s, QUIET);
         }

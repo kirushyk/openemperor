@@ -40,20 +40,37 @@ pub struct Fog {
     ever: Vec<f32>,
     /// What a mission's script has opened up, seen from then on as if someone were there.
     opened: Vec<f32>,
+    /// Whether land nobody sees any more falls back out of view, as in a skirmish with fog of
+    /// war; elsewhere GAME.EXE never shrouds again what was once seen (0x4e61c0 regrows it
+    /// only with that option, which only the skirmish's setup turns on).
+    regrows: bool,
 }
 
 impl Fog {
+    /// Fog of war, as a skirmish has it: land nobody sees falls back out of view.
     pub fn new() -> Self {
         Fog {
             now: vec![-EDGE_REACH; GRID_POINTS],
             ever: vec![-EDGE_REACH; GRID_POINTS],
             opened: vec![-EDGE_REACH; GRID_POINTS],
+            regrows: true,
+        }
+    }
+
+    /// The shroud alone, as the campaign has it: land once seen stays in view, and whatever
+    /// is on it.
+    pub fn lasting() -> Self {
+        Fog {
+            regrows: false,
+            ..Fog::new()
         }
     }
 
     /// Sees anew from these units, each the farther the higher it stands above the floor.
     pub fn update<'a>(&mut self, seers: impl Iterator<Item = &'a Unit>) {
-        self.now.copy_from_slice(&self.opened);
+        if self.regrows {
+            self.now.copy_from_slice(&self.opened);
+        }
         for seer in seers {
             self.see_around(seer);
         }
@@ -197,7 +214,7 @@ fn spread_where(
 
 // What of this goes into a saved game: see `crate::save`.
 crate::save::saved! {
-    struct Fog { now, ever, opened }
+    struct Fog { now, ever, opened, regrows }
 }
 
 #[cfg(test)]
@@ -232,6 +249,22 @@ mod tests {
             "5 tiles off on the rock: within its 6"
         );
         assert_eq!(at(8.0), Sight::Unexplored, "past its 6 on the rock too");
+    }
+
+    #[test]
+    fn the_campaigns_shroud_keeps_land_once_seen_in_view_where_a_skirmishs_fog_regrows() {
+        let scout = unit_at(1600.0, 1600.0);
+        for (mut fog, after) in [
+            (Fog::lasting(), Sight::Visible),
+            (Fog::new(), Sight::Explored),
+        ] {
+            assert_eq!(fog.at(1600.0, 1600.0), Sight::Unexplored);
+            fog.update([scout.clone()].iter());
+            assert_eq!(fog.at(1600.0, 1600.0), Sight::Visible);
+            fog.update(std::iter::empty());
+            assert_eq!(fog.at(1600.0, 1600.0), after, "once the scout has gone");
+            assert_eq!(fog.at(100.0, 100.0), Sight::Unexplored, "never seen");
+        }
     }
 
     #[test]

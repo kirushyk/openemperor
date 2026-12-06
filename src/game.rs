@@ -3516,11 +3516,6 @@ impl Game {
         self.in_battle && self.pausable && (self.key_paused || self.screen != Screen::InGame)
     }
 
-    /// Fog of war can be turned on in a skirmish's setup; elsewhere it is always there.
-    fn fog_allowed(&self) -> bool {
-        self.battle_kind != BattleKind::Skirmish || self.skirmish.fog_of_war
-    }
-
     /// What is known of a place on the map. Without fog of war, everything is in view.
     pub fn sight_at(&self, x: f32, z: f32) -> Sight {
         self.fog.as_ref().map_or(Sight::Visible, |fog| fog.at(x, z))
@@ -6396,7 +6391,11 @@ impl Game {
         if skirmish {
             self.set_up_skirmish_starts();
         }
-        self.fog = self.fog_allowed().then(Fog::new);
+        // Fog of war can be turned on in a skirmish's setup; elsewhere there is the shroud.
+        self.fog = match kind {
+            BattleKind::Skirmish => self.skirmish.fog_of_war.then(Fog::new),
+            _ => Some(Fog::lasting()),
+        };
         self.update_fog();
         self.carried.clear();
         self.control_groups = Default::default();
@@ -15694,6 +15693,18 @@ mod tests {
         click(&mut game, Action::SinglePlayer);
         click(&mut game, Action::Tutorial);
         assert!(game.fog.is_some());
+        // An enemy once seen in the campaign shows on, nobody of the player's near it.
+        let mut game = campaign_battle();
+        let enemy = game.units.iter().position(|u| u.owner != 0).unwrap();
+        let (x, z) = (game.units[enemy].x, game.units[enemy].z);
+        let scout = game.units.iter().position(|u| u.owner == 0).unwrap();
+        let home = (game.units[scout].x, game.units[scout].z);
+        (game.units[scout].x, game.units[scout].z) = (x, z);
+        game.update_fog();
+        (game.units[scout].x, game.units[scout].z) = home;
+        game.update_fog();
+        assert_eq!(game.sight_at(x, z), Sight::Visible);
+        assert!(game.shows(&game.units[enemy]));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Game flow and menu logic. No OS or GPU code, so it runs under `cargo test`.
 
 use crate::battlefield::{self, Camera};
-use crate::campaign::{self, Campaign, Mission, Next, Side};
+use crate::campaign::{self, Campaign, Mission, NewUnit, Next, Side};
 use crate::fog::{Fog, Sight};
 use crate::hud::{
     self, GUARD_BUTTON, REPAIR_BUTTON, RETREAT_BUTTON, SELL_BUTTON, STARPORT_BUTTON,
@@ -1186,6 +1186,8 @@ pub enum Action {
     TakeSide(Side),
     AcceptBriefing,
     ShowNewUnits,
+    /// On to the next of the new units, or back to the one before.
+    BrowseNewUnits(bool),
     /// A row of the load and save screen's list, by its place among those shown.
     SavedGame(usize),
     /// Scrolls that list a row up, or down.
@@ -1279,8 +1281,6 @@ const BRIEFING: &[(Action, &str, Anchor)] = &[
     (Action::Back, "Back", Anchor::BottomLeft),
     (Action::AcceptBriefing, "Accept", Anchor::BottomRight),
 ];
-
-const NEW_UNITS: &[(Action, &str, Anchor)] = &[(Action::Back, "Continue", Anchor::BottomRight)];
 
 const ESCAPE_MENU: &[(Action, &str, Anchor)] = &[
     (Action::LoadGame, "Load Game", Anchor::Center),
@@ -1983,7 +1983,7 @@ pub fn buttons(screen: Screen, width: f32, height: f32) -> Vec<Button> {
         Screen::BattleStats => BATTLE_STATS,
         Screen::CampaignMap => CAMPAIGN_MAP,
         Screen::Briefing => BRIEFING,
-        Screen::NewUnits => NEW_UNITS,
+        Screen::NewUnits => return new_units_buttons(width, height),
         Screen::Options | Screen::Credits | Screen::FactionSelect | Screen::SkirmishSetup => {
             BACK_ONLY
         }
@@ -3220,6 +3220,10 @@ pub struct Game {
     pub picked: Option<usize>,
     /// The tech level whose new units were last shown.
     pub units_shown: u32,
+    /// Which of them the new units screen shows, and how long its screen had been open when
+    /// it came.
+    new_unit: usize,
+    new_unit_since: f32,
     /// The mission's script the battle runs, if it has one; how many of its updates have gone
     /// by and how far into the next; how many sides it has made; the script's side of each
     /// thing it made, by id; and the lines of speech it has asked for, not yet played.
@@ -3450,6 +3454,8 @@ impl Game {
             briefing: None,
             picked: None,
             units_shown: 0,
+            new_unit: 0,
+            new_unit_since: 0.0,
             script: None,
             script_updates: 0,
             scene_playing: false,
@@ -6192,7 +6198,32 @@ impl Game {
     fn show_new_units(&mut self) {
         if let Some(campaign) = &self.campaign {
             self.units_shown = campaign.tech;
+            self.new_unit = 0;
+            self.new_unit_since = 0.0;
             self.set_screen(Screen::NewUnits);
+        }
+    }
+
+    /// The new units of the tech level last shown.
+    fn new_units(&self) -> Vec<&'static NewUnit> {
+        self.campaign
+            .as_ref()
+            .map_or_else(Vec::new, |campaign| campaign.new_units(self.units_shown))
+    }
+
+    /// The new unit the screen shows, and for how many seconds it has.
+    pub fn new_unit_shown(&self) -> Option<(&'static NewUnit, f32)> {
+        let unit = *self.new_units().get(self.new_unit)?;
+        Some((unit, self.screen_elapsed - self.new_unit_since))
+    }
+
+    /// On to the next of the new units, or back to the one before, round from the last to
+    /// the first.
+    fn browse_new_units(&mut self, next: bool) {
+        let count = self.new_units().len();
+        if count > 0 {
+            self.new_unit = (self.new_unit + if next { 1 } else { count - 1 }) % count;
+            self.new_unit_since = self.screen_elapsed;
         }
     }
 
@@ -8015,6 +8046,7 @@ impl Game {
                 }
             }
             Action::ShowNewUnits => self.show_new_units(),
+            Action::BrowseNewUnits(next) => self.browse_new_units(next),
             Action::SkirmishBattle => self.set_screen(Screen::SkirmishSetup),
             Action::StartBattle => self.start_battle(self.skirmish.map, None, BattleKind::Skirmish),
             Action::NameField => self.name_focused = true,
@@ -8222,6 +8254,40 @@ pub const NOWHERE_TO_SAVE: &str = "There is nowhere to keep saved games.";
 /// or the campaign alone, as it stands on its map between battles.
 const BATTLE_TAG: &str = "Battle";
 const CAMPAIGN_TAG: &str = "Campaign";
+
+/// Where the parts of `NEWUNIT.XBF` stand, as shares of the screen's height: across from its
+/// middle, and down from its top. Its Exit, `last` and Next; its title's middle, down the
+/// screen; and its window, `text`, which what the unit is fills.
+const NEW_UNITS_EXIT: [f32; 4] = [-0.691, 0.919, -0.327, 0.966];
+const NEW_UNITS_PREVIOUS: [f32; 4] = [-0.344, 0.885, -0.003, 0.929];
+const NEW_UNITS_NEXT: [f32; 4] = [0.000, 0.885, 0.341, 0.929];
+pub const NEW_UNITS_TITLE: f32 = 0.060;
+pub const NEW_UNITS_TEXT: [f32; 4] = [-0.320, 0.623, 0.331, 0.824];
+
+/// The new units screen's buttons, on its scene's.
+fn new_units_buttons(width: f32, height: f32) -> Vec<Button> {
+    [
+        (Action::Back, "Exit", NEW_UNITS_EXIT),
+        (
+            Action::BrowseNewUnits(false),
+            "Previous",
+            NEW_UNITS_PREVIOUS,
+        ),
+        (Action::BrowseNewUnits(true), "Next", NEW_UNITS_NEXT),
+    ]
+    .map(|(action, label, place)| {
+        let (x, y, w, h) = load_save_rect(place, width, height);
+        Button {
+            action,
+            label,
+            x,
+            y,
+            w,
+            h,
+        }
+    })
+    .to_vec()
+}
 
 /// How many rows of saved games the list shows at once.
 pub const SAVE_ROWS: usize = 10;
@@ -8519,7 +8585,8 @@ battle_state! {
         cut_buildings, console, name_focused, dropdown_open, map_folder, map_scroll, color_open, focused,
         key_paused, stats_open, minimap_dragging, reply, last_pick, placing_press, wall_start,
         aiming_strike, click_mode, speeches, last_said, selection_anchor, press_point,
-        scrolled_since_press, menu_seconds, movie_playing, interlude, interlude_back, control_held, battles_begun,
+        scrolled_since_press, menu_seconds, movie_playing, interlude, interlude_back, new_unit,
+        new_unit_since, control_held, battles_begun,
         screen_elapsed, saves_folder, saves, saves_scroll, saves_picked, save_name,
         save_question, save_notice, saves_back,
     ]
@@ -10820,6 +10887,39 @@ mod tests {
         game.units.remove(palace);
         game.update(0.15);
         assert_eq!(game.outcome, Some(Outcome::Victory));
+    }
+
+    #[test]
+    fn the_new_units_screen_goes_through_its_units_round_and_back_from_its_scenes_buttons() {
+        let mut game = Game::new(W, H);
+        let mut campaign = Campaign::new(Faction::Atreides, 1);
+        campaign.tech = 1;
+        game.campaign = Some(campaign);
+        game.set_screen(Screen::Briefing);
+        click(&mut game, Action::ShowNewUnits);
+        assert_eq!(game.screen, Screen::NewUnits);
+        game.update(1.0);
+        let (first, seconds) = game.new_unit_shown().unwrap();
+        assert_eq!(first.model, "AT_scout.XBF");
+        assert!(seconds >= 1.0);
+        let buttons = game.buttons();
+        let next = buttons
+            .iter()
+            .find(|b| b.action == Action::BrowseNewUnits(true))
+            .unwrap();
+        let previous = buttons
+            .iter()
+            .find(|b| b.action == Action::BrowseNewUnits(false))
+            .unwrap();
+        assert!(previous.x < next.x && previous.y == next.y, "side by side");
+        click(&mut game, Action::BrowseNewUnits(true));
+        let (again, since) = game.new_unit_shown().unwrap();
+        assert_eq!(again, first, "the only one, round again");
+        assert_eq!(since, 0.0, "it comes anew");
+        click(&mut game, Action::BrowseNewUnits(false));
+        assert_eq!(game.new_unit_shown().unwrap().0, first);
+        click(&mut game, Action::Back);
+        assert_eq!(game.screen, Screen::Briefing);
     }
 
     #[test]

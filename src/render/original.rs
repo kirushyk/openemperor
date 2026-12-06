@@ -1184,6 +1184,10 @@ struct Original {
     superweapon_icons: Vec<Option<(usize, usize)>>,
     /// Each of `MENU_SCENES`, if the disc has it.
     menus: Vec<Option<frontend::Scene>>,
+    /// The units the new units screen shows, by their models' files in lower case, and what
+    /// it stands them on.
+    new_units: HashMap<String, frontend::Scene>,
+    new_unit_stand: Option<frontend::Stand>,
     /// The letters text is drawn with, if the disc has them.
     lettering: Option<Lettering>,
     /// The cursor of each of `CURSORS`, if the disc has it.
@@ -2075,6 +2079,17 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             )
         })
         .collect();
+    let new_units = crate::campaign::new_unit_models()
+        .into_iter()
+        .filter_map(|file| {
+            let model = read_interface(disc, &format!("{FRONTEND}{file}"))?;
+            let scene =
+                frontend::read_model(&model, &archive, &mut pictures, &mut layers, &mut given)?;
+            Some((file.to_lowercase(), scene))
+        })
+        .collect();
+    let new_unit_stand = read_interface(disc, NEW_UNITS_SCENE)
+        .and_then(|model| frontend::stand(&model, NEW_UNIT_STAND));
     let lettering = archive
         .read(&format!("{TEXTURES}{FONT_PICTURE}"))
         .and_then(|bytes| xbf::tga(&bytes))
@@ -2143,6 +2158,8 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         upgrade_icons,
         superweapon_icons,
         menus,
+        new_units,
+        new_unit_stand,
         lettering,
         cursors,
         sidebar_frame,
@@ -2222,6 +2239,33 @@ pub enum MenuScene {
     Campaign,
 }
 
+/// The new units screen's scene, where the interface's own models of units are, the part of
+/// the scene a unit stands on, and the frame of its turn at which it faces the eye: a unit
+/// swings round to it as it comes.
+const NEW_UNITS_SCENE: &str = "FRONTEND\\NEWUNIT.XBF";
+const FRONTEND: &str = "FRONTEND\\";
+const NEW_UNIT_STAND: &str = "turning thing";
+const NEW_UNIT_FACING: usize = 7;
+
+/// Draws a unit of the new units screen, by its model's file, as it stands this many seconds
+/// after it came, once the disc's are read. Returns whether it was drawn.
+pub(super) fn draw_new_unit(
+    vertices: &mut Vec<Vertex>,
+    model: &str,
+    screen: (f32, f32),
+    seconds: f32,
+) -> bool {
+    let Some(original) = ORIGINAL.get() else {
+        return false;
+    };
+    let scene = original.new_units.get(&model.to_lowercase());
+    let (Some(scene), Some(stand)) = (scene, &original.new_unit_stand) else {
+        return false;
+    };
+    scene.draw_placed(vertices, screen, &stand.place(seconds, NEW_UNIT_FACING));
+    true
+}
+
 /// A scene's frames played once and held at the last, of those of its parts that have them.
 type Run = Option<(usize, usize)>;
 
@@ -2249,7 +2293,7 @@ const MENU_SCENES: [(MenuScene, &str, &[&str], Run); 13] = {
             None,
         ),
         (MenuScene::Briefing(Ordos), BRIEFING, &["AT", "HK"], None),
-        (MenuScene::NewUnits, "FRONTEND\\NEWUNIT.XBF", &[], None),
+        (MenuScene::NewUnits, NEW_UNITS_SCENE, &[], None),
         // Its logos are the battle's sides', which the original puts on them.
         (MenuScene::Score, "FRONTEND\\SCORE.XBF", &["logo"], None),
         (MenuScene::Campaign, "FRONTEND\\CAMPAIGN.XBF", &[], None),

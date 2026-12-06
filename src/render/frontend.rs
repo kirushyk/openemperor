@@ -113,6 +113,56 @@ pub(super) fn read_without(
     build(&model, roots, textures, pictures, layers, given)
 }
 
+/// Reads a unit's model for a scene's stand, as `read` does, its pictures painted as they
+/// are: their `!%` marks it lit in battle, not a light.
+pub(super) fn read_model(
+    model: &[u8],
+    textures: &Archive,
+    pictures: &mut Vec<u8>,
+    layers: &mut usize,
+    given: &mut Given,
+) -> Option<Scene> {
+    let mut scene = read(model, textures, pictures, layers, given)?;
+    for picture in scene.pictures.iter_mut().flatten() {
+        picture.light = false;
+    }
+    Some(scene)
+}
+
+/// A part of a scene something else is placed on, as the original places a unit on the new
+/// units screen's: where what the part sits in puts it, and its own frames.
+pub(super) struct Stand {
+    above: [[f32; 4]; 4],
+    animation: Animation,
+}
+
+impl Stand {
+    /// Where it puts what is placed on it this many seconds after it began to turn, its frames
+    /// played up to `last` and held there.
+    pub(super) fn place(&self, seconds: f32, last: usize) -> [[f32; 4]; 4] {
+        let frame = ((seconds * FRAMES_PER_SECOND) as usize).min(last);
+        let pose = self.animation.at(frame).map_or(IDENTITY, affine);
+        times(&pose, &self.above)
+    }
+}
+
+/// The part of a model of this name, as a stand.
+pub(super) fn stand(model: &[u8], name: &str) -> Option<Stand> {
+    fn find(object: &Object, above: [[f32; 4]; 4], name: &str) -> Option<Stand> {
+        if object.name.eq_ignore_ascii_case(name) {
+            let animation = object.animation.clone()?;
+            return Some(Stand { above, animation });
+        }
+        let world = times(&affine(&object.transform), &above);
+        object
+            .children
+            .iter()
+            .find_map(|child| find(child, world, name))
+    }
+    let model = xbf::parse(model)?;
+    model.objects.iter().find_map(|o| find(o, IDENTITY, name))
+}
+
 /// Reads only the parts of a model of these names, and what sits in them, as a scene, the
 /// parts in the order of their names, each where its own transform puts it.
 pub(super) fn read_parts(
@@ -368,14 +418,39 @@ impl Scene {
         self.lay_faces(vertices, screen, faces);
     }
 
+    /// Draws it where `place` puts it, each face as bright as it faces the light from above,
+    /// to the left and in front, as a unit stands lit on the new units screen.
+    pub(super) fn draw_placed(
+        &self,
+        vertices: &mut Vec<Vertex>,
+        screen: (f32, f32),
+        place: &[[f32; 4]; 4],
+    ) {
+        let faces = self.posed(0.0).into_iter().map(|face| Face {
+            corners: face.corners.map(|corner| point(place, corner)),
+            ..face
+        });
+        self.lay_shaded(vertices, screen, faces.collect(), true);
+    }
+
     /// Lays these faces of it on a screen this wide and tall: what is farthest first. The
     /// original's 4:3 view fills the screen's height.
-    fn lay_faces(
+    fn lay_faces(&self, vertices: &mut Vec<Vertex>, screen: (f32, f32), faces: Vec<Face>) {
+        self.lay_shaded(vertices, screen, faces, false);
+    }
+
+    /// Lays faces as `lay_faces` does, and if `shaded` each as bright as it faces the light.
+    fn lay_shaded(
         &self,
         vertices: &mut Vec<Vertex>,
         (width, height): (f32, f32),
         mut faces: Vec<Face>,
+        shaded: bool,
     ) {
+        /// Toward the light: up, to the left and toward the eye. How bright a face turned from
+        /// it still is.
+        const LIGHT: [f32; 3] = [-0.4, 0.6, -0.7];
+        const SHADE: f32 = 0.45;
         faces.retain(|face| face.corners.iter().all(|corner| corner[2] > NEAREST));
         // Far to near: a face by its middle, and a shell's all by its nearest point, so that
         // the clouds lie over Arrakis rather than in among its faces.
@@ -415,7 +490,24 @@ impl Scene {
             if (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1) < 0.0 {
                 continue;
             }
-            lay(vertices, &corners, *picture, 1.0);
+            let tint = if shaded {
+                let [a, b, c] = face.corners;
+                let (u, v) = (sub(b, a), sub(c, a));
+                let n = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                // Turned toward the eye, which is where the faces drawn face.
+                let toward = if dot(n, a) > 0.0 { -1.0 } else { 1.0 };
+                let length = dot(n, n).sqrt().max(f32::EPSILON);
+                let light = dot(LIGHT, LIGHT).sqrt();
+                let facing = (dot(n, LIGHT) * toward / length / light).max(0.0);
+                SHADE + (1.0 - SHADE) * facing
+            } else {
+                1.0
+            };
+            lay(vertices, &corners, *picture, tint);
         }
     }
 }
@@ -851,4 +943,12 @@ mod tests {
         let world = times(&fixed, &fixed);
         assert_eq!(point(&world, [0.0; 3]), [10.0, 12.0, 14.0]);
     }
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }

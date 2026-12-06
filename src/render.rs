@@ -1718,29 +1718,37 @@ fn draw_briefing(canvas: &mut Canvas, game: &Game) {
     }
 }
 
-/// The units the tech level just reached brings, each with what it is.
+/// The new unit the screen shows, as the original's scene lays it: its name at the title, its
+/// model on the stand, swung round to face the eye as it comes, and what it is in the window,
+/// as big as the window holds it, up to the screens' small text.
 fn draw_new_units(canvas: &mut Canvas, game: &Game) {
+    /// How far apart rows are, in letters' pixels, and the window's margin, as a share of the
+    /// screen's height.
+    const ROW: f32 = 11.0;
+    const MARGIN: f32 = 0.012;
     let s = ui_scale(game.height);
-    let px = small_text_px(game.height);
-    let cx = game.width / 2.0;
-    canvas.text_centered("New Units", cx, 120.0 * s, 8.0 * s, GOLD);
-    let Some(campaign) = &game.campaign else {
+    let (cx, h) = (game.width / 2.0, game.height);
+    let Some((unit, seconds)) = game.new_unit_shown() else {
+        canvas.text_centered("No new units.", cx, h / 2.0, small_text_px(h), QUIET);
         return;
     };
-    let (left, width) = (cx - 760.0 * s, 1520.0 * s);
-    let mut y = 220.0 * s;
-    let units = campaign.new_units(game.units_shown);
-    if units.is_empty() {
-        canvas.text_centered("No new units.", cx, y, px, QUIET);
+    canvas.text_centered(&unit.name, cx, game::NEW_UNITS_TITLE * h, 8.0 * s, GOLD);
+    original::draw_new_unit(&mut canvas.vertices, &unit.model, (game.width, h), seconds);
+    let [left, top, right, bottom] = game::NEW_UNITS_TEXT;
+    let x = cx + (left + MARGIN) * h;
+    let (width, room) = (
+        (right - left - 2.0 * MARGIN) * h,
+        (bottom - top - 2.0 * MARGIN) * h,
+    );
+    let mut px = small_text_px(h);
+    let mut rows = font::wrapped(&unit.about, width, px);
+    while rows.len() as f32 * ROW * px > room && px > 1.0 {
+        px -= 1.0;
+        rows = font::wrapped(&unit.about, width, px);
     }
-    for unit in units {
-        canvas.text_left(&unit.name, left, y, px, GOLD);
-        y += 40.0 * s;
-        for row in font::wrapped(&unit.about, width, px) {
-            canvas.text_left(&row, left, y, px, TEXT);
-            y += 34.0 * s;
-        }
-        y += 20.0 * s;
+    let first = (top + MARGIN) * h + ROW * px / 2.0;
+    for (n, row) in rows.iter().enumerate() {
+        canvas.text_left(row, x, first + n as f32 * ROW * px, px, TEXT);
     }
 }
 

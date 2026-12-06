@@ -131,6 +131,8 @@ pub struct NewUnit {
     pub house: Option<Faction>,
     pub name: String,
     pub about: String,
+    /// Its model for the screen, among the interface's `FRONTEND` models.
+    pub model: String,
 }
 
 /// What a phase asks for before it moves on.
@@ -290,6 +292,17 @@ pub fn data() -> Option<&'static Data> {
     return Some(DATA.get_or_init(tests::data));
     #[cfg(not(test))]
     DATA.get()
+}
+
+/// The models of the units the new units screen shows, each once.
+pub fn new_unit_models() -> Vec<&'static str> {
+    let mut models: Vec<&'static str> = Vec::new();
+    for unit in data().map_or(&[][..], |data| &data.new_units) {
+        if !models.contains(&unit.model.as_str()) {
+            models.push(&unit.model);
+        }
+    }
+    models
 }
 
 /// The files of the movies `Movies.txt` names, each once, in its order.
@@ -844,6 +857,7 @@ fn new_units(
             house,
             name: name.unwrap_or_else(|| id.to_string()),
             about: about.unwrap_or_default(),
+            model: first.to_string(),
         });
     }
     units
@@ -1726,6 +1740,11 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(names, ["ATScout name"]);
         assert_eq!(campaign.new_units(2)[0].about, "What MCV is");
+        assert_eq!(campaign.new_units(2)[0].model, "G_mcv.XBF");
+        assert_eq!(
+            new_unit_models(),
+            ["AT_scout.XBF", "HK_scout.XBF", "G_mcv.XBF"]
+        );
     }
 
     #[test]

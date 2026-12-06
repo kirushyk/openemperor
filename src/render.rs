@@ -1117,7 +1117,9 @@ fn canvas_of(game: &Game) -> Canvas {
                 // without the disc, ours: a planet rising from the bottom of the screen,
                 // leaving the title on clear sky.
                 let screen = (game.width, game.height);
-                scene = original::draw_menu(&mut canvas.vertices, screen, game.menu_seconds());
+                let main = original::MenuScene::Main;
+                scene =
+                    original::draw_menu(&mut canvas.vertices, main, screen, game.menu_seconds());
                 if !scene {
                     let (y, radius) = (game.height * 0.66, game.height * 0.48);
                     backdrop::draw(&mut canvas, screen, (cx, y, radius), game.menu_seconds());
@@ -1130,6 +1132,10 @@ fn canvas_of(game: &Game) -> Canvas {
                     small_text_px(game.height),
                     TEXT,
                 );
+            } else if let Some(menu) = menu_scene(game).filter(|_| !game.in_battle) {
+                // The screen's own scene off the disc, its parts coming in as it opens.
+                let screen = (game.width, game.height);
+                original::draw_menu(&mut canvas.vertices, menu, screen, game.screen_elapsed());
             }
             let title = match game.screen {
                 Screen::Options => Some("Main Options"),
@@ -1561,6 +1567,24 @@ fn territory_color(house: Faction) -> [f32; 3] {
 /// The campaign's map of Arrakis: each territory in the colour of who holds it, the ones that
 /// can be attacked rimmed in gold, the one picked lit; and beside it what is picked and what
 /// the campaign waits for.
+/// The original's scene of a menu screen other than the main menus, which it draws its
+/// controls on: a briefing's that of the player's house.
+fn menu_scene(game: &Game) -> Option<original::MenuScene> {
+    use original::MenuScene;
+    Some(match game.screen {
+        Screen::Options => MenuScene::Options,
+        Screen::Credits => MenuScene::Credits,
+        Screen::FactionSelect => MenuScene::Houses,
+        Screen::SkirmishSetup => MenuScene::Skirmish,
+        Screen::LoadGame | Screen::SaveGame => MenuScene::LoadSave,
+        Screen::Briefing => MenuScene::Briefing(game.campaign.as_ref()?.house),
+        Screen::NewUnits => MenuScene::NewUnits,
+        Screen::BattleStats => MenuScene::Score,
+        Screen::CampaignMap => MenuScene::Campaign,
+        _ => return None,
+    })
+}
+
 fn draw_campaign_map(canvas: &mut Canvas, game: &Game) {
     let s = ui_scale(game.height);
     let px = small_text_px(game.height);
@@ -5922,6 +5946,34 @@ mod size_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_menu_screen_has_its_own_scene_a_briefing_its_houses() {
+        use original::MenuScene;
+        let mut game = Game::new(1280.0, 720.0);
+        let scene = |game: &mut Game, screen| {
+            game.screen = screen;
+            menu_scene(game)
+        };
+        assert_eq!(scene(&mut game, Screen::Options), Some(MenuScene::Options));
+        assert_eq!(
+            scene(&mut game, Screen::FactionSelect),
+            Some(MenuScene::Houses)
+        );
+        assert_eq!(
+            scene(&mut game, Screen::SaveGame),
+            Some(MenuScene::LoadSave)
+        );
+        assert_eq!(
+            scene(&mut game, Screen::BattleStats),
+            Some(MenuScene::Score)
+        );
+        assert_eq!(scene(&mut game, Screen::Briefing), None, "no campaign");
+        game.campaign = Some(campaign::Campaign::new(Faction::Ordos, 1));
+        let briefing = scene(&mut game, Screen::Briefing);
+        assert_eq!(briefing, Some(MenuScene::Briefing(Faction::Ordos)));
+        assert_eq!(scene(&mut game, Screen::InGame), None);
+    }
 
     #[test]
     fn the_console_is_drawn_in_the_system_font_once_its_pictures_are_given() {

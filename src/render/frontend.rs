@@ -84,10 +84,30 @@ pub(super) fn read(
     layers: &mut usize,
     given: &mut Given,
 ) -> Option<Scene> {
+    read_without(model, &[], textures, pictures, layers, given)
+}
+
+/// Reads a model as a scene, as `read` does, leaving out its parts whose names start with
+/// any of these, in any case, and what sits in them: a briefing's other houses' glows.
+pub(super) fn read_without(
+    model: &[u8],
+    left_out: &[&str],
+    textures: &Archive,
+    pictures: &mut Vec<u8>,
+    layers: &mut usize,
+    given: &mut Given,
+) -> Option<Scene> {
     let model = xbf::parse(model)?;
+    let kept = |object: &Object| {
+        let name = object.name.to_lowercase();
+        !left_out
+            .iter()
+            .any(|start| name.starts_with(&start.to_lowercase()))
+    };
     let roots = model
         .objects
         .iter()
+        .filter(|object| kept(object))
         .map(|object| (object, IDENTITY))
         .collect();
     build(&model, roots, textures, pictures, layers, given)

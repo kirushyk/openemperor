@@ -1182,8 +1182,8 @@ struct Original {
     upgrade_icons: Vec<[Option<(usize, usize)>; 2]>,
     /// Which of the pictures each of `SUPERWEAPON_ICONS` is, lit and grey, if the disc has it.
     superweapon_icons: Vec<Option<(usize, usize)>>,
-    /// The main menu's scene, if the disc has it.
-    menu: Option<frontend::Scene>,
+    /// Each of `MENU_SCENES`, if the disc has it.
+    menus: Vec<Option<frontend::Scene>>,
     /// The letters text is drawn with, if the disc has them.
     lettering: Option<Lettering>,
     /// The cursor of each of `CURSORS`, if the disc has it.
@@ -2010,8 +2010,20 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         .collect();
     let symbols = read_symbols(disc).unwrap_or_default();
     let mut given = frontend::Given::default();
-    let menu = read_interface(disc, frontend::SCENE)
-        .and_then(|model| frontend::read(&model, &archive, &mut pictures, &mut layers, &mut given));
+    let menus = MENU_SCENES
+        .iter()
+        .map(|&(_, name, left_out)| {
+            let model = read_interface(disc, name)?;
+            frontend::read_without(
+                &model,
+                left_out,
+                &archive,
+                &mut pictures,
+                &mut layers,
+                &mut given,
+            )
+        })
+        .collect();
     let lettering = archive
         .read(&format!("{TEXTURES}{FONT_PICTURE}"))
         .and_then(|bytes| xbf::tga(&bytes))
@@ -2079,7 +2091,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         icons,
         upgrade_icons,
         superweapon_icons,
-        menu,
+        menus,
         lettering,
         cursors,
         sidebar_frame,
@@ -2140,10 +2152,56 @@ fn read_interface(disc: &Path, name: &str) -> Option<Vec<u8>> {
     archive::read_in(&index, &data, name)
 }
 
-/// Draws the original's main menu scene behind the menus, as it is this many seconds on, once
+/// A menu screen's scene on the disc, which the original draws its controls on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuScene {
+    Main,
+    Options,
+    Credits,
+    Houses,
+    Skirmish,
+    LoadSave,
+    /// A house's briefing, with its own glows and nebulas.
+    Briefing(Faction),
+    NewUnits,
+    Score,
+    Campaign,
+}
+
+/// Each menu scene: where it is in the interface archive, and the parts it is drawn without.
+const MENU_SCENES: [(MenuScene, &str, &[&str]); 12] = {
+    use Faction::{Atreides, Harkonnen, Ordos};
+    const BRIEFING: &str = "FRONTEND\\BRIEFING.XBF";
+    [
+        (MenuScene::Main, frontend::SCENE, &[]),
+        (MenuScene::Options, "FRONTEND\\OPTIONS.XBF", &[]),
+        (MenuScene::Credits, "FRONTEND\\CREDITS.XBF", &[]),
+        (MenuScene::Houses, "FRONTEND\\HouseSelect.XBF", &[]),
+        (MenuScene::Skirmish, "FRONTEND\\SKIRMISH.XBF", &[]),
+        (MenuScene::LoadSave, "FRONTEND\\LOADSAVE.XBF", &[]),
+        (MenuScene::Briefing(Atreides), BRIEFING, &["HK", "OR"]),
+        (MenuScene::Briefing(Harkonnen), BRIEFING, &["AT", "OR"]),
+        (MenuScene::Briefing(Ordos), BRIEFING, &["AT", "HK"]),
+        (MenuScene::NewUnits, "FRONTEND\\NEWUNIT.XBF", &[]),
+        // Its logos are the battle's sides', which the original puts on them.
+        (MenuScene::Score, "FRONTEND\\SCORE.XBF", &["logo"]),
+        (MenuScene::Campaign, "FRONTEND\\CAMPAIGN.XBF", &[]),
+    ]
+};
+
+/// Draws the original's scene of a menu screen behind it, as it is this many seconds on, once
 /// the disc's is read. Returns whether it was drawn.
-pub(super) fn draw_menu(vertices: &mut Vec<Vertex>, screen: (f32, f32), time: f32) -> bool {
-    let scene = ORIGINAL.get().and_then(|original| original.menu.as_ref());
+pub(super) fn draw_menu(
+    vertices: &mut Vec<Vertex>,
+    menu: MenuScene,
+    screen: (f32, f32),
+    time: f32,
+) -> bool {
+    let found = MENU_SCENES.iter().position(|&(of, ..)| of == menu);
+    let scene = ORIGINAL
+        .get()
+        .zip(found)
+        .and_then(|(original, n)| original.menus.get(n)?.as_ref());
     scene.is_some_and(|scene| {
         scene.draw(vertices, screen, time);
         true
@@ -6989,5 +7047,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn every_menu_screens_scene_is_on_the_disc_and_a_briefing_shows_only_its_houses_glows() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(index) = archive::from_cabinet(&disc.join(CABINET), INDEX) else {
+            return;
+        };
+        let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
+        let (mut pictures, mut layers, mut given) = (Vec::new(), 0, frontend::Given::default());
+        let scenes: Vec<_> = MENU_SCENES
+            .iter()
+            .map(|&(menu, name, left_out)| {
+                let model = read_interface(disc, name).unwrap();
+                let scene = frontend::read_without(
+                    &model,
+                    left_out,
+                    &archive,
+                    &mut pictures,
+                    &mut layers,
+                    &mut given,
+                );
+                assert!(scene.is_some(), "{menu:?}");
+                scene
+            })
+            .collect();
+        let briefing = |house| {
+            let found = MENU_SCENES
+                .iter()
+                .position(|&(of, ..)| of == MenuScene::Briefing(house));
+            &scenes[found.unwrap()]
+        };
+        assert_ne!(briefing(Faction::Atreides), briefing(Faction::Harkonnen));
+        assert_ne!(briefing(Faction::Harkonnen), briefing(Faction::Ordos));
     }
 }

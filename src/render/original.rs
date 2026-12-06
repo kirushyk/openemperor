@@ -1562,6 +1562,8 @@ enum Picture {
     Glow {
         image: Image,
         layer: usize,
+        /// Whether it is also marked to be seen through, `@`: on what is no light, it is.
+        see_through: bool,
     },
     /// What is seen through as much as its alpha says, the backend's `layer`th picture.
     SeeThrough {
@@ -1932,7 +1934,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             Picture::Painted {
                 image, team, layer, ..
             } => Some((*layer, square(image, *team))),
-            Picture::Glow { image, layer } | Picture::SeeThrough { image, layer } => {
+            Picture::Glow { image, layer, .. } | Picture::SeeThrough { image, layer } => {
                 Some((*layer, see_through(image)))
             }
             Picture::Missing => None,
@@ -2706,7 +2708,11 @@ fn read_picture(archive: &Archive, name: &str, layer: usize) -> Picture {
             }
             image
         }) {
-        Some(image) if marks.contains('!') => Picture::Glow { image, layer },
+        Some(image) if marks.contains('!') => Picture::Glow {
+            image,
+            layer,
+            see_through: marks.contains('@'),
+        },
         Some(image) if marks.contains('@') => Picture::SeeThrough { image, layer },
         Some(image) => Picture::Painted {
             holes: image.pixels.iter().any(|&pixel| is_hole(pixel)),
@@ -2870,8 +2876,10 @@ fn gather(
     // and what is seen through, unless it only shows when something has happened to the
     // unit, as the mark of a leech in it does.
     let flows = shape.slides.iter().any(|slide| slide.part == object.name);
-    // A part that bends glows as its frames have it, as a NIAB tank's portal opening.
-    let lit = is_light(&object.name) || flows || shape.glows || object.bending.is_some();
+    // A mark that bends glows as its frames have it, as a NIAB tank's portal opening; a body
+    // that bends, as a worm's, is lit as the rest of the model.
+    let bends = object.bending.is_some() && is_marker(&object.name);
+    let lit = is_light(&object.name) || flows || shape.glows || bends;
     // A shot's, a flash's or a hit's box that only marks where an effect plays shows nothing.
     let leech = object.name.contains(LEECH_MARK);
     let shown = leech
@@ -2903,6 +2911,13 @@ fn gather(
                     (*layer, Shows::Unlit)
                 }
                 Some(Picture::SeeThrough { layer, .. }) if shown => (*layer, Shows::Lit),
+                // A picture also marked to be seen through, on what is no light and no mark, is
+                // seen through as the rest: glass, and a big worm's teeth and slobber.
+                Some(Picture::Glow {
+                    layer,
+                    see_through: true,
+                    ..
+                }) if shown && !is_marker(&object.name) => (*layer, Shows::Lit),
                 _ => return None,
             };
             Some(Veil {
@@ -5090,6 +5105,7 @@ mod tests {
                 pixels: Vec::new(),
             },
             layer: 0,
+            see_through: false,
         };
         assert_eq!(paint(&face(0.25), Some(&glow)), None);
         assert_eq!(
@@ -6156,6 +6172,33 @@ mod tests {
             !draw_ruin(&mut Canvas::default(), &ruin(60.0), [1.0; 3]),
             "and is gone"
         );
+    }
+
+    #[test]
+    fn a_big_worms_teeth_and_slobber_on_the_disc_are_lit_as_its_body_not_glowing() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(index) = archive::from_cabinet(&disc.join(CABINET), INDEX) else {
+            return;
+        };
+        let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
+        let mut pictures = HashMap::new();
+        let shape = read_shape(&archive, BIG_WORM, &mut pictures).unwrap();
+        let veils: Vec<Shows> = shape
+            .parts
+            .iter()
+            .flat_map(|part| part.veils.iter().map(|veil| veil.shows))
+            .collect();
+        assert!(!veils.is_empty(), "its teeth and slobber");
+        assert!(veils.iter().all(|&shows| shows == Shows::Lit), "{veils:?}");
+        // A NIAB tank's portal, a mark that bends, still glows.
+        let niab = read_shape(&archive, "Units\\gu_niabtank_h0.xbf", &mut pictures).unwrap();
+        let glowing = |shape: &Shape| {
+            shape
+                .parts
+                .iter()
+                .any(|part| part.veils.iter().any(|veil| veil.shows == Shows::Glowing))
+        };
+        assert!(glowing(&niab));
     }
 
     #[test]

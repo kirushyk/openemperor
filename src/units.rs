@@ -7747,6 +7747,19 @@ pub fn order_board(units: &mut [Unit], apc: usize) {
     }
 }
 
+/// Has a soldier get into an APC from where the APC stands, as a script puts one straight in:
+/// it is aboard once APCs next take on who is boarding.
+pub fn put_aboard(units: &mut [Unit], soldier: u32, apc: u32) {
+    let Some(at) = units.iter().find(|u| u.id == apc).map(|u| (u.x, u.z)) else {
+        return;
+    };
+    if let Some(unit) = units.iter_mut().find(|u| u.id == soldier) {
+        (unit.x, unit.z) = at;
+        unit.destination = at;
+        unit.boarding = Some(apc);
+    }
+}
+
 /// Brings soldiers on their way to an APC up to where it is now, and takes on board those who
 /// have reached it: they are gone from the battlefield until it lets them out.
 pub fn board_apcs(units: &mut Vec<Unit>) {

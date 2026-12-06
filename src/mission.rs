@@ -161,6 +161,14 @@ const END_GAME_LOSE: u16 = 85;
 const SIDE_CHANGE_SIDE: u16 = 91;
 /// Sets the share, in hundredths, of what a side's reinforcements are worth.
 const SET_REINFORCEMENTS: u16 = 92;
+/// A new thing of a side's, put into an APC of its, as the last battle fills its APCs.
+const NEW_OBJECT_IN_APC: u16 = 137;
+/// Aircraft of a side's coming in at a place to strike at another side, and whether they
+/// are done.
+const AIR_STRIKE: u16 = 153;
+const AIR_STRIKE_DONE: u16 = 154;
+/// Whether a side has lost as any battle is lost, all it had to lose gone.
+const NORMAL_CONDITION_LOSE: u16 = 161;
 /// Destroys everything a side has, and everything every side has.
 const SIDE_NUKE: u16 = 93;
 const SIDE_NUKE_ALL: u16 = 94;
@@ -491,6 +499,14 @@ pub trait Battle {
     fn nuke(&mut self, _side: Option<i32>) {}
     /// Sets the share, in hundredths, of what a side's reinforcements are worth from now on.
     fn set_reinforcements(&mut self, _side: i32, _share: i32) {}
+    /// Brings a new thing of a side's into an APC.
+    fn bring_aboard(&mut self, _side: i32, _kind: u16, _apc: Option<u32>) -> Option<u32> {
+        None
+    }
+    /// Whether a side has lost everything it had to lose.
+    fn beaten(&self, _side: i32) -> bool {
+        false
+    }
     /// Uncovers the fog so many squares round a place for the player.
     fn uncover(&mut self, _at: (f32, f32), _squares: i32) {}
     /// Covers it again so many squares round a place.
@@ -788,6 +804,28 @@ impl Script {
                             battle.say(*line);
                         }
                         Value::Number(0)
+                    }
+                    Piece::Function(NEW_OBJECT_IN_APC) => match kind(1) {
+                        Some(kind) => {
+                            Value::Thing(battle.bring_aboard(number(0), kind, at(2).thing()))
+                        }
+                        None => Value::Thing(None),
+                    },
+                    // AirStrike(side, place, target side, aircraft…): each comes in at the
+                    // place and goes after the target side; done once none is left.
+                    Piece::Function(AIR_STRIKE) => {
+                        let (side, from) = (number(0), at(1).place());
+                        for kind in (3..arguments.len()).filter_map(kind) {
+                            battle.bring(side, kind, from);
+                        }
+                        battle.hunt_towards(side, number(2));
+                        Value::Number(0)
+                    }
+                    Piece::Function(AIR_STRIKE_DONE) => {
+                        Value::Number(i32::from(battle.left(number(0)) == 0))
+                    }
+                    Piece::Function(NORMAL_CONDITION_LOSE) => {
+                        Value::Number(i32::from(battle.beaten(number(0))))
                     }
                     Piece::Function(SET_REINFORCEMENTS) => {
                         battle.set_reinforcements(number(0), number(1));
@@ -2107,6 +2145,33 @@ mod tests {
         script.run(&mut Written::default());
         let n = Value::Number;
         assert_eq!(script.variables[1..=4], [n(2), n(4), n(0), n(128)]);
+    }
+
+    #[test]
+    fn an_air_strike_brings_each_aircraft_after_its_target_and_is_done_once_none_is_left() {
+        use Token::{Function as F, Keyword as K, Variable as V};
+        // AirStrike(2,GetEntrancePoint(1),0,Gunship,Gunship), as ATP1D18GN calls one in.
+        let lines = vec![
+            vec![
+                F(AIR_STRIKE),
+                text("(2,"),
+                F(GET_ENTRANCE_POINT),
+                text("(1),0,"),
+                Token::Kind(7),
+                text(","),
+                Token::Kind(7),
+                text(")"),
+            ],
+            vec![V(1), K(SET), F(AIR_STRIKE_DONE), text("(2)")],
+            vec![V(2), K(SET), F(NORMAL_CONDITION_LOSE), text("(0)")],
+        ];
+        let mut battle = Written::default();
+        let mut script = Script::new(&lines);
+        script.run(&mut battle);
+        assert_eq!(battle.brought, [(2, 7), (2, 7)]);
+        assert_eq!(battle.hunting_towards, [(2, 0)]);
+        let n = Value::Number;
+        assert_eq!(script.variables[1..=2], [n(0), n(0)], "three are left");
     }
 
     #[test]

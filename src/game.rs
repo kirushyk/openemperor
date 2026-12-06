@@ -2443,6 +2443,21 @@ impl mission::Battle for Game {
         }
     }
 
+    fn bring_aboard(&mut self, side: i32, kind: u16, apc: Option<u32>) -> Option<u32> {
+        let at = self.place_of(apc)?;
+        let soldier = mission::Battle::bring(self, side, kind, at)?;
+        units::put_aboard(&mut self.units, soldier, apc?);
+        Some(soldier)
+    }
+
+    fn beaten(&self, side: i32) -> bool {
+        self.side_owner(side).is_some_and(|(owner, _)| {
+            !self.units.iter().any(|u| {
+                u.alive && u.owner == owner && u.role.counts_for_losing() && !u.is_replica()
+            })
+        })
+    }
+
     fn set_reinforcements(&mut self, side: i32, share: i32) {
         let owner = self.side_owner(side).map(|(owner, _)| owner);
         if let Some(reinforcements) = owner.and_then(|o| self.reinforcements.get_mut(o)) {
@@ -10421,6 +10436,32 @@ mod tests {
             game.reinforcement_timer_text().is_some(),
             "the next is timed"
         );
+    }
+
+    #[test]
+    fn a_script_fills_an_apc_with_new_soldiers_and_a_side_with_nothing_left_has_lost() {
+        // The test campaign's kinds 5 and 6: an Atreides APC and a Kindjal.
+        let (apc_kind, kindjal) = (5, 6);
+        let mut game = Game::new(1280.0, 800.0);
+        assert!(game.play_mission("ORP3D30TL"));
+        game.units.clear();
+        let apc = mission::Battle::bring(&mut game, 0, apc_kind, (2000.0, 2000.0));
+        assert!(apc.is_some());
+        assert!(!mission::Battle::beaten(&game, 0));
+        let soldier = mission::Battle::bring_aboard(&mut game, 0, kindjal, apc);
+        assert!(soldier.is_some());
+        units::board_apcs(&mut game.units);
+        let carrier = game.units.iter().find(|u| Some(u.id) == apc).unwrap();
+        let aboard: Vec<Role> = carrier
+            .passengers
+            .iter()
+            .flatten()
+            .map(|p| p.role)
+            .collect();
+        assert_eq!(aboard, [Role::AtKindjal]);
+        assert_eq!(game.units.len(), 1, "not on the battlefield");
+        game.units.clear();
+        assert!(mission::Battle::beaten(&game, 0));
     }
 
     #[test]

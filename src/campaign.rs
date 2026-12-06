@@ -1339,9 +1339,17 @@ pub(crate) mod tests {
             tech,
             new_units,
             start_scripts: vec![(Faction::Atreides, start)],
-            kinds: ["ATConYard", "HKPalace", "MCV", "ATRefinery", "HKConYard"]
-                .map(String::from)
-                .to_vec(),
+            kinds: [
+                "ATConYard",
+                "HKPalace",
+                "MCV",
+                "ATRefinery",
+                "HKConYard",
+                "ATAPC",
+                "ATKindjal",
+            ]
+            .map(String::from)
+            .to_vec(),
             object_tips: vec!["Assassin".to_string()],
             gift_hint: None,
             reinforcement_texts: [

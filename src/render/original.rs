@@ -1678,6 +1678,7 @@ fn read_land(original: &Original, map: usize) -> Option<Land> {
     for piece in &mut pieces {
         piece.faces.retain(|face| !hangs_from_edge(face, extent));
     }
+    smooth(&mut pieces);
     let sea = pieces
         .iter()
         .flat_map(|piece| &piece.faces)
@@ -1692,6 +1693,54 @@ fn read_land(original: &Original, map: usize) -> Option<Land> {
         pictures: images,
         wash,
     })
+}
+
+/// Gives the ground's corners that meet at a point the one normal of them all, their own
+/// normals averaged. The disc's pieces each have their own, which where they meet, as the
+/// top of an upland meets its slope, would light the ground with a line.
+fn smooth(pieces: &mut [Piece]) {
+    /// How near corners are to be one: a piece's and its neighbour's are a little apart where
+    /// the file has them, under 0.0025, while corners of their own are further.
+    const WELD: f32 = 0.01;
+    fn ground(pieces: &mut [Piece]) -> impl Iterator<Item = &mut LandFace> {
+        pieces
+            .iter_mut()
+            .flat_map(|piece| &mut piece.faces)
+            .filter(|face| !face.sea)
+    }
+    // Each point and the sum of the normals there, by the unit cube it is in.
+    let mut points: HashMap<[i32; 3], Vec<([f32; 3], [f32; 3])>> = HashMap::new();
+    let cube = |point: [f32; 3]| point.map(|v| v.floor() as i32);
+    let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() <= WELD);
+    let found = |points: &HashMap<_, Vec<([f32; 3], [f32; 3])>>, point: [f32; 3]| {
+        let [x, y, z] = cube(point);
+        let around = (-1..=1).flat_map(|dx| {
+            (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| [x + dx, y + dy, z + dz]))
+        });
+        around
+            .filter_map(|at| points.get(&at))
+            .flat_map(|those| those.iter().enumerate())
+            .find(|(_, (at, _))| near(*at, point))
+            .map(|(n, (at, _))| (cube(*at), n))
+    };
+    for face in ground(pieces) {
+        for (&point, normal) in face.points.iter().zip(face.normals) {
+            let (at, n) = found(&points, point).unwrap_or_else(|| {
+                let those = points.entry(cube(point)).or_default();
+                those.push((point, [0.0; 3]));
+                (cube(point), those.len() - 1)
+            });
+            let sum = &mut points.get_mut(&at).unwrap()[n].1;
+            *sum = std::array::from_fn(|i| sum[i] + normal[i]);
+        }
+    }
+    for face in ground(pieces) {
+        for (&point, normal) in face.points.iter().zip(&mut face.normals) {
+            if let Some((at, n)) = found(&points, point) {
+                *normal = super::unit_vector(points[&at][n].1);
+            }
+        }
+    }
 }
 
 /// Whether a face of a map's ground is in a wall down from one of its edges, of a map that
@@ -5039,6 +5088,42 @@ const LIT_SEEN_THROUGH: f32 = 2.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_grounds_corners_at_one_point_share_one_normal_and_the_seas_keep_theirs() {
+        let face = |points, normal, sea| LandFace {
+            points,
+            normals: [normal; 3],
+            color: [0.0; 3],
+            picture: [NO_PICTURE; 3],
+            sea,
+        };
+        let top = [[0.0, 10.0, 0.0], [32.0, 10.0, 0.0], [0.0, 10.0, 32.0]];
+        // The slope's piece has the shared corner a hair apart, as the disc's do.
+        let slope = [[32.0, 10.0, 0.002], [64.0, 0.0, 0.0], [32.0, 0.0, 32.0]];
+        let leaning = super::super::unit_vector([1.0, 1.0, 0.0]);
+        let piece = |faces| Piece {
+            covers: (0.0, 0.0, 64.0, 32.0),
+            faces,
+        };
+        let mut pieces = [
+            piece(vec![face(top, [0.0, 1.0, 0.0], false)]),
+            piece(vec![
+                face(slope, leaning, false),
+                face(top, [0.0, 0.0, 1.0], true),
+            ]),
+        ];
+        smooth(&mut pieces);
+        let between = super::super::unit_vector([leaning[0], 1.0 + leaning[1], 0.0]);
+        assert_eq!(pieces[0].faces[0].normals[1], between);
+        assert_eq!(pieces[1].faces[0].normals[0], between);
+        assert_eq!(pieces[0].faces[0].normals[0], [0.0, 1.0, 0.0], "alone");
+        assert_eq!(
+            pieces[1].faces[1].normals,
+            [[0.0, 0.0, 1.0]; 3],
+            "the sea's"
+        );
+    }
 
     #[test]
     fn the_walls_down_from_a_maps_edges_are_left_out_and_its_ground_kept() {

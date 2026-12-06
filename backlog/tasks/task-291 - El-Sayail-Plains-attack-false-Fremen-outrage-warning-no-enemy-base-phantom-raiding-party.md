@@ -6,6 +6,7 @@ title: >-
 status: To Do
 assignee: []
 created_date: '2026-12-06T21:30:00Z'
+updated_date: '2026-12-06T21:59:00Z'
 labels: []
 dependencies: []
 ordinal: 487000
@@ -24,3 +25,9 @@ Attacking El-Sayail Plains in the campaign: the 'Fremen will be outraged, allian
 - [ ] #3 The raiding-party note matches what is on the map
 - [ ] #4 Tests cover the mission's start
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Traced ATP1M9GN (Atreides phase 1, El-Sayal = #T9) headlessly. 1) MissionOutcome(TRUE) only marks the objective (GAME.EXE ends nothing; ATP1M1FR calls it at the start), so the battle goes on after the general is rescued; ATallybreak1 ('The Fremen will be outraged...') is the script's own line when the general dies after ATallygain1 offered the Fremen alliance. 2) ATGenRaiderDetect at tick 2025 is said whenever the mission is already won, while the raiders come at 2000 only if the snipers have not joined (v4) - the original script says it with no raiders too. 3) GAME.EXE's AddStartingUnitsToWorld (0x47e9e0) gives a non-human side no MCV or base in any game mode, only a Free Unit Team (0x4284d0) and units worth UnitValueDefender; its base is only what it kept standing there (0x4924c0, computer sides only). All three match the original; nothing to change.
+<!-- SECTION:NOTES:END -->

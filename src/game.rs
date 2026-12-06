@@ -14617,7 +14617,7 @@ mod tests {
             "up there it offers one"
         );
         game.handle(Event::KeyDown(Key::Char('d')));
-        for _ in 0..60 {
+        for _ in 0..240 {
             game.update(0.05);
         }
         assert!(game.units[0].deployed, "up there it can");

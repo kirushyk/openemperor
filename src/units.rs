@@ -1509,8 +1509,10 @@ pub enum Deployment {
     Idle,
     /// Coming round to face the map's left-bottom edge.
     Turning,
-    /// Going down on its legs inside its scaffolding, boring its drill in.
+    /// Its construction yard putting itself together where it stands.
     Drilling,
+    /// A deployed one's yard folding back into an MCV.
+    Packing,
 }
 
 /// Where a NIAB tank is with going through its portal, which it has open while deployed.
@@ -3529,6 +3531,9 @@ pub const CONSTRUCTION_SECONDS: f32 = 1.0;
 pub const CARRYALL_JET_NOZZLE: [f32; 3] = [-0.2, 0.12, 0.4];
 /// The way an MCV faces to deploy, and a projector: along +z, to the map's left-bottom edge.
 const MCV_DEPLOY_HEADING: f32 = FRAC_PI_2;
+/// How long a construction yard takes to put itself together out of an MCV, and to fold back
+/// into one: its `_HC` model's Construct and Deconstruct, 192 frames each at 25 a second.
+pub const YARD_ASSEMBLES: f32 = 192.0 / 25.0;
 /// Where an MCV's drill is hinged, as [along, up].
 pub const MCV_DRILL_PIVOT: [f32; 2] = [1.0, 0.6];
 /// How far through its construction the scaffolding and cranes are up and work starts, and
@@ -4962,7 +4967,7 @@ impl Unit {
         let done = if self.deployed {
             1.0
         } else if self.deployment == Deployment::Drilling {
-            self.construction_done()
+            self.yard_assembled()
         } else {
             0.0
         };
@@ -4976,9 +4981,18 @@ impl Unit {
     /// Whether an MCV's drill is biting into the ground now.
     pub fn drill_is_biting(&self) -> bool {
         const TOUCHES_AT: f32 = 0.2;
-        self.alive
-            && self.deployment == Deployment::Drilling
-            && self.construction_done() >= TOUCHES_AT
+        self.alive && self.deployment == Deployment::Drilling && self.yard_assembled() >= TOUCHES_AT
+    }
+
+    /// How far an MCV's yard has put itself together, from 0 to 1, deploying or packing up.
+    pub fn yard_assembled(&self) -> f32 {
+        let left = (self.constructing / YARD_ASSEMBLES).clamp(0.0, 1.0);
+        match self.deployment {
+            Deployment::Drilling => 1.0 - left,
+            Deployment::Packing => left,
+            _ if self.deployed => 1.0,
+            _ => 0.0,
+        }
     }
 
     /// Where an MCV's drill goes into the ground.
@@ -7229,14 +7243,20 @@ pub fn order_land(units: &mut [Unit], pad: usize) {
 }
 
 /// Switches one Kindjal infantry between its pistol and, standing still, its cannon.
-/// Tells a unit to deploy or pack up: an MCV on the move turns and takes its time about it, a
-/// projector turns first, and all else is done at once.
+/// Tells a unit to deploy or pack up: an MCV turns and takes its time about deploying, and
+/// its yard about packing up; a projector turns first, and all else is done at once.
 pub fn start_deploying(unit: &mut Unit) {
     match (unit.role, unit.deployed, unit.deployment) {
         (Role::Mcv | Role::IxProjector, false, Deployment::Idle) => {
             unit.deployment = Deployment::Turning
         }
         (Role::Mcv, false, _) => {}
+        // Its yard folds back up first, and builds nothing meanwhile.
+        (Role::Mcv, true, Deployment::Idle) => {
+            unit.deployment = Deployment::Packing;
+            unit.constructing = YARD_ASSEMBLES;
+        }
+        (Role::Mcv, true, _) => {}
         _ => switch_deployed(unit),
     }
 }
@@ -9242,7 +9262,8 @@ fn set_up_or_pack(unit: &mut Unit, dt: f32) {
 }
 
 /// Brings an MCV that was told to deploy round to the way it deploys facing, and then through
-/// the second that it takes; a projector round to its way, along +z as GAME.EXE's
+/// the time its yard takes to put itself together, and a yard told to pack up through the
+/// time it takes to fold up; a projector round to its way, along +z as GAME.EXE's
 /// `UnitProjector.CPP` turns it, and deployed there.
 fn go_on_deploying(unit: &mut Unit, dt: f32) {
     match unit.deployment {
@@ -9257,7 +9278,7 @@ fn go_on_deploying(unit: &mut Unit, dt: f32) {
             } else if turn.abs() <= most {
                 unit.heading = MCV_DEPLOY_HEADING;
                 unit.deployment = Deployment::Drilling;
-                unit.constructing = CONSTRUCTION_SECONDS;
+                unit.constructing = YARD_ASSEMBLES;
                 settle_on_its_squares(unit);
             } else {
                 unit.heading += turn.clamp(-most, most);
@@ -9268,7 +9289,11 @@ fn go_on_deploying(unit: &mut Unit, dt: f32) {
             settle_on_its_squares(unit);
             switch_deployed(unit);
         }
-        Deployment::Drilling => {}
+        Deployment::Packing if unit.constructing <= 0.0 => {
+            unit.deployment = Deployment::Idle;
+            switch_deployed(unit);
+        }
+        Deployment::Drilling | Deployment::Packing => {}
     }
     // It has started: nothing it is told meanwhile moves it.
     unit.destination = (unit.x, unit.z);
@@ -11547,7 +11572,7 @@ crate::save::saved! {
     struct Extra(a)
     enum Role { AtInfantry, Scout, AtSniper, Engineer, AtKindjal, HkAssault, AtRepairUnit, Mcv, Harvester, HkInkVine, HkMissile, AtMongoose, AtMinotaurus, AdvCarryall, Carryall, HkAdp, AtAdp, AtOrni, HkGunship, OrAdp, OrEits, HkLightInf, HkTrooper, OrSaboteur, OrMortar, AtTrike, HkBuzzsaw, HkFlame, HkDevastator, OrDustScout, OrLaserTank, OrKobra, OrApc, AtApc, HkFlamer, OrChemical, AtRocketTurret, HkFlameTurret, HkGunTurret, AtPillbox, OrGasTurret, OrPopUpTurret, Outpost, Barracks, Factory, Hanger, Helipad, Refinery, Palace(a), Wall, Prop(a), Windtrap, LaWindtrap, Smelter, Starport, TlFleshVat, IxResCentre, GuPalace, ImBarracks, FrCamp, FrFremen, FrAdvFremen, Civilian(a), HkGeneral, Extra(a), ImSardaukar, TlContaminator, IxInfiltrator, GuMaker, GuNiabTank, OrDeviator, IxProjector, OrAaTrooper, AtSonicTank, ImAdvSardaukar, TlLeech, WormRider, SurfaceWorm }
     enum Facing { LeftBottom, LeftTop, RightTop, RightBottom }
-    enum Deployment { Idle, Turning, Drilling }
+    enum Deployment { Idle, Turning, Drilling, Packing }
     enum Teleport { Ready, Leaving { to, since }, Arriving(a), Asleep(a) }
     struct Shield { spent, down, flipped }
     struct Replica { projector, looks, phase, left, fresh }
@@ -15876,7 +15901,7 @@ mod tests {
     }
 
     #[test]
-    fn an_mcv_comes_round_to_face_the_left_bottom_edge_then_takes_a_second_to_deploy() {
+    fn an_mcv_comes_round_to_face_the_left_bottom_edge_then_its_yard_puts_itself_together() {
         let terrain = Terrain::open_rock();
         let mut mcv = unit_at(MAP_MIDDLE_X, 2263.0, UnitKind::Vehicle);
         mcv.role = Role::Mcv;
@@ -15899,14 +15924,47 @@ mod tests {
         while !units[0].deployed {
             advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.02);
             seconds += 0.02;
-            assert!(seconds < 2.0);
+            assert!(seconds < 9.0);
             // Orders make no difference to it meanwhile.
             units[0].destination = (MAP_MIDDLE_X + 407.3, 2715.0);
         }
-        assert!((seconds - CONSTRUCTION_SECONDS).abs() < 2.263, "{seconds}");
+        // As long as its yard's Construct, 192 frames at 25 a second.
+        assert!((seconds - YARD_ASSEMBLES).abs() < 0.05, "{seconds}");
         assert_eq!(units[0].kind, UnitKind::Building);
+        assert!(units[0].can_make(Role::Windtrap), "a yard at work");
         let plot = units[0].plot().unwrap();
         assert_eq!((units[0].x, units[0].z), plot.center(), "on the grid");
+    }
+
+    #[test]
+    fn a_yard_folds_up_as_long_as_its_deconstruct_runs_and_builds_nothing_meanwhile() {
+        let terrain = Terrain::open_rock();
+        let mut mcv = unit_at(MAP_MIDDLE_X, 2263.0, UnitKind::Vehicle);
+        mcv.role = Role::Mcv;
+        switch_deployed(&mut mcv);
+        mcv.selected = true;
+        let mut units = vec![mcv];
+        assert!(units[0].can_make(Role::Windtrap));
+        toggle_deploy(&mut units, &terrain);
+        assert_eq!(units[0].deployment, Deployment::Packing);
+        assert!(units[0].deployed, "still a yard while it folds up");
+        let mut seconds = 0.0;
+        while units[0].deployed {
+            assert!(!units[0].can_make(Role::Windtrap), "builds nothing");
+            let done = units[0].yard_assembled();
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.02);
+            assert!(units[0].yard_assembled() <= done, "comes apart");
+            seconds += 0.02;
+            assert!(seconds < 9.0);
+        }
+        assert!((seconds - YARD_ASSEMBLES).abs() < 0.05, "{seconds}");
+        assert_eq!(units[0].kind, UnitKind::Vehicle);
+        assert_eq!(units[0].deployment, Deployment::Idle);
+        // Deploying again, it builds nothing until its yard has put itself together.
+        units[0].deployment = Deployment::Drilling;
+        units[0].constructing = YARD_ASSEMBLES / 2.0;
+        assert_eq!(units[0].yard_assembled(), 0.5);
+        assert!(!units[0].can_make(Role::Windtrap));
     }
 
     #[test]

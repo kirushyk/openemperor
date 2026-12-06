@@ -13,9 +13,9 @@ use crate::fog::Fog;
 use crate::game::{CursorLook, Faction};
 use crate::platform::{NO_PICTURE, Vertex, WorldVertex};
 use crate::units::{
-    CrateKind, DUMP_SECONDS, Debris, EAT_SECONDS, Flight, Frigate, Gender, HARVESTER_LOAD, Harvest,
-    Mark, PORTAL_IN_SECONDS, PORTAL_OUT_SECONDS, Point, Prop, RisingWorm, Role, SurfaceWorm,
-    Teleport, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
+    CrateKind, DUMP_SECONDS, Debris, Deployment, EAT_SECONDS, Flight, Frigate, Gender,
+    HARVESTER_LOAD, Harvest, Mark, PORTAL_IN_SECONDS, PORTAL_OUT_SECONDS, Point, Prop, RisingWorm,
+    Role, SurfaceWorm, Teleport, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
 };
 use crate::weapons::{
     BODY_SECONDS, BODY_SINK_SECONDS, Body, Cue, Cues, DEATH_HAND_SPLAT_SIZE, Effect, Gun, Made,
@@ -1024,6 +1024,14 @@ const CONSTRUCTION_YARDS: [(Faction, &str); 3] = [
     (Faction::Harkonnen, "Buildings\\HK_conyard_H0.XbF"),
     (Faction::Ordos, "Buildings\\OR_conyard_H0.XBF"),
 ];
+/// The models of the construction yards putting themselves together out of an MCV and folding
+/// back into one: each the yard's construction model, its `Xaf` with `_HC`, as GAME.EXE loads
+/// it (0x602f40), whose Construct and Deconstruct runs these are.
+const YARDS_ASSEMBLING: [(Faction, &str); 3] = [
+    (Faction::Atreides, "Buildings\\AT_Conyard_HC.XBF"),
+    (Faction::Harkonnen, "Buildings\\HK_conyard_HC.XBF"),
+    (Faction::Ordos, "Buildings\\OR_ConYard_HC.XBF"),
+];
 
 /// The folder of the buildings' and towers' models, which have damaged ones too.
 const BUILDINGS: &str = "buildings\\";
@@ -1843,6 +1851,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
     let mut pictures = HashMap::new();
     let names = MODELS.iter().map(|&(_, _, name)| name);
     let names = names.chain(CONSTRUCTION_YARDS.iter().map(|&(_, name)| name));
+    let names = names.chain(YARDS_ASSEMBLING.iter().map(|&(_, name)| name));
     let names = names.chain(WALLS.iter().flat_map(|(_, pieces)| pieces.iter().copied()));
     let names = names.chain([TORNADO, FRIGATE, SURFACE_WORM, BIG_WORM]);
     let names = names.chain([
@@ -3049,6 +3058,11 @@ fn model_name(unit: &Unit) -> Option<&'static str> {
             .iter()
             .find(|&&(house, _)| house == unit.house)
             .map(|(_, pieces)| pieces[piece as usize])
+    } else if assembling(unit).is_some() {
+        YARDS_ASSEMBLING
+            .iter()
+            .find(|&&(house, _)| house == unit.house)
+            .map(|&(_, name)| name)
     } else if unit.role == Role::Mcv && unit.deployed {
         CONSTRUCTION_YARDS
             .iter()
@@ -3069,6 +3083,17 @@ fn model_name(unit: &Unit) -> Option<&'static str> {
             .iter()
             .find(|&&(role, house, _)| role == unit.role && house.is_none_or(|h| h == unit.house))
             .map(|&(_, _, name)| name)
+    }
+}
+
+/// The run of its yard's construction model an MCV is playing, deploying or packing up, and
+/// how far through it it is.
+fn assembling(unit: &Unit) -> Option<(&'static str, f32)> {
+    let done = unit.yard_assembled();
+    match unit.deployment {
+        Deployment::Drilling if unit.role == Role::Mcv => Some(("Construct", done)),
+        Deployment::Packing if unit.role == Role::Mcv => Some(("Deconstruct", 1.0 - done)),
+        _ => None,
     }
 }
 
@@ -3425,6 +3450,12 @@ pub(super) fn has_model(unit: &Unit) -> bool {
     shape_of(unit).is_some()
 }
 
+/// Whether the original's model of an MCV's yard is playing it putting itself together or
+/// folding up.
+pub(super) fn plays_assembly(unit: &Unit) -> bool {
+    assembling(unit).is_some() && has_model(unit)
+}
+
 /// Which frame of its model a palace with a superweapon to fire is at: opening over its
 /// `Move Start` so as to be open just as its superweapon is ready, open, as its `Move` has it,
 /// until it fires, then closing over its `Move Stop`. A palace whose `Move Stop` is only its
@@ -3485,6 +3516,13 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
                 )
             })
             .unwrap_or(0);
+    }
+    if let Some((name, share)) = assembling(unit)
+        && let Some(ranges) = find(name)
+    {
+        let total: usize = ranges.iter().copied().map(length).sum();
+        let at = ((total as f32 * share) as usize).min(total.saturating_sub(1));
+        return once(ranges, at).unwrap_or(0);
     }
     let played = (time * FRAMES_PER_SECOND) as usize;
     if let Some(frame) = palace_frame(shape, unit, played) {
@@ -5249,6 +5287,38 @@ mod tests {
         assert_eq!(once(&ranges, 4), Some(21));
         assert_eq!(once(&ranges, 5), None);
         assert_eq!(looped(&[(160, 160)], 7), 160);
+    }
+
+    #[test]
+    fn an_mcvs_yard_plays_construct_deploying_and_deconstruct_packing_as_far_as_it_has_got() {
+        let sequence = |name: &str, first, last| Sequence {
+            name: name.into(),
+            ranges: vec![(first, last)],
+        };
+        let shape = Shape {
+            sequences: vec![
+                sequence("Construct", 0, 191),
+                sequence("Deconstruct", 192, 383),
+                sequence("Sell", 384, 575),
+            ],
+            ..Shape::default()
+        };
+        let mut mcv = Unit::for_test(0.0, 0.0, UnitKind::Vehicle);
+        mcv.role = Role::Mcv;
+        assert_eq!(assembling(&mcv), None);
+        mcv.deployment = Deployment::Drilling;
+        mcv.constructing = crate::units::YARD_ASSEMBLES;
+        assert_eq!(frame(&shape, &mcv, 3.0), 0, "Construct's first");
+        mcv.constructing = crate::units::YARD_ASSEMBLES / 2.0;
+        assert_eq!(assembling(&mcv), Some(("Construct", 0.5)));
+        assert_eq!(frame(&shape, &mcv, 3.0), 95);
+        mcv.constructing = 0.0;
+        assert_eq!(frame(&shape, &mcv, 3.0), 190, "Construct's last");
+        mcv.deployment = Deployment::Packing;
+        mcv.constructing = crate::units::YARD_ASSEMBLES;
+        assert_eq!(frame(&shape, &mcv, 3.0), 192, "Deconstruct's first");
+        mcv.constructing = crate::units::YARD_ASSEMBLES / 4.0;
+        assert_eq!(frame(&shape, &mcv, 3.0), 192 + 143);
     }
 
     #[test]

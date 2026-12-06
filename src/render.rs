@@ -3489,7 +3489,8 @@ fn draw_standing_model(canvas: &mut Canvas, game: &Game, unit: &Unit) {
     if unit.is_stricken() {
         original::draw_mark(canvas, unit, game.battle_time());
     }
-    if unit.is_under_construction() {
+    // An MCV's yard putting itself together or folding up plays its own model's run instead.
+    if unit.is_under_construction() && !original::plays_assembly(unit) {
         let raised = unit.raised();
         for vertex in &mut canvas.objects[drawn..] {
             vertex.y = unit.y + (vertex.y - unit.y) * raised;

@@ -159,6 +159,8 @@ const END_GAME_LOSE: u16 = 85;
 /// Hands all a side's units over to another side, as the Atreides' Heighliner's Mongooses
 /// join the player once found.
 const SIDE_CHANGE_SIDE: u16 = 91;
+/// Sets the share, in hundredths, of what a side's reinforcements are worth.
+const SET_REINFORCEMENTS: u16 = 92;
 /// Destroys everything a side has, and everything every side has.
 const SIDE_NUKE: u16 = 93;
 const SIDE_NUKE_ALL: u16 = 94;
@@ -487,6 +489,8 @@ pub trait Battle {
     fn sell(&mut self, _thing: Option<u32>) {}
     /// Destroys everything of a side, or of every side.
     fn nuke(&mut self, _side: Option<i32>) {}
+    /// Sets the share, in hundredths, of what a side's reinforcements are worth from now on.
+    fn set_reinforcements(&mut self, _side: i32, _share: i32) {}
     /// Uncovers the fog so many squares round a place for the player.
     fn uncover(&mut self, _at: (f32, f32), _squares: i32) {}
     /// Covers it again so many squares round a place.
@@ -783,6 +787,10 @@ impl Script {
                         if let Some(Expression::Speech(line)) = arguments.first() {
                             battle.say(*line);
                         }
+                        Value::Number(0)
+                    }
+                    Piece::Function(SET_REINFORCEMENTS) => {
+                        battle.set_reinforcements(number(0), number(1));
                         Value::Number(0)
                     }
                     Piece::Function(ADD_SIDE_CASH) => {
@@ -1622,6 +1630,7 @@ mod tests {
         covered: Vec<((f32, f32), i32)>,
         all_uncovered: bool,
         nuked: Vec<Option<i32>>,
+        reinforced: Vec<(i32, i32)>,
         ranks: u32,
         frozen: Vec<bool>,
         handed: Vec<(i32, i32)>,
@@ -1781,6 +1790,9 @@ mod tests {
         }
         fn nuke(&mut self, side: Option<i32>) {
             self.nuked.push(side);
+        }
+        fn set_reinforcements(&mut self, side: i32, share: i32) {
+            self.reinforced.push((side, share));
         }
         fn raise_rank(&mut self, thing: Option<u32>) -> bool {
             let raised = thing.is_some() && self.ranks < 3;
@@ -2095,6 +2107,21 @@ mod tests {
         script.run(&mut Written::default());
         let n = Value::Number;
         assert_eq!(script.variables[1..=4], [n(2), n(4), n(0), n(128)]);
+    }
+
+    #[test]
+    fn set_reinforcements_sets_a_sides_share_of_its_reinforcements() {
+        use Token::Function as F;
+        // SetReinforcements(GetEnemySide(),60), as ATP1D12GN has it.
+        let lines = vec![vec![
+            F(SET_REINFORCEMENTS),
+            text("("),
+            F(GET_ENEMY_SIDE),
+            text("(),60)"),
+        ]];
+        let mut battle = Written::default();
+        Script::new(&lines).run(&mut battle);
+        assert_eq!(battle.reinforced, [(SOMEONE_SIDE, 60)]);
     }
 
     #[test]

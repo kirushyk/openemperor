@@ -205,6 +205,13 @@ pub fn chat_line(line: usize, height: f32) -> (f32, f32) {
     (MARGIN * s, (MARGIN + 12.0 + line as f32 * 26.0) * s)
 }
 
+/// Where the time to the next reinforcements stands, its middle and its foot: halfway across
+/// the stretch of the screen GAME.EXE writes it in, from 26% of its width to 86%, and eight
+/// pixels up from its foot (0x4b7d84).
+pub fn reinforcement_timer(width: f32, height: f32) -> (f32, f32) {
+    ((0.26 + 0.86) / 2.0 * width, height - 8.0 * ui_scale(height))
+}
+
 /// How far down the screen the open console reaches: its upper half.
 pub fn console_bottom(height: f32) -> f32 {
     height / 2.0

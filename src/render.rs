@@ -5144,6 +5144,10 @@ fn draw_chat(canvas: &mut Canvas, game: &Game) {
         );
         canvas.text_left(text, x, cy, px, TEXT);
     }
+    if let Some(text) = game.reinforcement_timer_text() {
+        let (cx, cy) = hud::reinforcement_timer(game.width, game.height);
+        canvas.text_centered(&text, cx, cy - font::CAP_HEIGHT * px / 2.0, px, TEXT);
+    }
 }
 
 /// Everyone in this battle, in a window the battlefield shows through.

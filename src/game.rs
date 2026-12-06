@@ -588,6 +588,9 @@ pub enum Speech {
     SuperweaponIncoming(Superweapon),
     WormSign,
     WormAttack,
+    /// The player's reinforcements are on their way, and are here.
+    ReinforcementsApproaching,
+    ReinforcementsArrived,
     Victory,
     Defeat,
 }
@@ -2436,13 +2439,14 @@ impl mission::Battle for Game {
     fn say(&mut self, line: u16) {
         self.mission_lines.push(line);
         if let Some(text) = crate::sounds::mission_text(line) {
-            let (width, px) = (
-                hud::chat_width(self.width, self.height),
-                hud::chat_text_px(self.height),
-            );
-            for row in crate::font::wrapped(text, width, px) {
-                self.post_chat(row);
-            }
+            self.post_wrapped(text);
+        }
+    }
+
+    fn set_reinforcements(&mut self, side: i32, share: i32) {
+        let owner = self.side_owner(side).map(|(owner, _)| owner);
+        if let Some(reinforcements) = owner.and_then(|o| self.reinforcements.get_mut(o)) {
+            reinforcements.share = share;
         }
     }
 
@@ -3280,6 +3284,8 @@ pub struct Game {
     /// Where the player's side and the enemy's start a battle for a territory, as GAME.EXE
     /// places them; none in other battles, whose sides start on the map's places for bases.
     side_starts: [Option<(f32, f32)>; 2],
+    /// Each side's reinforcements in a battle for a territory, by owner; none in other battles.
+    reinforcements: Vec<Reinforcements>,
     /// Each opponent's plan for its base and its army, in owner order from 1.
     strategies: Vec<Strategy>,
     pub combat: Combat,
@@ -3455,6 +3461,7 @@ impl Game {
             placing_press: None,
             home: (0.0, 0.0),
             side_starts: [None; 2],
+            reinforcements: Vec::new(),
             strategies: Vec::new(),
             combat: Combat::default(),
             aiming_strike: false,
@@ -4207,6 +4214,97 @@ impl Game {
             self.cash_due[owner] = due;
             self.money[owner] += cash;
         }
+    }
+
+    /// Brings each side's reinforcements as they come, and tells the player of theirs as
+    /// GAME.EXE does, by the territory they come from: spoken and written as they approach
+    /// and as they arrive (0x522e4a, 0x522ee7).
+    fn reinforce(&mut self, dt: f32) {
+        let ticks = |time: f32| (time * units::UPDATES_PER_SECOND) as i32;
+        let (before, now) = (ticks(self.battle_time - dt), ticks(self.battle_time));
+        for owner in 0..self.reinforcements.len() {
+            let done = self.reinforcements[owner].advance(before, now, &mut self.opponent_random);
+            for reinforcing in done {
+                let (speech, text, from) = match reinforcing {
+                    Reinforcing::Approaching(from) => (
+                        Speech::ReinforcementsApproaching,
+                        campaign::ReinforcementText::Approaching,
+                        from,
+                    ),
+                    Reinforcing::Arrived(from, worth) => {
+                        self.bring_reinforcements(owner, worth);
+                        (
+                            Speech::ReinforcementsArrived,
+                            campaign::ReinforcementText::Arrived,
+                            from,
+                        )
+                    }
+                };
+                if owner == 0 {
+                    self.announce(speech);
+                    let name = campaign::territory_name(from);
+                    if let Some(text) = campaign::reinforcement_text(text, &name) {
+                        self.post_wrapped(&text);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Brings a side reinforcements worth so much, bought as its starting forces are, and
+    /// sends them home (0x522fd0): the player's come in where the player started, at the
+    /// entrance from the territory the attack came from, and drive to the player's base; the
+    /// enemy's at the entrance nearest where it started, and drive there.
+    fn bring_reinforcements(&mut self, owner: usize, worth: i32) {
+        let terrain = battlefield::terrain(self.battle_map);
+        let start =
+            self.side_starts[owner].unwrap_or_else(|| mission::Battle::base(self, owner as i32));
+        let distance = |&(x, z): &(f32, f32)| (x - start.0).hypot(z - start.1);
+        let nearest = terrain
+            .entrances()
+            .iter()
+            .copied()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        let (at, home) = if owner == 0 {
+            (start, self.home)
+        } else {
+            (nearest.unwrap_or(start), start)
+        };
+        let color = self
+            .stats_rows()
+            .get(owner)
+            .map_or(TeamColor::Yellow, |row| row.color);
+        let Reinforcements { house, tech, .. } = self.reinforcements[owner];
+        for thing in units::starting_units(house, tech, worth, &mut self.opponent_random) {
+            let anchor = (false, None, units::Anchor::Nearest);
+            let id = self.next_unit_id;
+            if units::put(
+                &mut self.units,
+                terrain,
+                at,
+                thing,
+                (owner, color),
+                anchor,
+                id,
+            )
+            .is_some()
+            {
+                self.next_unit_id += 1;
+                if let Some(index) = self.units.iter().position(|u| u.id == id) {
+                    units::send_to_spot(&mut self.units, index, home, terrain);
+                }
+            }
+        }
+    }
+
+    /// The time to the player's next reinforcements, as GAME.EXE writes it at the foot of the
+    /// screen in a battle for a territory (0x4b7d00): minutes and seconds.
+    pub fn reinforcement_timer_text(&self) -> Option<String> {
+        let due = self.reinforcements.first()?.next()?;
+        let now = (self.battle_time * units::UPDATES_PER_SECOND) as i32;
+        let seconds = (due - now).max(0) / units::UPDATES_PER_SECOND as i32;
+        let left = format!("{}:{:02}", seconds / 60, seconds % 60);
+        campaign::reinforcement_text(campaign::ReinforcementText::Timer, &left)
     }
 
     /// How long a side takes to make things and what it pays: the player at the rules' own
@@ -5551,6 +5649,17 @@ impl Game {
     }
 
     /// Posts a message, scrolling out the oldest if the chat is full.
+    /// Writes a message in the chat, over as many lines as it takes.
+    fn post_wrapped(&mut self, text: &str) {
+        let (width, px) = (
+            hud::chat_width(self.width, self.height),
+            hud::chat_text_px(self.height),
+        );
+        for row in crate::font::wrapped(text, width, px) {
+            self.post_chat(row);
+        }
+    }
+
     fn post_chat(&mut self, text: String) {
         self.chat.push(ChatLine {
             text,
@@ -6014,6 +6123,8 @@ impl Game {
         let tech = campaign.tech;
         let from = campaign.attacked_from(mission);
         let kept = enemy.map_or_else(Vec::new, |enemy| campaign.kept(mission, enemy));
+        let reinforced_from =
+            enemy.map(|enemy| [house, enemy].map(|h| campaign.reinforced_from(mission, h)));
         self.mission = Some(mission);
         self.briefing = None;
         self.start_battle(map, Some(house), BattleKind::Campaign);
@@ -6039,6 +6150,13 @@ impl Game {
                 let near = kept.first().map(|kept| kept.at);
                 self.side_starts = [terrain.player_start(from), terrain.computer_start(near)];
                 self.add_starting_forces(tech, [house, enemy]);
+                let tech = (tech + 1).min(MOST_TECH);
+                let from = reinforced_from.unwrap_or_default();
+                self.reinforcements = [house, enemy]
+                    .iter()
+                    .zip(&from)
+                    .map(|(&h, from)| Reinforcements::new(h, tech, from, &mut self.opponent_random))
+                    .collect();
             }
             self.run_first_script(lines);
             // Put back after the script's first run, so as not to stand where it builds.
@@ -6416,6 +6534,7 @@ impl Game {
         self.faction = faction;
         self.battle_kind = kind;
         self.side_starts = [None; 2];
+        self.reinforcements.clear();
         self.outcome = None;
         self.outcome_elapsed = 0.0;
         self.killed = Casualties::default();
@@ -7068,6 +7187,7 @@ impl Game {
         }
         self.combat.stir_tornados(terrain, dt);
         self.deliver_cash();
+        self.reinforce(dt);
         self.worms.feel_bodies(&self.units);
         let news = self.worms.advance(&mut self.units, terrain, dt);
         self.worms
@@ -8020,6 +8140,98 @@ fn cash_delivery(due: Option<f32>, now: f32, random: &mut u32) -> (Option<f32>, 
     }
 }
 
+/// The rules' reinforcements: what the first a side gets is worth and what each after is, the
+/// ticks between those from a territory, with up to so many more by chance, and how many ticks
+/// ahead their coming is told.
+const UNIT_VALUE_INITIAL_REINFORCEMENTS: i32 = 20;
+const UNIT_VALUE_SUBSEQUENT_REINFORCEMENTS: i32 = 10;
+const TICKS_BETWEEN_REINFORCEMENTS: u32 = 6600;
+const TICKS_BETWEEN_REINFORCEMENTS_VARIATION: u32 = 600;
+const TICKS_BEFORE_REINFORCEMENTS_FOR_MESSAGE: i32 = 100;
+/// When the first from a territory come, past the message's ticks: so many ticks, with up to
+/// so many more by chance (0x522cee); and up to how many more by chance each later one comes
+/// (0x522f5e).
+const FIRST_REINFORCEMENTS: i32 = 5250;
+const FIRST_REINFORCEMENTS_VARIATION: u32 = 1500;
+const LATER_REINFORCEMENTS_VARIATION: u32 = 100;
+
+/// A side's reinforcements in a battle for a territory, as GAME.EXE's CReinforcements keeps
+/// them (0x522bf0, 0x522d40): they come from each territory next to it that the side's house
+/// holds, each on its own time, the first worth the rules' `UnitValueInitialReinforcements`
+/// and every later one `UnitValueSubsequentReinforcements`, as a share in hundredths that a
+/// script's `SetReinforcements` sets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reinforcements {
+    /// The house they are of, and the tech level they are bought up to.
+    house: Faction,
+    tech: u32,
+    worth: i32,
+    share: i32,
+    /// Each territory they come from, the tick the next from it come and the ticks between.
+    streams: Vec<(usize, i32, i32)>,
+}
+
+/// What a side's reinforcements do as the battle goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reinforcing {
+    /// Those from a territory are about to come.
+    Approaching(usize),
+    /// Those from a territory have come, worth so much.
+    Arrived(usize, i32),
+}
+
+impl Reinforcements {
+    fn new(house: Faction, tech: u32, from: &[usize], random: &mut u32) -> Self {
+        let mut chance = |up_to: u32| (battlefield::xorshift(random) % up_to) as i32;
+        let streams = from
+            .iter()
+            .map(|&territory| {
+                let every = TICKS_BETWEEN_REINFORCEMENTS as i32
+                    + chance(TICKS_BETWEEN_REINFORCEMENTS_VARIATION);
+                let first = FIRST_REINFORCEMENTS
+                    + chance(FIRST_REINFORCEMENTS_VARIATION)
+                    + TICKS_BEFORE_REINFORCEMENTS_FOR_MESSAGE;
+                (territory, first, every)
+            })
+            .collect();
+        Reinforcements {
+            house,
+            tech,
+            worth: UNIT_VALUE_INITIAL_REINFORCEMENTS,
+            share: 100,
+            streams,
+        }
+    }
+
+    /// What they do from the tick after `before` to `now`: those due the message's ticks
+    /// ahead approach, and those due come, the next from that territory set the ticks between
+    /// and a little more on, and worth less.
+    fn advance(&mut self, before: i32, now: i32, random: &mut u32) -> Vec<Reinforcing> {
+        let mut done = Vec::new();
+        for (territory, due, every) in &mut self.streams {
+            let told = *due - TICKS_BEFORE_REINFORCEMENTS_FOR_MESSAGE;
+            if before < told && told <= now {
+                done.push(Reinforcing::Approaching(*territory));
+            }
+            if *due <= now {
+                done.push(Reinforcing::Arrived(
+                    *territory,
+                    self.share * self.worth / 100,
+                ));
+                let later = battlefield::xorshift(random) % LATER_REINFORCEMENTS_VARIATION;
+                *due += *every + later as i32;
+                self.worth = UNIT_VALUE_SUBSEQUENT_REINFORCEMENTS;
+            }
+        }
+        done
+    }
+
+    /// The tick the next come, from whichever territory.
+    fn next(&self) -> Option<i32> {
+        self.streams.iter().map(|&(_, due, _)| due).min()
+    }
+}
+
 /// The fields of the game, each either one a battle is made of, which a saved battle holds in
 /// this order, or not: so that a field added to the game must be put in one or the other.
 macro_rules! battle_state {
@@ -8054,7 +8266,7 @@ battle_state! {
         routes, market, health_seen, was_short_of_power, constructing_seen, retreat_armed,
         recharges, control_groups, next_unit_id, build_tab, money, refineries_served,
         short_of_harvesters, crates, crate_wait, crate_random, chat, reported_defeated, fog,
-        battle_time, cash_due, side_starts,
+        battle_time, cash_due, side_starts, reinforcements,
     ],
     not: [
         screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
@@ -8328,6 +8540,7 @@ crate::save::saved! {
     struct Opponent { kind, faction, allies, color }
     struct SkirmishConfig { commander, faction, color, allies, opponents, map, difficulty, ai_players, money, units, superweapons, prebuilt_base, living_world, crates, fog_of_war }
     enum BattleKind { Tutorial, Skirmish, Campaign }
+    struct Reinforcements { house, tech, worth, share, streams }
     enum Outcome { Victory, Defeat }
     struct Casualties { infantry, vehicles, aircraft, buildings }
     enum Site { Idle, Building(a, b), Ready(a), Placing(a) }
@@ -10108,6 +10321,106 @@ mod tests {
         );
         assert!(game.units.iter().any(|u| u.owner == 1));
         assert_eq!(mission::Battle::base(&game, 0), player);
+    }
+
+    #[test]
+    fn reinforcements_come_from_each_territory_on_the_rules_time_worth_the_rules_values() {
+        let mut random = 9;
+        let mut reinforcements = Reinforcements::new(Faction::Atreides, 3, &[4, 7], &mut random);
+        for &(_, due, every) in &reinforcements.streams {
+            assert!((5350..6850).contains(&due), "first at {due}");
+            assert!((6600..7200).contains(&every), "every {every}");
+        }
+        // Tick by tick, for long enough that each territory's come three times.
+        let mut done = Vec::new();
+        for tick in 1..=22_000 {
+            let now = reinforcements.advance(tick - 1, tick, &mut random);
+            done.extend(now.into_iter().map(|reinforcing| (tick, reinforcing)));
+        }
+        for territory in [4, 7] {
+            let told: Vec<i32> = done
+                .iter()
+                .filter(|&&(_, r)| r == Reinforcing::Approaching(territory))
+                .map(|&(tick, _)| tick)
+                .collect();
+            let came: Vec<i32> = done
+                .iter()
+                .filter(|&&(_, r)| matches!(r, Reinforcing::Arrived(t, _) if t == territory))
+                .map(|&(tick, _)| tick)
+                .collect();
+            assert_eq!(came.len(), 3, "{territory}");
+            let ahead: Vec<i32> = told.iter().zip(&came).map(|(t, c)| c - t).collect();
+            assert_eq!(ahead, [100; 3], "told a hundred ticks ahead");
+            for pair in came.windows(2) {
+                assert!((6600..7300).contains(&(pair[1] - pair[0])), "{pair:?}");
+            }
+        }
+        let worths: Vec<i32> = done
+            .iter()
+            .filter_map(|&(_, r)| match r {
+                Reinforcing::Arrived(_, worth) => Some(worth),
+                Reinforcing::Approaching(_) => None,
+            })
+            .collect();
+        assert_eq!(worths, [20, 10, 10, 10, 10, 10], "the first worth more");
+        // A script's share scales them; a long step still brings them, told first.
+        reinforcements.share = 60;
+        let due = reinforcements.next().unwrap();
+        let now = reinforcements.advance(due - 200, due, &mut random);
+        assert!(
+            matches!(now[..], [Reinforcing::Approaching(t), Reinforcing::Arrived(u, 6)] if t == u)
+        );
+    }
+
+    #[test]
+    fn a_territorys_battle_brings_each_side_reinforcements_tells_the_player_and_times_them() {
+        let mut game = Game::new(1280.0, 800.0);
+        assert!(game.play_mission("ORP3D30TL"));
+        assert_eq!(game.reinforcements.len(), 2, "each side has its own");
+        game.side_starts = [Some((900.0, 3000.0)), Some((3000.0, 900.0))];
+        game.reinforcements = [Faction::Ordos, Faction::Harkonnen]
+            .map(|house| Reinforcements::new(house, 3, &[13], &mut 5))
+            .to_vec();
+        mission::Battle::set_reinforcements(&mut game, mission::SOMEONE_SIDE, 50);
+        assert_eq!(game.reinforcements[1].share, 50);
+        assert_eq!(game.reinforcements[0].share, 100);
+        let due = game.reinforcements[0].next().unwrap();
+        game.battle_time = 0.0;
+        let left = due / units::UPDATES_PER_SECOND as i32;
+        assert_eq!(
+            game.reinforcement_timer_text(),
+            Some(format!(
+                "Next reinforcements arrive in {}:{:02}",
+                left / 60,
+                left % 60
+            ))
+        );
+        let count = |game: &Game, owner| {
+            let theirs = game.units.iter().filter(|u| u.alive && u.owner == owner);
+            theirs.filter(|u| !u.kind.is_building()).count()
+        };
+        let before = [count(&game, 0), count(&game, 1)];
+        game.speeches.clear();
+        game.chat.clear();
+        let dt = due as f32 / units::UPDATES_PER_SECOND;
+        game.battle_time = dt;
+        game.reinforce(dt);
+        assert!(count(&game, 0) > before[0], "the player's came");
+        assert!(count(&game, 1) > before[1], "the enemy's came");
+        assert_eq!(
+            game.speeches,
+            [
+                Speech::ReinforcementsApproaching,
+                Speech::ReinforcementsArrived
+            ]
+        );
+        let from = campaign::territory_name(13);
+        let arrived = format!("Mentat: Reinforcements have arrived from {from}");
+        assert!(game.chat.iter().any(|line| line.text == arrived));
+        assert!(
+            game.reinforcement_timer_text().is_some(),
+            "the next is timed"
+        );
     }
 
     #[test]

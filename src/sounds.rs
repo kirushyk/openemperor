@@ -279,6 +279,9 @@ fn spoken_name(speech: Speech, house: Faction) -> &'static str {
         (Speech::SuperweaponIncoming(HkDeathHand), Ordos) => "ui-g072",
         (Speech::WormSign, _) => "ui-g096",
         (Speech::WormAttack, _) => "ui-g098",
+        // `ReinforceApp`, and "Reinforcements have arrived".
+        (Speech::ReinforcementsApproaching, _) => "ui-g158",
+        (Speech::ReinforcementsArrived, _) => "ui-g160",
         (Speech::Victory, _) => "ui-g488",
         (Speech::Defeat, _) => "ui-g490",
     }
@@ -649,6 +652,8 @@ mod tests {
             Speech::SuperweaponIncoming(Superweapon::AtHawkWeapon),
             Speech::SuperweaponIncoming(Superweapon::HkDeathHand),
             Speech::SuperweaponIncoming(Superweapon::OrBeamWeapon),
+            Speech::ReinforcementsApproaching,
+            Speech::ReinforcementsArrived,
             Speech::Victory,
             Speech::Defeat,
         ];

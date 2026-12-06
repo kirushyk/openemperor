@@ -59,6 +59,9 @@ const SECTION_END: &str = "[END]";
 const SPOKEN: &str = "UISPOKEN.TXT";
 /// The key of the sidebar hint that tells the player units can be given to the other.
 const GIFT_HINT: &str = "Gifthint";
+/// The keys of what the game writes of reinforcements: that they approach and that they have
+/// arrived from a territory, and the time to the next.
+const REINFORCEMENT_TEXTS: [&str; 3] = ["ReinforceAppNew", "ReinforceArrNew", "ReinforcementTimer"];
 /// The part of the campaign screen that is the map of Arrakis, and what the names of a
 /// territory's shape and of its rim start with, followed by its number.
 const MAP: &str = "~~1map#";
@@ -166,6 +169,8 @@ pub struct Data {
     object_tips: Vec<String>,
     /// The hint a script shows with `GiftingMessage`: the game's text's `Gifthint`.
     gift_hint: Option<String>,
+    /// What the game writes of reinforcements, by `ReinforcementText`.
+    reinforcement_texts: [Option<String>; 3],
     /// The scripts of the battles for territories, by name without `.tok`, such as
     /// `ATP1D7FR`: the house, the phase, an attack (`M`) or a defence (`D`), the territory's
     /// number, then whom the battle is with.
@@ -269,6 +274,7 @@ fn read(disc: &Path) -> Option<Data> {
         kinds,
         object_tips: object_tips(&texts),
         gift_hint: named(GIFT_HINT),
+        reinforcement_texts: REINFORCEMENT_TEXTS.map(named),
         mission_scripts,
     })
 }
@@ -473,6 +479,31 @@ pub fn object_tip(tip: u16) -> Option<&'static str> {
         .object_tips
         .get(usize::from(tip))
         .map(String::as_str)
+}
+
+/// What the game writes of reinforcements.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReinforcementText {
+    /// "Mentat: Reinforcements are approaching from %s", a territory's name.
+    Approaching,
+    /// "Mentat: Reinforcements have arrived from %s".
+    Arrived,
+    /// "Next reinforcements arrive in %s", minutes and seconds.
+    Timer,
+}
+
+/// What the game writes of reinforcements, with this in place of its `%s`, if the disc's
+/// text has it.
+pub fn reinforcement_text(text: ReinforcementText, with: &str) -> Option<String> {
+    let written = data()?.reinforcement_texts[text as usize].as_deref()?;
+    Some(written.replacen("%s", with, 1))
+}
+
+/// What a territory is called.
+pub fn territory_name(at: usize) -> String {
+    data()
+        .and_then(|data| data.territories.get(at))
+        .map_or_else(String::new, |territory| territory.name.clone())
 }
 
 /// The hint that units can be given to the other player, if the disc's text has it.
@@ -933,6 +964,19 @@ impl Campaign {
             .find(|&n| self.owners.get(n) == Some(&attacker))
     }
 
+    /// The territories a house's reinforcements come from in a battle for a territory: those
+    /// next to it that the house holds, as GAME.EXE lists each side's (0x492630), each sending
+    /// its own.
+    pub fn reinforced_from(&self, mission: Mission, house: Faction) -> Vec<usize> {
+        let (Mission::Attack(at) | Mission::Defend(at, _)) = mission else {
+            return Vec::new();
+        };
+        let neighbours = self.neighbours(at).iter().copied();
+        neighbours
+            .filter(|&n| self.owners.get(n) == Some(&house))
+            .collect()
+    }
+
     /// Whom the player fights in a battle.
     pub fn enemy(&self, mission: Mission) -> Faction {
         match mission {
@@ -1149,11 +1193,7 @@ impl Campaign {
 
     /// What a battle is called on its briefing.
     pub fn title(&self, mission: Mission) -> String {
-        let name = |at: usize| {
-            data()
-                .and_then(|data| data.territories.get(at))
-                .map_or_else(String::new, |territory| territory.name.clone())
-        };
+        let name = territory_name;
         match mission {
             Mission::Start => "The First Battle".to_string(),
             Mission::Attack(at) => format!("Attack {}", name(at)),
@@ -1304,6 +1344,11 @@ pub(crate) mod tests {
                 .to_vec(),
             object_tips: vec!["Assassin".to_string()],
             gift_hint: None,
+            reinforcement_texts: [
+                Some("Mentat: Reinforcements are approaching from %s".to_string()),
+                Some("Mentat: Reinforcements have arrived from %s".to_string()),
+                Some("Next reinforcements arrive in %s".to_string()),
+            ],
             // The one that fails listed first, as the disc may.
             mission_scripts: vec![
                 (
@@ -1498,6 +1543,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn each_side_is_reinforced_from_its_own_territories_next_to_the_battles() {
+        let campaign = on_the_map(Faction::Atreides);
+        let attack = Mission::Attack(8);
+        for house in [Faction::Atreides, Faction::Harkonnen] {
+            let from = campaign.reinforced_from(attack, house);
+            let neighbours = campaign.neighbours(8).iter().copied();
+            let expected: Vec<usize> = neighbours
+                .filter(|&n| campaign.owners[n] == house)
+                .collect();
+            assert_eq!(from, expected, "{house:?}");
+        }
+        assert!(
+            campaign
+                .reinforced_from(attack, Faction::Atreides)
+                .contains(&13)
+        );
+        assert!(
+            campaign
+                .reinforced_from(Mission::Start, Faction::Atreides)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn a_territory_keeps_what_stood_after_its_last_battle_by_house_and_saves_it() {
         let mut campaign = on_the_map(Faction::Atreides);
         let kept = |house, x| Kept {
@@ -1658,6 +1727,10 @@ pub(crate) mod tests {
         assert_eq!(
             data.gift_hint.as_deref(),
             Some("You are able to give units to the other player using a keyboard shortcut.")
+        );
+        assert_eq!(
+            data.reinforcement_texts[ReinforcementText::Timer as usize].as_deref(),
+            Some("Next reinforcements arrive in %s")
         );
         let arrakis = &data.territories[..ARRAKIS];
         for house in [Faction::Atreides, Faction::Harkonnen, Faction::Ordos] {

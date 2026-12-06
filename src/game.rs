@@ -3972,9 +3972,11 @@ impl Game {
 
     /// Whether the player has a building of this role that could be upgraded now.
     pub fn can_upgrade(&self, role: Role) -> bool {
-        self.units
-            .iter()
-            .any(|u| u.owner == 0 && u.role == role && u.can_be_upgraded())
+        role.upgrade_tech_level(self.faction_of(0)) <= self.tech()
+            && self
+                .units
+                .iter()
+                .any(|u| u.owner == 0 && u.role == role && u.can_be_upgraded())
     }
 
     /// How far along the upgrade of the player's building of this role is, from 0 to 1, if
@@ -4629,10 +4631,24 @@ impl Game {
     /// Whether the player has a building of this house that can make this role now, with
     /// what it needs standing.
     pub fn can_produce_of(&self, role: Role, house: Faction) -> bool {
-        self.units
-            .iter()
-            .any(|u| u.owner == 0 && u.house == house && u.can_make(role))
+        role.tech_level(house) <= self.tech()
+            && self
+                .units
+                .iter()
+                .any(|u| u.owner == 0 && u.house == house && u.can_make(role))
             && role.needs().is_none_or(|needed| self.has_standing(needed))
+    }
+
+    /// The tech level the player's side is at, which what it can make and upgrade waits for:
+    /// in a campaign's battle one above the campaign's, as each side's starting forces and
+    /// reinforcements are; elsewhere the highest.
+    pub fn tech(&self) -> u32 {
+        match &self.campaign {
+            Some(campaign) if self.battle_kind == BattleKind::Campaign => {
+                (campaign.tech + 1).min(MOST_TECH)
+            }
+            _ => MOST_TECH,
+        }
     }
 
     /// Whether the player has a building of this role up and standing.
@@ -11418,6 +11434,54 @@ mod tests {
     /// Whether a build menu shows what makes this now.
     fn offers(game: &Game, tab: BuildTab, role: Role) -> bool {
         game.menu(tab).contains(&Entry::Make(role))
+    }
+
+    #[test]
+    fn a_campaigns_battle_offers_only_what_its_tech_level_has_brought() {
+        let mut game = in_battle();
+        assert_eq!(game.tech(), MOST_TECH, "a skirmish has everything");
+        assert!(offers(&game, BuildTab::Infantry, Role::AtSniper));
+        // Its yard not yet upgraded.
+        for unit in &mut game.units {
+            if unit.owner == 0 && unit.role == Role::Mcv {
+                unit.upgrades = 0;
+            }
+        }
+        assert!(game.can_upgrade(Role::Mcv));
+        game.campaign = Some(Campaign::new(Faction::Atreides, 1));
+        game.battle_kind = BattleKind::Campaign;
+        assert_eq!(game.tech(), 1, "one above the campaign's");
+        for role in [Role::Windtrap, Role::Barracks, Role::Refinery, Role::Wall] {
+            assert!(offers(&game, BuildTab::Buildings, role), "{role:?}");
+        }
+        for role in [
+            Role::Factory,
+            Role::Starport,
+            Role::Palace(Faction::Atreides),
+        ] {
+            assert!(!offers(&game, BuildTab::Buildings, role), "{role:?}");
+        }
+        assert!(offers(&game, BuildTab::Infantry, Role::AtInfantry));
+        assert!(!offers(&game, BuildTab::Infantry, Role::AtSniper));
+        assert!(!offers(&game, BuildTab::Vehicles, Role::Harvester));
+        assert!(
+            !game.can_upgrade(Role::Mcv),
+            "the yard's upgrade waits for 4"
+        );
+
+        game.campaign.as_mut().unwrap().tech = 2;
+        assert!(offers(&game, BuildTab::Infantry, Role::AtSniper));
+        assert!(offers(&game, BuildTab::Vehicles, Role::Harvester));
+        assert!(!offers(&game, BuildTab::Vehicles, Role::AtMinotaurus));
+        assert!(!game.can_upgrade(Role::Mcv));
+        game.campaign.as_mut().unwrap().tech = 3;
+        assert!(game.can_upgrade(Role::Mcv));
+        game.campaign.as_mut().unwrap().tech = 7;
+        assert!(offers(
+            &game,
+            BuildTab::Buildings,
+            Role::Palace(Faction::Atreides)
+        ));
     }
 
     #[test]

@@ -2370,13 +2370,7 @@ impl Role {
             if let Some(&(_, figures)) = found.iter().find(|(of, _)| *of == (self, house)) {
                 return figures;
             }
-            let section = match self {
-                Role::Mcv => "MCV".to_string(),
-                Role::Windtrap => house_letters(house).to_string() + "SmWindtrap",
-                Role::Civilian(Gender::Male) => "INMaleCiv".to_string(),
-                Role::Civilian(Gender::Female) => "INFemaleCiv".to_string(),
-                _ => self.rules_section(house),
-            };
+            let section = self.figures_section(house);
             let bare = section.get(2..).unwrap_or_default();
             let named = |name: &str| {
                 FIGURES
@@ -2394,6 +2388,39 @@ impl Role {
             found.push(((self, house), figures));
             figures
         })
+    }
+
+    /// The section of the rules its figures are in: its own, the MCV's and not its yard's, the
+    /// small windtrap's for the windtrap, and a civilian's its gender's.
+    fn figures_section(self, house: Faction) -> String {
+        match self {
+            Role::Mcv => "MCV".to_string(),
+            Role::Windtrap => house_letters(house).to_string() + "SmWindtrap",
+            Role::Civilian(Gender::Male) => "INMaleCiv".to_string(),
+            Role::Civilian(Gender::Female) => "INFemaleCiv".to_string(),
+            _ => self.rules_section(house),
+        }
+    }
+
+    /// The campaign's tech level from which one of this house's can be made, its rules'
+    /// `TechLevel`, by the section its figures are in; what the rules give none, from the
+    /// first.
+    pub fn tech_level(self, house: Faction) -> u32 {
+        tech_levels(&self.figures_section(house)).map_or(0, |(tech, _)| tech)
+    }
+
+    /// The campaign's tech level from which a building of this house's can be upgraded, its
+    /// rules' `UpgradeTechLevel`: the construction yard's for the yard, the refinery dock's for
+    /// a refinery's further pad. What the rules give none, from the first.
+    pub fn upgrade_tech_level(self, house: Faction) -> u32 {
+        let section = match self {
+            Role::Refinery => house_letters(house).to_string() + "RefineryDock",
+            Role::Mcv => self.rules_section(house),
+            _ => self.figures_section(house),
+        };
+        tech_levels(&section)
+            .and_then(|(_, upgrade)| upgrade)
+            .unwrap_or(0)
     }
 
     /// What else its builder must have standing besides a construction yard, as the original's
@@ -3738,6 +3765,129 @@ const FIGURES: [(&str, Option<i32>, Option<u32>, Option<u32>); 106] = [
     ("TLLeech", Some(800), Some(1000), Some(589)),
     ("WormRider", Some(150), Some(10000), None),
 ];
+
+/// The rules' `TechLevel` and `UpgradeTechLevel` of every kind of ours that gives one, by the
+/// name of its section, read as `FIGURES` are; the construction yards' and refinery docks'
+/// for their upgrades.
+#[rustfmt::skip]
+const TECH_LEVELS: [(&str, u32, Option<u32>); 104] = [
+    ("ATADP", 6, None),
+    ("ATADVCarryall", 6, None),
+    ("ATAPC", 4, None),
+    ("ATBarracks", 1, Some(3)),
+    ("ATConYard", 0, Some(4)),
+    ("ATEngineer", 3, None),
+    ("ATFactory", 2, Some(4)),
+    ("ATHanger", 5, Some(5)),
+    ("ATHelipad", 5, None),
+    ("ATInfantry", 1, None),
+    ("ATKindjal", 4, None),
+    ("ATMinotaurus", 5, None),
+    ("ATMongoose", 3, None),
+    ("ATOrni", 5, None),
+    ("ATOutpost", 1, None),
+    ("ATPalace", 8, None),
+    ("ATPillBox", 2, None),
+    ("ATRefinery", 1, None),
+    ("ATRefineryDock", 3, Some(3)),
+    ("ATRepairUnit", 5, None),
+    ("ATRocketTurret", 4, None),
+    ("ATScout", 1, None),
+    ("ATSmWindtrap", 1, None),
+    ("ATSniper", 2, None),
+    ("ATSonicTank", 7, None),
+    ("ATStarport", 7, None),
+    ("ATTrike", 2, None),
+    ("ATWall", 1, None),
+    ("Carryall", 5, None),
+    ("FRADVFremen", 5, None),
+    ("FRCamp", 3, Some(5)),
+    ("FRFremen", 3, None),
+    ("GUMaker", 4, None),
+    ("GUNIABTank", 5, None),
+    ("GUPalace", 4, Some(5)),
+    ("HKADP", 6, None),
+    ("HKADVCarryall", 6, None),
+    ("HKAssault", 3, None),
+    ("HKBarracks", 1, Some(3)),
+    ("HKBuzzsaw", 2, None),
+    ("HKConYard", 0, Some(4)),
+    ("HKDevastator", 7, None),
+    ("HKEngineer", 3, None),
+    ("HKFactory", 2, Some(4)),
+    ("HKFlame", 4, None),
+    ("HKFlameTurret", 2, None),
+    ("HKFlamer", 4, None),
+    ("HKGeneral", 1, None),
+    ("HKGunTurret", 4, None),
+    ("HKGunship", 5, None),
+    ("HKHanger", 5, Some(5)),
+    ("HKHelipad", 5, None),
+    ("HKInkVine", 5, None),
+    ("HKLightInf", 1, None),
+    ("HKMissile", 5, None),
+    ("HKOutpost", 1, None),
+    ("HKPalace", 8, None),
+    ("HKRefinery", 1, None),
+    ("HKRefineryDock", 3, Some(3)),
+    ("HKScout", 1, None),
+    ("HKSmWindtrap", 1, None),
+    ("HKStarport", 7, None),
+    ("HKTrooper", 2, None),
+    ("HKWall", 1, None),
+    ("Harvester", 2, None),
+    ("IMADVSardaukar", 5, None),
+    ("IMBarracks", 3, Some(5)),
+    ("IMSardaukar", 3, None),
+    ("INFemaleCiv", 1, None),
+    ("INMaleCiv", 1, None),
+    ("IXInfiltrator", 4, None),
+    ("IXProjector", 5, None),
+    ("IXResCentre", 4, Some(5)),
+    ("MCV", 2, None),
+    ("ORAATrooper", 2, None),
+    ("ORADP", 6, None),
+    ("ORADVCarryall", 6, None),
+    ("ORAPC", 4, None),
+    ("ORBarracks", 1, Some(3)),
+    ("ORChemical", 1, None),
+    ("ORConYard", 0, Some(4)),
+    ("ORDeviator", 7, None),
+    ("ORDustScout", 2, None),
+    ("OREITS", 5, None),
+    ("OREngineer", 3, None),
+    ("ORFactory", 2, Some(4)),
+    ("ORGasTurret", 2, None),
+    ("ORHanger", 5, Some(5)),
+    ("ORKobra", 5, None),
+    ("ORLaserTank", 3, None),
+    ("ORMortar", 4, None),
+    ("OROutpost", 1, None),
+    ("ORPalace", 8, None),
+    ("ORPopUpTurret", 4, None),
+    ("ORRefinery", 1, None),
+    ("ORRefineryDock", 3, Some(3)),
+    ("ORSaboteur", 5, None),
+    ("ORScout", 1, None),
+    ("ORSmWindtrap", 1, None),
+    ("ORStarport", 7, None),
+    ("ORWall", 1, None),
+    ("TLContaminator", 3, None),
+    ("TLFleshVat", 4, Some(5)),
+    ("TLLeech", 5, None),
+];
+
+/// A section's `TechLevel` and `UpgradeTechLevel` in `TECH_LEVELS`, by its own name or, for
+/// what every house shares, its name without a house's letters.
+fn tech_levels(section: &str) -> Option<(u32, Option<u32>)> {
+    let named = |name: &str| {
+        TECH_LEVELS
+            .iter()
+            .find(|(of, ..)| of.eq_ignore_ascii_case(name))
+            .map(|&(_, tech, upgrade)| (tech, upgrade))
+    };
+    named(section).or_else(|| named(section.get(2..)?))
+}
 
 /// The rules' `Debris` of every kind of ours that has one, by the rules' name for it.
 const DEBRIS: [(&str, Debris); 184] = [

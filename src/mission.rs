@@ -150,7 +150,9 @@ const SIDE_ATTRACTS_WORMS: u16 = 80;
 const SIDE_REPELS_WORMS: u16 = 81;
 /// A worm comes up out of the sand at a place and swallows what stands round it.
 const FORCE_WORM_STRIKE: u16 = 82;
-/// Ends the battle, won if given true and lost if false.
+/// Whether the mission's objective is met, which GAME.EXE keeps with the mission and picks
+/// its debriefing by (0x4f3191, 0x4921b9); the battle goes on, and is won or lost by who is
+/// left or by `EndGameWin` and `EndGameLose`, which the scripts call after it to end it.
 const MISSION_OUTCOME: u16 = 83;
 /// The tutorial is over, and done.
 const END_GAME_WIN: u16 = 84;
@@ -682,7 +684,8 @@ impl Script {
                     AT_MOST => truth(left.number() <= right.number()),
                     AND => truth(left.number() != 0 && right.number() != 0),
                     OR => truth(left.number() != 0 || right.number() != 0),
-                    _ => Value::Number(left.number() + right.number()),
+                    // As 32-bit sums do in the original: past the most, round to the least.
+                    _ => Value::Number(left.number().wrapping_add(right.number())),
                 }
             }
             Expression::Call(callee, arguments) => {
@@ -805,7 +808,7 @@ impl Script {
                         }
                         Value::Number(0)
                     }
-                    Piece::Function(NEW_OBJECT_IN_APC) => match kind(1) {
+                    Piece::Keyword(NEW_OBJECT_IN_APC) => match kind(1) {
                         Some(kind) => {
                             Value::Thing(battle.bring_aboard(number(0), kind, at(2).thing()))
                         }
@@ -813,7 +816,7 @@ impl Script {
                     },
                     // AirStrike(side, place, target side, aircraft…): each comes in at the
                     // place and goes after the target side; done once none is left.
-                    Piece::Function(AIR_STRIKE) => {
+                    Piece::Keyword(AIR_STRIKE) => {
                         let (side, from) = (number(0), at(1).place());
                         for kind in (3..arguments.len()).filter_map(kind) {
                             battle.bring(side, kind, from);
@@ -821,10 +824,10 @@ impl Script {
                         battle.hunt_towards(side, number(2));
                         Value::Number(0)
                     }
-                    Piece::Function(AIR_STRIKE_DONE) => {
+                    Piece::Keyword(AIR_STRIKE_DONE) => {
                         Value::Number(i32::from(battle.left(number(0)) == 0))
                     }
-                    Piece::Function(NORMAL_CONDITION_LOSE) => {
+                    Piece::Keyword(NORMAL_CONDITION_LOSE) => {
                         Value::Number(i32::from(battle.beaten(number(0))))
                     }
                     Piece::Function(SET_REINFORCEMENTS) => {
@@ -844,14 +847,8 @@ impl Script {
                         }
                         Value::Number(0)
                     }
-                    Piece::Function(MISSION_OUTCOME) => {
-                        if arguments.is_empty() || number(0) != 0 {
-                            battle.win();
-                        } else {
-                            battle.lose();
-                        }
-                        Value::Number(0)
-                    }
+                    // Only the debriefing, which there is none of, would tell.
+                    Piece::Function(MISSION_OUTCOME) => Value::Number(0),
                     Piece::Function(SIDE_OBJECT_COUNT) => match kind(1) {
                         Some(kind) => Value::Number(battle.count(number(0), kind)),
                         None => Value::Number(0),
@@ -1253,7 +1250,10 @@ fn pieces(line: &[Token]) -> Vec<Piece> {
                 let mut number: Option<i32> = None;
                 for ch in text.chars() {
                     if let Some(digit) = ch.to_digit(10) {
-                        number = Some(number.unwrap_or(0) * 10 + digit as i32);
+                        // Too long a number stays at the most there is, as the C runtime
+                        // reads it: ATP2M13IX waits on 50000000000.
+                        let read = number.unwrap_or(0).saturating_mul(10);
+                        number = Some(read.saturating_add(digit as i32));
                         continue;
                     }
                     if let Some(n) = number.take() {
@@ -1946,11 +1946,15 @@ mod tests {
     fn a_battle_ends_won_or_lost_as_told_and_counts_a_sides_things_of_a_kind() {
         use Token::{Function as F, Keyword as K, Kind, Variable as V};
         let mut won = Written::default();
-        Script::new(&[vec![F(MISSION_OUTCOME), text("("), K(TRUE), text(")")]]).run(&mut won);
+        Script::new(&[vec![F(END_GAME_WIN), text("()")]]).run(&mut won);
         assert!(won.won && !won.lost);
-        let mut lost = Written::default();
-        Script::new(&[vec![F(MISSION_OUTCOME), text("("), K(FALSE), text(")")]]).run(&mut lost);
-        assert!(lost.lost && !lost.won);
+        // An objective met or failed ends nothing: ATP1M1FR's is so as the battle starts.
+        for outcome in [TRUE, FALSE] {
+            let mut going_on = Written::default();
+            let told = [F(MISSION_OUTCOME), text("("), K(outcome), text(")")];
+            Script::new(&[told.to_vec()]).run(&mut going_on);
+            assert!(!going_on.won && !going_on.lost);
+        }
         let mut lost = Written::default();
         Script::new(&[vec![F(END_GAME_LOSE), text("()")]]).run(&mut lost);
         assert!(lost.lost && !lost.won);
@@ -2153,7 +2157,7 @@ mod tests {
         // AirStrike(2,GetEntrancePoint(1),0,Gunship,Gunship), as ATP1D18GN calls one in.
         let lines = vec![
             vec![
-                F(AIR_STRIKE),
+                K(AIR_STRIKE),
                 text("(2,"),
                 F(GET_ENTRANCE_POINT),
                 text("(1),0,"),
@@ -2162,8 +2166,8 @@ mod tests {
                 Token::Kind(7),
                 text(")"),
             ],
-            vec![V(1), K(SET), F(AIR_STRIKE_DONE), text("(2)")],
-            vec![V(2), K(SET), F(NORMAL_CONDITION_LOSE), text("(0)")],
+            vec![V(1), K(SET), K(AIR_STRIKE_DONE), text("(2)")],
+            vec![V(2), K(SET), K(NORMAL_CONDITION_LOSE), text("(0)")],
         ];
         let mut battle = Written::default();
         let mut script = Script::new(&lines);
@@ -2658,7 +2662,7 @@ mod tests {
                 V(2),
                 text("))"),
             ],
-            vec![F(MISSION_OUTCOME), text("("), K(TRUE), text(")")],
+            vec![F(END_GAME_WIN), text("()")],
             vec![K(ENDIF)],
         ];
         let mut script = Script::new(&lines);

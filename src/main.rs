@@ -75,6 +75,10 @@ Options:
                      territory 7, with the Fremen)
                      or a Heighliner's, as AtreidesHeighlinerMission
   --missions         List the battles --mission can go into, and quit
+  --try-missions <HOUSE>
+                     Fight each of a house's battles on the disc without a window: its
+                     script run for three minutes, then its enemies wiped out; tell
+                     whether each was won, and quit
   --large-windtraps  Let the large windtrap be built, which the original's rules leave out
   --smelters         Let the smelter be built, which the original's rules leave out; it
                      only stands and uses power, as the rules give it no work
@@ -87,6 +91,7 @@ struct Options {
     help: bool,
     campaign_maps: bool,
     list_missions: bool,
+    try_missions: Option<String>,
     large_windtraps: bool,
     smelters: bool,
     mission: Option<String>,
@@ -101,6 +106,10 @@ impl Options {
                 Some("-h" | "--help") => options.help = true,
                 Some("--campaign-maps") => options.campaign_maps = true,
                 Some("--missions") => options.list_missions = true,
+                Some("--try-missions") => {
+                    let house = args.next().ok_or("--try-missions needs a house")?;
+                    options.try_missions = Some(house.to_string_lossy().into_owned());
+                }
                 Some("--large-windtraps") => options.large_windtraps = true,
                 Some("--smelters") => options.smelters = true,
                 Some("--mission") => {
@@ -146,6 +155,56 @@ fn list_missions() {
     }
 }
 
+/// Fights each battle on the disc of the house whose name has `house` in it, without a
+/// window: in, its script run for three minutes of battle, then every enemy wiped out until
+/// none comes back. Prints how each went; whether every one was won.
+fn try_missions(house: &str) -> bool {
+    const STEP: f32 = 1.0 / units::UPDATES_PER_SECOND as f32;
+    const SCRIPT_SECONDS: f32 = 180.0;
+    let house = house.to_lowercase();
+    let mut all_won = true;
+    for name in campaign::mission_names() {
+        let Some((of, _, _)) = campaign::named_mission(name) else {
+            continue;
+        };
+        if !of.label().to_lowercase().contains(&house) {
+            continue;
+        }
+        let mut game = game::Game::new(1024.0, 768.0).with_start_seed(1);
+        game.play_mission(name);
+        let mut waited = 0.0;
+        while game.screen != game::Screen::InGame && waited < 30.0 {
+            game.update(STEP);
+            waited += STEP;
+        }
+        let mut seconds = 0.0;
+        while game.outcome.is_none() && seconds < SCRIPT_SECONDS {
+            game.update(STEP);
+            seconds += STEP;
+        }
+        let by_itself = game.outcome;
+        for _ in 0..100 {
+            if game.outcome.is_some() {
+                break;
+            }
+            for unit in &mut game.units {
+                if units::are_enemies(&game.teams, 0, unit.owner) {
+                    unit.alive = false;
+                }
+            }
+            game.update(STEP);
+        }
+        let won = game.outcome == Some(game::Outcome::Victory);
+        all_won &= won;
+        let how = match by_itself {
+            Some(outcome) => format!("{outcome:?} by itself after {seconds:.0} s"),
+            None => format!("{:?} once its enemies were gone", game.outcome),
+        };
+        println!("{}  {name}: {how}", if won { "won " } else { "LOST" });
+    }
+    all_won
+}
+
 fn main() {
     let options = match Options::parse(std::env::args_os().skip(1)) {
         Ok(options) => options,
@@ -183,6 +242,10 @@ fn main() {
     if options.list_missions {
         list_missions();
         return;
+    }
+    if let Some(house) = &options.try_missions {
+        let all_won = try_missions(house);
+        std::process::exit(if all_won { 0 } else { 1 });
     }
     // Known by the battle it names, so a Heighliner's name may be given without its spaces.
     let on_disc = |name: &str| {

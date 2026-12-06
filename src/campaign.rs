@@ -1328,7 +1328,7 @@ pub(crate) mod tests {
                 ],
                 vec![K(167)],
                 vec![K(165), text("("), F(23), text("("), V(2), text("))")],
-                vec![F(83), text("("), K(177), text(")")],
+                vec![F(84), text("()")],
                 vec![K(167)],
             ]
         };
@@ -1711,6 +1711,56 @@ pub(crate) mod tests {
         assert_eq!(campaign.tech, 8);
         campaign.finish(Mission::Final, true);
         assert_eq!(campaign.next(), Next::Won);
+    }
+
+    #[test]
+    fn the_atreides_campaign_won_battle_by_battle_goes_through_every_phase_to_the_end() {
+        let mut campaign = Campaign::new(Faction::Atreides, 7);
+        let mut fought = Vec::new();
+        while fought.len() < 200 {
+            let mission = match campaign.next() {
+                Next::Fight(mission) => mission,
+                Next::Defend(at, by) => Mission::Defend(at, by),
+                // A jump point once one may be taken, else the first there is.
+                Next::Pick => {
+                    let targets = campaign.targets();
+                    assert!(!targets.is_empty(), "stuck in phase {}", campaign.phase);
+                    let at = targets
+                        .iter()
+                        .copied()
+                        .find(|&at| campaign.is_jump_point(at));
+                    campaign.attack(at.unwrap_or(targets[0])).unwrap()
+                }
+                Next::Side => unreachable!("only the Harkonnen take a side"),
+                Next::Won | Next::Lost => break,
+            };
+            fought.push((campaign.phase, mission));
+            campaign.finish(mission, true);
+        }
+        assert_eq!(campaign.next(), Next::Won, "{fought:?}");
+        let phases: Vec<u32> = fought.iter().map(|&(phase, _)| phase).collect();
+        let mut gone_through = phases.clone();
+        gone_through.dedup();
+        assert_eq!(
+            gone_through,
+            [0, 1, 10, 2, 11, 3, 12, 13],
+            "the start, Arrakis' phases each with its mission past it, the homeworlds, the end"
+        );
+        let of = |mission: Mission| fought.iter().filter(|&&(_, m)| m == mission).count();
+        for once in [
+            Mission::Start,
+            Mission::Heighliner,
+            Mission::HomeDefence,
+            Mission::Final,
+        ] {
+            assert_eq!(of(once), 1, "{once:?}");
+        }
+        assert!(
+            fought.iter().any(
+                |&(_, m)| matches!(m, Mission::Homeworld(house) if house != Faction::Atreides)
+            )
+        );
+        assert_eq!(campaign.tech, 8, "every tech level reached");
     }
 
     #[test]

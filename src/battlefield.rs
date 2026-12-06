@@ -148,6 +148,10 @@ const AREA_NAME: usize = 20;
 const AREA_POINT: usize = 20;
 /// The area holding the places the sides start from.
 const BASES: &[u8] = b"Base";
+/// The lists of places for bases where a mission's main enemy base may stand, and where a
+/// computer's side starts a campaign battle.
+pub const PRIMARY_BASE: &str = "Primary";
+pub const DEFAULT_BASE: &str = "Default";
 /// The area holding where things come onto the map and leave it, at its edges.
 const ENTRANCES: &[u8] = b"Entrance";
 /// As much spice as a cell holds.
@@ -168,8 +172,11 @@ pub struct Terrain {
     starts: Vec<(f32, f32)>,
     /// The map's entrances, in the order of its file, as world points.
     entrances: Vec<(f32, f32)>,
-    /// The first point of each of the map's named lists of points, such as `Primary` and
-    /// `Default` where bases stand, or `Script1` where a mission's script places something.
+    /// The territory each entrance leads to, by its place in the campaign's list, in the same
+    /// order: the map numbers them from 1, and 99 for none.
+    entrances_to: Vec<u32>,
+    /// Every point of the map's named lists of points, by its list's name, such as `Primary`
+    /// and `Default` where bases stand, or `Script1` where a mission's script places something.
     points: Vec<(String, (f32, f32))>,
     /// What the map has standing on it from the start.
     objects: Vec<MapObject>,
@@ -327,8 +334,18 @@ fn map_objects(part: &[u8]) -> Vec<MapObject> {
     objects
 }
 
+/// A point of a map's area: the number it is given, as an entrance the territory it leads to,
+/// and where it is.
+type NumberedPoint = (u32, (f32, f32));
+
 /// The points of the lists in the area of this name, one list after another.
 fn area_points(areas: &[u8], wanted: &[u8]) -> Option<Vec<(f32, f32)>> {
+    let points = numbered_area_points(areas, wanted)?;
+    Some(points.into_iter().map(|(_, at)| at).collect())
+}
+
+/// The same, each with its number.
+fn numbered_area_points(areas: &[u8], wanted: &[u8]) -> Option<Vec<NumberedPoint>> {
     area_lists(areas)?
         .into_iter()
         .find(|(area, _, _)| area.as_bytes() == wanted)
@@ -337,14 +354,15 @@ fn area_points(areas: &[u8], wanted: &[u8]) -> Option<Vec<(f32, f32)>> {
 
 /// Each area's lists, as (area, list, points): the areas are a count of them, then each: its
 /// name, a count of its lists, and each list: its name, a count of its points, and the
-/// points. An area's points are all its lists' together, one after another.
-fn area_lists(areas: &[u8]) -> Option<Vec<(String, String, Vec<(f32, f32)>)>> {
+/// points, each a number, then x and z. An area's points are all its lists' together, one
+/// after another.
+fn area_lists(areas: &[u8]) -> Option<Vec<(String, String, Vec<NumberedPoint>)>> {
     let named = |bytes: &[u8]| {
         let name = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
         String::from_utf8_lossy(name).into_owned()
     };
-    let mut lists: Vec<(String, String, Vec<(f32, f32)>)> = Vec::new();
-    let mut whole: Vec<(String, String, Vec<(f32, f32)>)> = Vec::new();
+    let mut lists: Vec<(String, String, Vec<NumberedPoint>)> = Vec::new();
+    let mut whole: Vec<(String, String, Vec<NumberedPoint>)> = Vec::new();
     let mut at = 4;
     for _ in 0..u32_at(areas, 0)? {
         let area = named(areas.get(at..at + AREA_NAME)?);
@@ -357,10 +375,13 @@ fn area_lists(areas: &[u8]) -> Option<Vec<(String, String, Vec<(f32, f32)>)>> {
             at += AREA_NAME + 4;
             let mut these = Vec::new();
             for point in 0..points {
-                let start = at + point * AREA_POINT + 4;
+                let start = at + point * AREA_POINT;
                 these.push((
-                    f64_at(areas, start)? as f32,
-                    f64_at(areas, start + 8)? as f32,
+                    u32_at(areas, start)?,
+                    (
+                        f64_at(areas, start + 4)? as f32,
+                        f64_at(areas, start + 12)? as f32,
+                    ),
                 ));
             }
             at += points * AREA_POINT;
@@ -374,13 +395,13 @@ fn area_lists(areas: &[u8]) -> Option<Vec<(String, String, Vec<(f32, f32)>)>> {
     Some(whole)
 }
 
-/// The first point of each named list of the map's areas.
+/// Every point of each named list of the map's areas, by its list's name, the lists in turn.
 fn named_points(areas: &[u8]) -> Vec<(String, (f32, f32))> {
     area_lists(areas)
         .unwrap_or_default()
         .into_iter()
         .filter(|(_, list, _)| !list.is_empty())
-        .filter_map(|(_, list, points)| Some((list, *points.first()?)))
+        .flat_map(|(_, list, points)| points.into_iter().map(move |(_, at)| (list.clone(), at)))
         .collect()
 }
 
@@ -421,9 +442,11 @@ impl Terrain {
         let starts = part(AREAS)
             .and_then(|areas| area_points(areas, BASES))
             .unwrap_or_default();
-        let entrances = part(AREAS)
-            .and_then(|areas| area_points(areas, ENTRANCES))
-            .unwrap_or_default();
+        let (entrances_to, entrances) = part(AREAS)
+            .and_then(|areas| numbered_area_points(areas, ENTRANCES))
+            .unwrap_or_default()
+            .into_iter()
+            .unzip();
         let points = part(AREAS).map(named_points).unwrap_or_default();
         let radar = (0..cells)
             .map(|cell| {
@@ -444,6 +467,7 @@ impl Terrain {
             spice,
             starts,
             entrances,
+            entrances_to,
             points,
             objects: part(OBJECTS).map(map_objects).unwrap_or_default(),
             radar,
@@ -451,6 +475,22 @@ impl Terrain {
             walkable: Default::default(),
             span: OnceLock::new(),
         })
+    }
+
+    /// The same with an entrance from the territory of this place in the campaign's list,
+    /// for tests.
+    #[cfg(test)]
+    pub fn with_entrance(mut self, from: usize, at: (f32, f32)) -> Self {
+        self.entrances_to.push(from as u32 + 1);
+        self.entrances.push(at);
+        self
+    }
+
+    /// The same with a point added to the list of this name, for tests.
+    #[cfg(test)]
+    pub fn with_point(mut self, name: &str, at: (f32, f32)) -> Self {
+        self.points.push((name.to_string(), at));
+        self
     }
 
     /// The same, lit this way.
@@ -478,6 +518,7 @@ impl Terrain {
                 (inset, bottom - inset),
             ],
             entrances: Vec::new(),
+            entrances_to: Vec::new(),
             points: Vec::new(),
             objects: Vec::new(),
             radar: vec![SAND; width * height],
@@ -591,11 +632,47 @@ impl Terrain {
         &self.objects
     }
 
-    /// The map's point of this name, such as `Script1`, if it has it.
+    /// The map's entrance from the territory of this place in the campaign's list, if it has
+    /// one: GAME.EXE keeps each entrance's number less one, and looks for it so (0x4b6181).
+    pub fn entrance_from(&self, territory: usize) -> Option<(f32, f32)> {
+        let place = self
+            .entrances_to
+            .iter()
+            .position(|&number| number as usize == territory + 1)?;
+        self.entrances.get(place).copied()
+    }
+
+    /// Where the player's side starts a campaign battle, as GAME.EXE puts the human's side
+    /// whether it attacks or defends (0x4b616b): at the entrance from the territory the attack
+    /// comes from, or, when there is none, the map's first entrance.
+    pub fn player_start(&self, from: Option<usize>) -> Option<(f32, f32)> {
+        from.and_then(|territory| self.entrance_from(territory))
+            .or_else(|| self.entrances.first().copied())
+    }
+
+    /// Where a computer's side starts a campaign battle, as GAME.EXE puts it (0x4b5fee,
+    /// 0x4b6202): by its base kept from an earlier battle here, at the `Primary` or `Default`
+    /// point nearest the first of its buildings (0x4b62b0); else at the map's `Default` point.
+    pub fn computer_start(&self, kept: Option<(f32, f32)>) -> Option<(f32, f32)> {
+        let Some((x, z)) = kept else {
+            return self.point(DEFAULT_BASE);
+        };
+        let distance = |&(px, pz): &(f32, f32)| (px - x).hypot(pz - z);
+        self.points_named(PRIMARY_BASE)
+            .chain(self.points_named(DEFAULT_BASE))
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    }
+
+    /// The map's point of this name, such as `Script1`, if it has it: the first of its list.
     pub fn point(&self, name: &str) -> Option<(f32, f32)> {
+        self.points_named(name).next()
+    }
+
+    /// Every point of the map's list of this name, such as `Primary`.
+    pub fn points_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (f32, f32)> + 'a {
         self.points
             .iter()
-            .find(|(named, _)| named.eq_ignore_ascii_case(name))
+            .filter(move |(named, _)| named.eq_ignore_ascii_case(name))
             .map(|&(_, at)| at)
     }
 
@@ -1837,6 +1914,28 @@ crate::save::saved! {
 mod tests {
     use super::*;
     use std::f32::consts::FRAC_PI_2;
+
+    #[test]
+    fn the_player_starts_at_the_entrance_from_where_the_attack_comes_and_the_computer_at_default() {
+        let map = Terrain::blank(64, 64)
+            .with_entrance(6, (100.0, 0.0))
+            .with_entrance(11, (0.0, 900.0))
+            .with_point(PRIMARY_BASE, (1500.0, 1500.0))
+            .with_point(PRIMARY_BASE, (300.0, 1800.0))
+            .with_point(DEFAULT_BASE, (1800.0, 200.0));
+        assert_eq!(map.entrance_from(11), Some((0.0, 900.0)));
+        assert_eq!(map.player_start(Some(11)), Some((0.0, 900.0)));
+        // From a territory with no entrance here, or none at all, the first entrance.
+        assert_eq!(map.player_start(Some(3)), Some((100.0, 0.0)));
+        assert_eq!(map.player_start(None), Some((100.0, 0.0)));
+        assert_eq!(map.computer_start(None), Some((1800.0, 200.0)));
+        // By a base kept from before, at the place for a base nearest it.
+        assert_eq!(
+            map.computer_start(Some((350.0, 1700.0))),
+            Some((300.0, 1800.0))
+        );
+        assert_eq!(Terrain::blank(64, 64).player_start(Some(1)), None);
+    }
 
     #[test]
     fn the_land_fades_smoothly_to_black_at_the_maps_edges() {

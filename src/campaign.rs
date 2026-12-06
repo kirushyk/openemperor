@@ -902,6 +902,21 @@ impl Campaign {
         })
     }
 
+    /// The territory a battle for a territory is fought from, which GAME.EXE starts the
+    /// player's side at the entrance from (its CreateGame's "T%d attacked from T%d"): the
+    /// player's first neighbouring territory when attacking, the attacker's when defending.
+    pub fn attacked_from(&self, mission: Mission) -> Option<usize> {
+        let (at, attacker) = match mission {
+            Mission::Attack(at) => (at, self.house),
+            Mission::Defend(at, by) => (at, by),
+            _ => return None,
+        };
+        self.neighbours(at)
+            .iter()
+            .copied()
+            .find(|&n| self.owners.get(n) == Some(&attacker))
+    }
+
     /// Whom the player fights in a battle.
     pub fn enemy(&self, mission: Mission) -> Faction {
         match mission {
@@ -1422,6 +1437,26 @@ pub(crate) mod tests {
             None,
             "the Harkonnen jump point, far off"
         );
+    }
+
+    #[test]
+    fn a_battle_for_a_territory_is_fought_from_a_neighbour_of_the_attackers() {
+        let mut campaign = on_the_map(Faction::Atreides);
+        // Territory 9 is Harkonnen and touches the Atreides' 14.
+        assert_eq!(campaign.attacked_from(Mission::Attack(8)), Some(13));
+        // Defending 14 against the Harkonnen, the attack comes from one of theirs next to it.
+        let defence = Mission::Defend(13, Faction::Harkonnen);
+        let from = campaign.attacked_from(defence).unwrap();
+        assert!(campaign.neighbours(13).contains(&from));
+        assert_eq!(campaign.owners[from], Faction::Harkonnen);
+        // Nobody attacks from a territory they do not hold.
+        for &at in campaign.neighbours(13) {
+            if campaign.owners[at] == Faction::Harkonnen {
+                campaign.owners[at] = Faction::Ordos;
+            }
+        }
+        assert_eq!(campaign.attacked_from(defence), None);
+        assert_eq!(campaign.attacked_from(Mission::Heighliner), None);
     }
 
     #[test]

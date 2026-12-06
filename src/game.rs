@@ -2130,8 +2130,8 @@ const SCRIPT_UPDATES_PER_SECOND: f32 = 10.0;
 /// sent to a beacon stops within, big as an MCV is.
 const REACH_OF_A_PLACE: f32 = 3.0 * battlefield::CELL_SIDE;
 /// The points of a map where the player's base and the enemy's main base stand.
-const PLAYER_BASE_POINT: &str = "Default";
-const ENEMY_BASE_POINT: &str = "Primary";
+const PLAYER_BASE_POINT: &str = battlefield::DEFAULT_BASE;
+const ENEMY_BASE_POINT: &str = battlefield::PRIMARY_BASE;
 /// What the rules' name of a construction yard ends with: an MCV dug in.
 const CONSTRUCTION_YARD: &str = "ConYard";
 
@@ -2157,6 +2157,11 @@ impl mission::Battle for Game {
     }
 
     fn base(&self, side: i32) -> (f32, f32) {
+        if side == 0
+            && let Some(start) = self.side_starts[0]
+        {
+            return start;
+        }
         self.map_point(if side == 0 {
             PLAYER_BASE_POINT
         } else {
@@ -3272,6 +3277,9 @@ pub struct Game {
     start_random: u32,
     /// The place the player's base started.
     home: (f32, f32),
+    /// Where the player's side and the enemy's start a battle for a territory, as GAME.EXE
+    /// places them; none in other battles, whose sides start on the map's places for bases.
+    side_starts: [Option<(f32, f32)>; 2],
     /// Each opponent's plan for its base and its army, in owner order from 1.
     strategies: Vec<Strategy>,
     pub combat: Combat,
@@ -3446,6 +3454,7 @@ impl Game {
             wall_plan: std::collections::VecDeque::new(),
             placing_press: None,
             home: (0.0, 0.0),
+            side_starts: [None; 2],
             strategies: Vec::new(),
             combat: Combat::default(),
             aiming_strike: false,
@@ -5946,6 +5955,7 @@ impl Game {
             _ => None,
         };
         let tech = campaign.tech;
+        let from = campaign.attacked_from(mission);
         self.mission = Some(mission);
         self.briefing = None;
         self.start_battle(map, Some(house), BattleKind::Campaign);
@@ -5967,6 +5977,8 @@ impl Game {
         if let Some(lines) = script {
             self.clear_for_script();
             if let Some(enemy) = enemy {
+                let terrain = battlefield::terrain(self.battle_map);
+                self.side_starts = [terrain.player_start(from), terrain.computer_start(None)];
                 self.add_starting_forces(tech, [house, enemy]);
             }
             self.run_first_script(lines);
@@ -5986,7 +5998,8 @@ impl Game {
                 .stats_rows()
                 .get(owner)
                 .map_or(TeamColor::Yellow, |row| row.color);
-            let (x, z) = crate::mission::Battle::base(self, owner as i32);
+            let (x, z) = self.side_starts[owner]
+                .unwrap_or_else(|| crate::mission::Battle::base(self, owner as i32));
             let worth = if player {
                 UNIT_VALUE_ATTACKER
             } else {
@@ -6341,6 +6354,7 @@ impl Game {
         self.battle_map = map;
         self.faction = faction;
         self.battle_kind = kind;
+        self.side_starts = [None; 2];
         self.outcome = None;
         self.outcome_elapsed = 0.0;
         self.killed = Casualties::default();
@@ -7975,7 +7989,7 @@ battle_state! {
         routes, market, health_seen, was_short_of_power, constructing_seen, retreat_armed,
         recharges, control_groups, next_unit_id, build_tab, money, refineries_served,
         short_of_harvesters, crates, crate_wait, crate_random, chat, reported_defeated, fog,
-        battle_time, cash_due,
+        battle_time, cash_due, side_starts,
     ],
     not: [
         screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
@@ -10008,6 +10022,27 @@ mod tests {
                 .iter()
                 .any(|u| u.owner == 0 && u.kind != UnitKind::Building && u.role != Role::Mcv)
         );
+    }
+
+    #[test]
+    fn a_territorys_sides_start_where_the_battle_places_them_and_the_script_sees_it() {
+        let mut game = Game::new(1280.0, 800.0);
+        assert!(game.play_mission("ORP3D30TL"));
+        let (player, enemy) = ((900.0, 3000.0), (3000.0, 900.0));
+        game.side_starts = [Some(player), Some(enemy)];
+        game.units.clear();
+        game.add_starting_forces(1, [Faction::Ordos, Faction::Harkonnen]);
+        let near = |(x, z): (f32, f32), u: &Unit| (u.x - x).hypot(u.z - z) < 600.0;
+        let mcv = game.units.iter().find(|u| u.role == Role::Mcv).unwrap();
+        assert!(near(player, mcv), "the MCV at the player's start");
+        assert!(
+            game.units
+                .iter()
+                .filter(|u| u.owner == 1)
+                .all(|u| near(enemy, u))
+        );
+        assert!(game.units.iter().any(|u| u.owner == 1));
+        assert_eq!(mission::Battle::base(&game, 0), player);
     }
 
     #[test]

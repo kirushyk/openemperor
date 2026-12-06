@@ -2014,7 +2014,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
     let mut given = frontend::Given::default();
     let menus = MENU_SCENES
         .iter()
-        .map(|&(_, name, left_out)| {
+        .map(|&(_, name, left_out, _)| {
             let model = read_interface(disc, name)?;
             frontend::read_without(
                 &model,
@@ -2162,7 +2162,10 @@ pub enum MenuScene {
     Credits,
     Houses,
     Skirmish,
+    /// Loading and saving over a game: Load, Save and Delete.
     LoadSave,
+    /// Loading from the menu, with no game to save: Load and Delete.
+    Load,
     /// A house's briefing, with its own glows and nebulas.
     Briefing(Faction),
     NewUnits,
@@ -2170,24 +2173,37 @@ pub enum MenuScene {
     Campaign,
 }
 
-/// Each menu scene: where it is in the interface archive, and the parts it is drawn without.
-const MENU_SCENES: [(MenuScene, &str, &[&str]); 12] = {
+/// A scene's frames played once and held at the last, of those of its parts that have them.
+type Run = Option<(usize, usize)>;
+
+/// Each menu scene: where it is in the interface archive, the parts it is drawn without, and
+/// the run of its frames it plays, if it plays only one.
+const MENU_SCENES: [(MenuScene, &str, &[&str], Run); 13] = {
     use Faction::{Atreides, Harkonnen, Ordos};
     const BRIEFING: &str = "FRONTEND\\BRIEFING.XBF";
+    const LOAD_SAVE: &str = "FRONTEND\\LOADSAVE.XBF";
     [
-        (MenuScene::Main, frontend::SCENE, &[]),
-        (MenuScene::Options, "FRONTEND\\OPTIONS.XBF", &[]),
-        (MenuScene::Credits, "FRONTEND\\CREDITS.XBF", &[]),
-        (MenuScene::Houses, "FRONTEND\\HouseSelect.XBF", &[]),
-        (MenuScene::Skirmish, "FRONTEND\\SKIRMISH.XBF", &[]),
-        (MenuScene::LoadSave, "FRONTEND\\LOADSAVE.XBF", &[]),
-        (MenuScene::Briefing(Atreides), BRIEFING, &["HK", "OR"]),
-        (MenuScene::Briefing(Harkonnen), BRIEFING, &["AT", "OR"]),
-        (MenuScene::Briefing(Ordos), BRIEFING, &["AT", "HK"]),
-        (MenuScene::NewUnits, "FRONTEND\\NEWUNIT.XBF", &[]),
+        (MenuScene::Main, frontend::SCENE, &[], None),
+        (MenuScene::Options, "FRONTEND\\OPTIONS.XBF", &[], None),
+        (MenuScene::Credits, "FRONTEND\\CREDITS.XBF", &[], None),
+        (MenuScene::Houses, "FRONTEND\\HouseSelect.XBF", &[], None),
+        (MenuScene::Skirmish, "FRONTEND\\SKIRMISH.XBF", &[], None),
+        // Its first run brings the lines of Load, Save and Delete to its window, its second
+        // only those of Load and Delete.
+        (MenuScene::LoadSave, LOAD_SAVE, &[], Some((0, 20))),
+        (MenuScene::Load, LOAD_SAVE, &[], Some((21, 41))),
+        (MenuScene::Briefing(Atreides), BRIEFING, &["HK", "OR"], None),
+        (
+            MenuScene::Briefing(Harkonnen),
+            BRIEFING,
+            &["AT", "OR"],
+            None,
+        ),
+        (MenuScene::Briefing(Ordos), BRIEFING, &["AT", "HK"], None),
+        (MenuScene::NewUnits, "FRONTEND\\NEWUNIT.XBF", &[], None),
         // Its logos are the battle's sides', which the original puts on them.
-        (MenuScene::Score, "FRONTEND\\SCORE.XBF", &["logo"]),
-        (MenuScene::Campaign, "FRONTEND\\CAMPAIGN.XBF", &[]),
+        (MenuScene::Score, "FRONTEND\\SCORE.XBF", &["logo"], None),
+        (MenuScene::Campaign, "FRONTEND\\CAMPAIGN.XBF", &[], None),
     ]
 };
 
@@ -2199,13 +2215,17 @@ pub(super) fn draw_menu(
     screen: (f32, f32),
     time: f32,
 ) -> bool {
-    let found = MENU_SCENES.iter().position(|&(of, ..)| of == menu);
+    let Some(n) = MENU_SCENES.iter().position(|&(of, ..)| of == menu) else {
+        return false;
+    };
     let scene = ORIGINAL
         .get()
-        .zip(found)
-        .and_then(|(original, n)| original.menus.get(n)?.as_ref());
+        .and_then(|original| original.menus.get(n)?.as_ref());
     scene.is_some_and(|scene| {
-        scene.draw(vertices, screen, time);
+        match MENU_SCENES[n].3 {
+            Some(run) => scene.draw_run(vertices, screen, time, run),
+            None => scene.draw(vertices, screen, time),
+        }
         true
     })
 }
@@ -7102,7 +7122,7 @@ mod tests {
         let (mut pictures, mut layers, mut given) = (Vec::new(), 0, frontend::Given::default());
         let scenes: Vec<_> = MENU_SCENES
             .iter()
-            .map(|&(menu, name, left_out)| {
+            .map(|&(menu, name, left_out, _)| {
                 let model = read_interface(disc, name).unwrap();
                 let scene = frontend::read_without(
                     &model,

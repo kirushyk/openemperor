@@ -8064,8 +8064,8 @@ pub fn load_save_layout(width: f32, height: f32) -> LoadSaveLayout {
     }
 }
 
-/// The load and save screen's buttons: Load or Save, Delete and Back where the original's
-/// stand, the arrows of its scroll bar, and a row of its list for each it shows.
+/// The load and save screen's buttons: Load, over a game Save too, Delete and Back where the
+/// original's stand, the arrows of its scroll bar, and a row of its list for each it shows.
 fn load_save_buttons(screen: Screen, width: f32, height: f32) -> Vec<Button> {
     let button = |action, label, place| {
         let (x, y, w, h) = load_save_rect(place, width, height);
@@ -8078,10 +8078,10 @@ fn load_save_buttons(screen: Screen, width: f32, height: f32) -> Vec<Button> {
             h,
         }
     };
-    let mut all = vec![match screen {
-        Screen::SaveGame => button(Action::WriteSave, "Save", LOAD_SAVE_SAVE),
-        _ => button(Action::ReadSave, "Load", LOAD_SAVE_LOAD),
-    }];
+    let mut all = vec![button(Action::ReadSave, "Load", LOAD_SAVE_LOAD)];
+    if screen == Screen::SaveGame {
+        all.push(button(Action::WriteSave, "Save", LOAD_SAVE_SAVE));
+    }
     all.push(button(Action::DeleteSave, "Delete", LOAD_SAVE_DELETE));
     all.push(button(Action::Back, "Back", LOAD_SAVE_BACK));
     all.push(button(Action::ScrollSaves(true), "", LOAD_SAVE_UP));
@@ -20386,7 +20386,23 @@ mod tests {
         let mut game = in_battle();
         game.handle(Event::KeyDown(Key::Escape));
         click(&mut game, Action::SaveGame);
-        assert!(has(&game, Action::WriteSave) && !has(&game, Action::ReadSave));
+        assert!(
+            has(&game, Action::WriteSave) && has(&game, Action::ReadSave),
+            "over a game, Load, Save and Delete, as the original's scene has lines to"
+        );
+        let place = |action| {
+            let b = *game.buttons().iter().find(|b| b.action == action).unwrap();
+            (b.y / H, b.h / H)
+        };
+        let ((load, height), (save, _), (delete, _)) = (
+            place(Action::ReadSave),
+            place(Action::WriteSave),
+            place(Action::DeleteSave),
+        );
+        assert!(
+            load + height < save && save + height < delete,
+            "in that order"
+        );
         type_text(&mut game, "a:b");
         assert_eq!(game.save_name, "ab", "only what a file name can have");
         assert!(game.is_paused(), "the battle waits");

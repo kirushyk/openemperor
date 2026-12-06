@@ -1576,7 +1576,8 @@ fn menu_scene(game: &Game) -> Option<original::MenuScene> {
         Screen::Credits => MenuScene::Credits,
         Screen::FactionSelect => MenuScene::Houses,
         Screen::SkirmishSetup => MenuScene::Skirmish,
-        Screen::LoadGame | Screen::SaveGame => MenuScene::LoadSave,
+        Screen::SaveGame => MenuScene::LoadSave,
+        Screen::LoadGame => MenuScene::Load,
         Screen::Briefing => MenuScene::Briefing(game.campaign.as_ref()?.house),
         Screen::NewUnits => MenuScene::NewUnits,
         Screen::BattleStats => MenuScene::Score,
@@ -5964,6 +5965,7 @@ mod tests {
             scene(&mut game, Screen::SaveGame),
             Some(MenuScene::LoadSave)
         );
+        assert_eq!(scene(&mut game, Screen::LoadGame), Some(MenuScene::Load));
         assert_eq!(
             scene(&mut game, Screen::BattleStats),
             Some(MenuScene::Score)

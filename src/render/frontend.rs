@@ -338,8 +338,44 @@ type Corner = ((f32, f32), [f32; 2]);
 impl Scene {
     /// Draws the scene on a screen this wide and tall, as it is this many seconds on: what is
     /// farthest first. The original's 4:3 view fills the screen's height.
-    pub(super) fn draw(&self, vertices: &mut Vec<Vertex>, (width, height): (f32, f32), time: f32) {
-        let mut faces = self.posed(time);
+    pub(super) fn draw(&self, vertices: &mut Vec<Vertex>, screen: (f32, f32), time: f32) {
+        self.lay_faces(vertices, screen, self.posed(time));
+    }
+
+    /// Draws the scene as `draw` does, but playing this run of its frames once and holding its
+    /// last, as the original plays one of a scene's runs: a part with fewer frames than the run
+    /// reaches plays on as in `draw`.
+    pub(super) fn draw_run(
+        &self,
+        vertices: &mut Vec<Vertex>,
+        screen: (f32, f32),
+        time: f32,
+        (first, last): (usize, usize),
+    ) {
+        let played = (time * FRAMES_PER_SECOND) as usize;
+        let frame = first + played.min(last - first);
+        let faces = self.posed_with(
+            time,
+            |count| {
+                if count > last {
+                    frame
+                } else {
+                    played % count.max(1)
+                }
+            },
+            false,
+        );
+        self.lay_faces(vertices, screen, faces);
+    }
+
+    /// Lays these faces of it on a screen this wide and tall: what is farthest first. The
+    /// original's 4:3 view fills the screen's height.
+    fn lay_faces(
+        &self,
+        vertices: &mut Vec<Vertex>,
+        (width, height): (f32, f32),
+        mut faces: Vec<Face>,
+    ) {
         faces.retain(|face| face.corners.iter().all(|corner| corner[2] > NEAREST));
         // Far to near: a face by its middle, and a shell's all by its nearest point, so that
         // the clouds lie over Arrakis rather than in among its faces.
@@ -393,9 +429,14 @@ impl Scene {
     /// As `posed`, but if it `stays`, each part only turns where it ends its animation: the
     /// sidebar's tab symbols' runs also carry them from their tabs to its middle and back.
     fn posed_staying(&self, time: f32, stays: bool) -> Vec<Face> {
+        let frame = (time * FRAMES_PER_SECOND) as usize;
+        self.posed_with(time, |count| frame % count.max(1), stays)
+    }
+
+    /// Its faces this many seconds on, each part at the frame `frame` picks of its frames.
+    fn posed_with(&self, time: f32, frame: impl Fn(usize) -> usize, stays: bool) -> Vec<Face> {
         let frames = time * FRAMES_PER_SECOND;
-        let frame = frames as usize;
-        let mut faces = self.posed_at_staying(|count| frame % count.max(1), stays);
+        let mut faces = self.posed_at_staying(frame, stays);
         // Only how far into its picture it has slid: a whole picture on looks the same.
         for face in &mut faces {
             let by = face.slide.map(|step| (step * frames).fract());

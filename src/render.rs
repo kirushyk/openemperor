@@ -514,8 +514,7 @@ impl Canvas {
     ) {
         let capital = font::CAP_HEIGHT * px;
         let scale = capital / lettering.capital;
-        let natural = lettering.advances(text).sum::<f32>() * scale;
-        let room = font::text_width(text) * px;
+        let (natural, room) = lettering_widths(lettering, text, px);
         let across = scale * (room / natural.max(1.0)).min(1.0);
         self.lay_letters(
             (lettering, 0),
@@ -582,7 +581,7 @@ impl Canvas {
     fn text_centered(&mut self, text: &str, cx: f32, cy: f32, px: f32, c: Color) {
         // Snap to whole pixels so the font stays crisp at any UI scale.
         let px = px.round().max(1.0);
-        self.text_left(text, cx - font::text_width(text) * px / 2.0, cy, px, c);
+        self.text_left(text, cx - drawn_width(text, px) / 2.0, cy, px, c);
     }
 
     /// Same as `text_centered`, starting at `x`. `px` must already be a whole number.
@@ -1806,6 +1805,26 @@ fn draw_faction(
     );
 }
 
+/// How wide text `px` big is in the disc's lettering as it comes, and the room the built-in
+/// font would take, which it is never drawn wider than.
+fn lettering_widths(lettering: &lettering::Lettering, text: &str, px: f32) -> (f32, f32) {
+    let scale = font::CAP_HEIGHT * px / lettering.capital;
+    let natural = lettering.advances(text).sum::<f32>() * scale;
+    (natural, font::text_width(text) * px)
+}
+
+/// How wide text `px` big is drawn: in the disc's lettering once it is read, else the built-in
+/// font.
+fn drawn_width(text: &str, px: f32) -> f32 {
+    match original::lettering() {
+        Some(lettering) => {
+            let (natural, room) = lettering_widths(lettering, text, px);
+            natural.min(room)
+        }
+        None => font::text_width(text) * px,
+    }
+}
+
 fn outcome_look(outcome: Outcome) -> (&'static str, Color) {
     match outcome {
         Outcome::Victory => ("Victory", GOLD),
@@ -1813,18 +1832,30 @@ fn outcome_look(outcome: Outcome) -> (&'static str, Color) {
     }
 }
 
-/// What was killed and lost in the battle just ended, by kind.
+/// Where the original's scene of the battle's statistics, `SCORE.XBF`, has its title and its
+/// outcome, `#title01` and `#accept`, down the screen as a share of its height; and its
+/// window, `textbox`, across from the middle and down, as shares of it, which the table of
+/// what was killed and lost fills.
+const SCORE_TITLE: f32 = 0.086;
+const SCORE_OUTCOME: f32 = 0.224;
+const SCORE_WINDOW: [f32; 4] = [-0.230, 0.274, 0.210, 0.781];
+
+/// What was killed and lost in the battle just ended, by kind, in the scene's window.
 fn draw_battle_stats(canvas: &mut Canvas, game: &Game) {
     let s = ui_scale(game.height);
     let px = 4.0 * s;
-    let cx = game.width / 2.0;
-    canvas.text_centered("Battle Statistics", cx, 150.0 * s, 8.0 * s, GOLD);
+    let (cx, h) = (game.width / 2.0, game.height);
+    canvas.text_centered("Battle Statistics", cx, SCORE_TITLE * h, 8.0 * s, GOLD);
     if let Some(outcome) = game.outcome {
         let (text, color) = outcome_look(outcome);
-        canvas.text_centered(text, cx, 280.0 * s, 6.0 * s, color);
+        canvas.text_centered(text, cx, SCORE_OUTCOME * h, 6.0 * s, color);
     }
-    let (kind_x, killed_x, lost_x) = (cx - 330.0 * s, cx + 130.0 * s, cx + 340.0 * s);
-    let header_y = 420.0 * s;
+    let [left, top, right, bottom] = SCORE_WINDOW;
+    let across = |share: f32| cx + (left + share * (right - left)) * h;
+    let (kind_x, killed_x, lost_x) = (across(0.08), across(0.62), across(0.86));
+    // A row for the heading and each kind, the window's height shared among them.
+    let step = (bottom - top) * h / 5.0;
+    let header_y = top * h + step / 2.0;
     canvas.text_centered("Killed", killed_x, header_y, px, QUIET);
     canvas.text_centered("Lost", lost_x, header_y, px, QUIET);
     let rows = [
@@ -1834,7 +1865,7 @@ fn draw_battle_stats(canvas: &mut Canvas, game: &Game) {
         ("Buildings", game.killed.buildings, game.lost.buildings),
     ];
     for (i, (name, killed, lost)) in rows.into_iter().enumerate() {
-        let y = header_y + (i + 1) as f32 * 90.0 * s;
+        let y = header_y + (i + 1) as f32 * step;
         canvas.text_left(name, kind_x, y, px.round().max(1.0), TEXT);
         canvas.text_centered(&killed.to_string(), killed_x, y, px, TEXT);
         canvas.text_centered(&lost.to_string(), lost_x, y, px, TEXT);

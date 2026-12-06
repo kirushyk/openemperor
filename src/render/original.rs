@@ -7146,3 +7146,99 @@ mod tests {
         assert_ne!(briefing(Faction::Harkonnen), briefing(Faction::Ordos));
     }
 }
+#[cfg(test)]
+mod scratch_measure {
+    use super::*;
+    fn walk(
+        o: &xbf::Object,
+        above: [[f32; 4]; 4],
+        out: &mut Vec<(String, [f32; 4])>,
+        depth: usize,
+    ) {
+        let fix = |t: &[[f32; 4]; 4]| {
+            let mut f = *t;
+            for (r, l) in f.iter_mut().enumerate() {
+                l[3] = if r == 3 { 1.0 } else { 0.0 };
+            }
+            f
+        };
+        let world = times(&fix(&o.transform), &above);
+        let placed = match &o.animation {
+            Some(a) if a.frames.len() > 1 => times(
+                &fix(a
+                    .at(std::env::var("F")
+                        .ok()
+                        .and_then(|f| f.parse().ok())
+                        .unwrap_or(a.frames.len() - 1))
+                    .unwrap()),
+                &above,
+            ),
+            _ => world,
+        };
+        let scale = 768.0 / 2.0 / (300.0 / 525.0);
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for v in &o.vertices {
+            let [x, y, z] = point(&placed, v.position);
+            let (sx, sy) = (x / z * scale / 768.0, 0.5 - y / z * scale / 768.0);
+            b = [b[0].min(sx), b[1].min(sy), b[2].max(sx), b[3].max(sy)];
+        }
+        if !o.vertices.is_empty() {
+            out.push((format!("{}{}", " ".repeat(depth), o.name), b));
+        }
+        for c in &o.children {
+            walk(c, placed, out, depth + 1);
+        }
+    }
+    #[test]
+    fn measure() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let file = std::env::var("SCENE").unwrap_or("LOADSAVE".into());
+        let model =
+            xbf::parse(&read_interface(disc, &format!("FRONTEND\\{file}.XBF")).unwrap()).unwrap();
+        eprintln!(
+            "sequences {:?}",
+            model
+                .sequences
+                .iter()
+                .map(|s| (&s.name, &s.ranges))
+                .collect::<Vec<_>>()
+        );
+        fn anims(o: &xbf::Object) {
+            if let Some(a) = &o.animation {
+                if a.frames.len() > 1 && !o.name.contains("star") {
+                    let sc = |m: &[[f32; 4]; 4]| {
+                        (m[0][0].powi(2) + m[0][1].powi(2) + m[0][2].powi(2)).sqrt()
+                    };
+                    let s: Vec<String> = (0..a.frames.len())
+                        .step_by(1)
+                        .map(|f| format!("{:.1}", sc(a.at(f).unwrap())))
+                        .collect();
+                    eprintln!(
+                        "ANIM {} frames={} scale/10f={}",
+                        o.name,
+                        a.frames.len(),
+                        s.join(" ")
+                    );
+                }
+            }
+            for c in &o.children {
+                anims(c);
+            }
+        }
+        for o in &model.objects {
+            anims(o);
+        }
+        let mut out = Vec::new();
+        for o in &model.objects {
+            walk(o, IDENTITY, &mut out, 0);
+        }
+        for (n, b) in out {
+            if !n.contains("star") {
+                eprintln!(
+                    "{n:24} [{:.3}, {:.3}, {:.3}, {:.3}]",
+                    b[0], b[1], b[2], b[3]
+                );
+            }
+        }
+    }
+}

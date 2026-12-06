@@ -5857,7 +5857,9 @@ impl Game {
             BattleKind::Campaign => {
                 let won = self.outcome == Some(Outcome::Victory);
                 let phase = self.campaign.as_ref().map(|campaign| campaign.phase);
+                let standing = self.standing_buildings();
                 if let (Some(campaign), Some(mission)) = (&mut self.campaign, self.mission.take()) {
+                    campaign.keep(mission, standing);
                     campaign.finish(mission, won);
                 }
                 self.picked = None;
@@ -5871,6 +5873,66 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// The buildings and towers left standing, of every house, as a territory keeps them
+    /// once its battle is over.
+    fn standing_buildings(&self) -> Vec<campaign::Kept> {
+        let standing = self.units.iter().filter(|u| {
+            u.alive
+                && u.owner != units::NEUTRAL
+                && matches!(u.kind, UnitKind::Building | UnitKind::Tower)
+                && !matches!(u.role, Role::Prop(_))
+        });
+        standing
+            .map(|u| campaign::Kept {
+                role: u.role,
+                house: u.house,
+                at: (u.x, u.z),
+                facing: u.facing,
+                health: u.health,
+            })
+            .collect()
+    }
+
+    /// Puts back for the enemy's side what its house kept standing on the territory, where it
+    /// stood, unless something stands there now.
+    fn put_back_kept(&mut self, kept: &[campaign::Kept]) {
+        let terrain = battlefield::terrain(self.battle_map);
+        let color = self
+            .stats_rows()
+            .get(1)
+            .map_or(TeamColor::Yellow, |row| row.color);
+        for kept in kept {
+            let plot = kept.role.plot_facing(kept.house, kept.at, kept.facing);
+            let mut taken = self.units.iter().filter(|u| u.alive).filter_map(Unit::plot);
+            if taken.any(|theirs| plot.cells().any(|cell| theirs.contains(cell))) {
+                continue;
+            }
+            let thing = (kept.role, kept.house);
+            let color = self.colour_of(thing, color);
+            // A construction yard is an MCV dug in.
+            let dug_in = kept.role == Role::Mcv;
+            let anchor = (dug_in, Some(kept.facing), units::Anchor::Nearest);
+            let id = self.next_unit_id;
+            if units::put(
+                &mut self.units,
+                terrain,
+                kept.at,
+                thing,
+                (1, color),
+                anchor,
+                id,
+            )
+            .is_some()
+            {
+                self.next_unit_id += 1;
+                if let Some(unit) = self.units.iter_mut().find(|u| u.id == id) {
+                    unit.health = kept.health;
+                }
+            }
+        }
+        units::join_walls(&mut self.units);
     }
 
     /// The question the campaign's map asks now, if any: whether to defend a territory, or
@@ -5951,6 +6013,7 @@ impl Game {
         };
         let tech = campaign.tech;
         let from = campaign.attacked_from(mission);
+        let kept = enemy.map_or_else(Vec::new, |enemy| campaign.kept(mission, enemy));
         self.mission = Some(mission);
         self.briefing = None;
         self.start_battle(map, Some(house), BattleKind::Campaign);
@@ -5973,10 +6036,13 @@ impl Game {
             self.clear_for_script();
             if let Some(enemy) = enemy {
                 let terrain = battlefield::terrain(self.battle_map);
-                self.side_starts = [terrain.player_start(from), terrain.computer_start(None)];
+                let near = kept.first().map(|kept| kept.at);
+                self.side_starts = [terrain.player_start(from), terrain.computer_start(near)];
                 self.add_starting_forces(tech, [house, enemy]);
             }
             self.run_first_script(lines);
+            // Put back after the script's first run, so as not to stand where it builds.
+            self.put_back_kept(&kept);
         }
     }
 
@@ -10042,6 +10108,60 @@ mod tests {
         );
         assert!(game.units.iter().any(|u| u.owner == 1));
         assert_eq!(mission::Battle::base(&game, 0), player);
+    }
+
+    #[test]
+    fn a_territorys_buildings_left_standing_come_back_for_the_enemy_in_its_next_battle() {
+        let mut game = Game::new(1280.0, 800.0);
+        assert!(game.play_mission("ORP3D30TL"));
+        let mission = game.mission.unwrap();
+        let enemy = game.campaign.as_ref().unwrap().enemy(mission);
+        let player = game.faction.unwrap();
+        // The battle ends with a windtrap of each house standing, the enemy's hurt.
+        let spot = |n: f32| (2000.0 + n * 800.0, 2000.0);
+        let put = |game: &mut Game, house, owner, at| {
+            let id = game.next_unit_id;
+            game.next_unit_id += 1;
+            let terrain = battlefield::terrain(game.battle_map);
+            let side = (owner, TeamColor::Yellow);
+            let how = (false, Some(Facing::default()), units::Anchor::Nearest);
+            units::put(
+                &mut game.units,
+                terrain,
+                at,
+                (Role::Windtrap, house),
+                side,
+                how,
+                id,
+            );
+            id
+        };
+        game.units.retain(|u| !u.kind.is_building());
+        let theirs = put(&mut game, enemy, 1, spot(0.0));
+        put(&mut game, player, 0, spot(1.0));
+        let at = {
+            let windtrap = game.units.iter_mut().find(|u| u.id == theirs).unwrap();
+            windtrap.health /= 2.0;
+            (windtrap.x, windtrap.z, windtrap.health)
+        };
+        let standing = game.standing_buildings();
+        assert_eq!(standing.len(), 2, "every house's is kept");
+        let campaign = game.campaign.as_mut().unwrap();
+        campaign.keep(mission, standing);
+        assert_eq!(campaign.kept(mission, enemy).len(), 1);
+        // Fought over again, the enemy has its windtrap back, as hurt; the player has not.
+        game.fight(mission);
+        let windtraps: Vec<&Unit> = game
+            .units
+            .iter()
+            .filter(|u| u.role == Role::Windtrap && u.alive)
+            .collect();
+        assert!(
+            windtraps
+                .iter()
+                .any(|u| u.owner == 1 && (u.x, u.z, u.health) == at && u.house == enemy)
+        );
+        assert!(windtraps.iter().all(|u| u.owner != 0), "not the player's");
     }
 
     #[test]

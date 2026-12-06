@@ -1736,7 +1736,7 @@ impl Plot {
         off(u, self.u, self.cols).hypot(off(v, self.v, self.rows)) * CELL_SIDE
     }
 
-    fn contains(self, (u, v): (i32, i32)) -> bool {
+    pub fn contains(self, (u, v): (i32, i32)) -> bool {
         (self.u..self.u + self.cols).contains(&u) && (self.v..self.v + self.rows).contains(&v)
     }
 

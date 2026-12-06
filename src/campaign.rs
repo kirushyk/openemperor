@@ -18,6 +18,7 @@ use crate::battlefield::next_random;
 use crate::game::Faction;
 use crate::maps;
 use crate::tok::{self, Token};
+use crate::units::{Facing, Role};
 use crate::xbf;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -726,6 +727,18 @@ pub enum Side {
     Gunseng,
 }
 
+/// A building left standing on a territory when its battle ended, which GAME.EXE keeps with
+/// the territory, by house (0x4929c7, 0x4978b0), and puts back for that house's computer side
+/// the next time the territory is fought over (0x4924c0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kept {
+    pub role: Role,
+    pub house: Faction,
+    pub at: (f32, f32),
+    pub facing: Facing,
+    pub health: f32,
+}
+
 /// A battle of the campaign.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mission {
@@ -778,6 +791,8 @@ pub struct Campaign {
     attacks: Vec<(usize, Faction)>,
     /// Whether the player has just been warned to gain ground or lose the campaign.
     pub warned: bool,
+    /// What each territory fought over has standing on it from its last battle, by its place.
+    kept: Vec<(usize, Vec<Kept>)>,
     over: Option<bool>,
     random: u32,
 }
@@ -803,6 +818,7 @@ impl Campaign {
             back_to: FIRST_PHASE,
             attacks: Vec::new(),
             warned: false,
+            kept: Vec::new(),
             over: None,
             random: seed | 1,
         }
@@ -968,6 +984,28 @@ impl Campaign {
                 Side::Gunseng => GUNSENG_PHASE,
             });
         }
+    }
+
+    /// Keeps what stands on a battle's territory as the battle ends, in place of what was
+    /// kept there before: GAME.EXE clears each house's and keeps every side's (0x492a1c).
+    pub fn keep(&mut self, mission: Mission, standing: Vec<Kept>) {
+        let (Mission::Attack(at) | Mission::Defend(at, _)) = mission else {
+            return;
+        };
+        self.kept.retain(|&(of, _)| of != at);
+        if !standing.is_empty() {
+            self.kept.push((at, standing));
+        }
+    }
+
+    /// What a house has kept standing on a battle's territory from its last battle there.
+    pub fn kept(&self, mission: Mission, house: Faction) -> Vec<Kept> {
+        let (Mission::Attack(at) | Mission::Defend(at, _)) = mission else {
+            return Vec::new();
+        };
+        let kept = self.kept.iter().filter(|&&(of, _)| of == at);
+        let all = kept.flat_map(|(_, standing)| standing);
+        all.filter(|kept| kept.house == house).copied().collect()
     }
 
     /// The player lets the territory under attack go without a fight.
@@ -1460,6 +1498,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_territory_keeps_what_stood_after_its_last_battle_by_house_and_saves_it() {
+        let mut campaign = on_the_map(Faction::Atreides);
+        let kept = |house, x| Kept {
+            role: Role::Windtrap,
+            house,
+            at: (x, 100.0),
+            facing: Facing::default(),
+            health: 500.0,
+        };
+        let attack = Mission::Attack(8);
+        campaign.keep(
+            attack,
+            vec![kept(Faction::Harkonnen, 1.0), kept(Faction::Atreides, 2.0)],
+        );
+        assert_eq!(
+            campaign.kept(attack, Faction::Harkonnen),
+            vec![kept(Faction::Harkonnen, 1.0)]
+        );
+        let defence = Mission::Defend(8, Faction::Harkonnen);
+        assert_eq!(
+            campaign.kept(defence, Faction::Atreides).len(),
+            1,
+            "the same ground"
+        );
+        assert!(
+            campaign
+                .kept(Mission::Attack(9), Faction::Harkonnen)
+                .is_empty()
+        );
+        // The next battle there keeps only what stands after it.
+        campaign.keep(defence, vec![kept(Faction::Ordos, 3.0)]);
+        assert!(campaign.kept(attack, Faction::Harkonnen).is_empty());
+        let mut out = crate::save::Writer::default();
+        crate::save::Saved::put(&campaign, &mut out);
+        let bytes = out.into_bytes();
+        let read: Campaign =
+            crate::save::Saved::take(&mut crate::save::Reader::new(&bytes)).unwrap();
+        assert_eq!(
+            read.kept(attack, Faction::Ordos),
+            vec![kept(Faction::Ordos, 3.0)]
+        );
+    }
+
+    #[test]
     fn a_won_attack_takes_the_territory_and_two_battles_move_on_to_the_heighliner() {
         let mut campaign = on_the_map(Faction::Atreides);
         campaign.finish(Mission::Attack(8), true);
@@ -1666,7 +1748,8 @@ pub(crate) mod tests {
 
 // What of this goes into a saved game: see `crate::save`.
 crate::save::saved! {
-    struct Campaign { house, owners, phase, tech, reached, battles, captured, barren, back_to, attacks, warned, over, random }
+    struct Campaign { house, owners, phase, tech, reached, battles, captured, barren, back_to, attacks, warned, over, random, kept }
+    struct Kept { role, house, at, facing, health }
     enum Mission { Start, Attack(a), Defend(a, b), Heighliner, HomeDefence, CivilWar(a), Homeworld(a), Final }
     enum Side { Copec, Gunseng }
 }

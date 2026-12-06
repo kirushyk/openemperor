@@ -292,6 +292,17 @@ pub fn data() -> Option<&'static Data> {
     DATA.get()
 }
 
+/// The files of the movies `Movies.txt` names, each once, in its order.
+pub fn movie_files() -> Vec<&'static str> {
+    let mut files: Vec<&'static str> = Vec::new();
+    for movie in data().map_or(&[][..], |data| &data.movies) {
+        if !files.contains(&movie.file.as_str()) {
+            files.push(&movie.file);
+        }
+    }
+    files
+}
+
 fn read(disc: &Path) -> Option<Data> {
     let cabinet = std::fs::read(disc.join(CABINET)).ok()?;
     let from = |index: &str, data: &str, name: &str| {

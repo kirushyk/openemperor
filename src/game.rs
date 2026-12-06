@@ -537,15 +537,26 @@ pub enum ConsoleLine {
 }
 
 /// What the console's `help` answers.
-const CONSOLE_HELP: [&str; 4] = [
+const CONSOLE_HELP: [&str; 12] = [
     "add NAME [SIDE]: puts one of the rules' NAME where the map is clicked, for SIDE",
     "  (0 the player, 1 the first opponent...); right click or Escape stops",
+    "info: what the selected units are, their health, rank and place",
+    "money [CREDITS [SIDE]]: what a side has, or gives it this much",
+    "reveal: lifts the fog of war from the whole battle",
+    "win, lose: ends the battle so",
+    "tech [LEVEL]: the campaign's tech level, or sets it",
+    "veteran RANK: puts the selected units at this rank, 0 to 3",
+    "movie NAME: plays one of the campaign's movies",
+    "movies: lists the campaign's movies",
     "exit: quits the game",
     "Tab completes a command or a name, or lists those that fit",
 ];
 
 /// The console's commands, for Tab to complete.
-const CONSOLE_COMMANDS: [&str; 3] = ["add", "exit", "help"];
+const CONSOLE_COMMANDS: [&str; 12] = [
+    "add", "exit", "help", "info", "lose", "money", "movie", "movies", "reveal", "tech", "veteran",
+    "win",
+];
 
 /// How many names Tab lists on each of the console's lines.
 const CONSOLE_NAMES_A_LINE: usize = 6;
@@ -3346,6 +3357,8 @@ pub struct Game {
     movie_playing: bool,
     /// The movies the campaign plays before its map comes back, by their files.
     interlude: Vec<&'static str>,
+    /// Where a movie the console asked for goes back to, once it is over.
+    interlude_back: Option<Screen>,
     /// Whether a Control key is down, which turns clicks into attack orders.
     control_held: bool,
     /// The ids of the units assigned to each of the number keys 1 to 9.
@@ -3502,6 +3515,7 @@ impl Game {
             menu_seconds: 0.0,
             movie_playing: false,
             interlude: Vec::new(),
+            interlude_back: None,
             control_held: false,
             control_groups: Default::default(),
             next_unit_id: 0,
@@ -6043,7 +6057,10 @@ impl Game {
             }
             _ => {
                 self.interlude.clear();
-                self.back_to_campaign();
+                match self.interlude_back.take() {
+                    Some(screen) => self.set_screen(screen),
+                    None => self.back_to_campaign(),
+                }
             }
         }
     }
@@ -6908,6 +6925,10 @@ impl Game {
         let choices = match before.split_whitespace().collect::<Vec<_>>()[..] {
             [] => CONSOLE_COMMANDS.map(String::from).to_vec(),
             ["add"] => units::rules_names(),
+            ["movie"] => campaign::movie_files()
+                .into_iter()
+                .map(String::from)
+                .collect(),
             _ => Vec::new(),
         };
         let word = word.to_ascii_lowercase();
@@ -6933,16 +6954,21 @@ impl Game {
         } else if agreed > word.len() {
             self.console.line = format!("{before}{}", &first[..agreed]);
         } else {
-            // In columns, the console's letters all being as wide.
-            let width = fitting.iter().map(|name| name.len()).max().unwrap_or(0);
-            let listed = fitting.chunks(CONSOLE_NAMES_A_LINE).map(|names| {
-                let row: Vec<String> = names.iter().map(|name| format!("{name:width$}")).collect();
-                row.join("  ").trim_end().to_string()
-            });
-            self.console
-                .lines
-                .extend(listed.map(|names| (ConsoleLine::Help, names)));
+            let fitting: Vec<&str> = fitting.iter().map(|name| name.as_str()).collect();
+            self.list_in_columns(&fitting);
         }
+    }
+
+    /// Writes names into the console in columns, the console's letters all being as wide.
+    fn list_in_columns(&mut self, names: &[&str]) {
+        let width = names.iter().map(|name| name.len()).max().unwrap_or(0);
+        let listed = names.chunks(CONSOLE_NAMES_A_LINE).map(|names| {
+            let row: Vec<String> = names.iter().map(|name| format!("{name:width$}")).collect();
+            row.join("  ").trim_end().to_string()
+        });
+        self.console
+            .lines
+            .extend(listed.map(|names| (ConsoleLine::Help, names)));
     }
 
     /// Does what a line typed into the console says, and writes it and the answer there.
@@ -6969,10 +6995,147 @@ impl Game {
                 Ok(side) => vec![self.ask_to_put(name, side)],
                 Err(_) => vec![format!("{side} is not a side's number")],
             },
+            ["info"] => self.selected_info(),
+            ["money"] => vec![self.give_money(None, 0)],
+            ["money", credits] => match credits.parse() {
+                Ok(credits) => vec![self.give_money(Some(credits), 0)],
+                Err(_) => vec![format!("{credits} is not a number of credits")],
+            },
+            ["money", credits, side] => match (credits.parse(), side.parse()) {
+                (Ok(credits), Ok(side)) => vec![self.give_money(Some(credits), side)],
+                _ => vec![format!("{credits} {side}: credits and a side's number")],
+            },
+            ["reveal"] => vec![self.reveal()],
+            ["win"] => vec![self.end_battle(Outcome::Victory)],
+            ["lose"] => vec![self.end_battle(Outcome::Defeat)],
+            ["tech"] => vec![self.set_tech(None)],
+            ["tech", level] => match level.parse() {
+                Ok(level) => vec![self.set_tech(Some(level))],
+                Err(_) => vec![format!("{level} is not a tech level")],
+            },
+            ["veteran", rank] => match rank.parse() {
+                Ok(rank) => vec![self.promote_selected(rank)],
+                Err(_) => vec![format!("{rank} is not a rank")],
+            },
+            ["movie", name] => vec![self.play_movie(name)],
+            ["movies"] => {
+                let files = campaign::movie_files();
+                if files.is_empty() {
+                    vec!["No campaign's movies: the disc's campaign is not read".to_string()]
+                } else {
+                    self.list_in_columns(&files);
+                    return;
+                }
+            }
             _ => vec![format!("Unknown command: {}; help lists them", words[0])],
         };
         let answer = answer.into_iter().map(|line| (ConsoleLine::Said, line));
         self.console.lines.extend(answer);
+    }
+
+    /// What the selected units are: their rules' section, side, health, rank and place.
+    fn selected_info(&self) -> Vec<String> {
+        let selected = self.selected_units();
+        if self.screen != Screen::InGame || selected.is_empty() {
+            return vec!["Nothing is selected".to_string()];
+        }
+        selected
+            .into_iter()
+            .map(|u| {
+                format!(
+                    "{} #{} side {}: health {:.0}/{:.0}, rank {} ({} points), {:?}, at ({:.0}, {:.0})",
+                    u.role.rules_section(u.house),
+                    u.id,
+                    u.owner,
+                    u.health,
+                    u.max_health(),
+                    u.rank(),
+                    u.experience,
+                    u.weapon,
+                    u.x,
+                    u.z
+                )
+            })
+            .collect()
+    }
+
+    /// Gives a side this many credits, or with none says what it has.
+    fn give_money(&mut self, credits: Option<i32>, owner: usize) -> String {
+        if self.screen != Screen::InGame {
+            return "Only in a battle".to_string();
+        }
+        let Some(held) = self.money.get_mut(owner) else {
+            return format!("There is no side {owner}");
+        };
+        if let Some(credits) = credits {
+            *held = held.saturating_add(credits);
+        }
+        format!("Side {owner} has {held} credits")
+    }
+
+    /// Lifts the fog of war from the battle.
+    fn reveal(&mut self) -> String {
+        if self.screen != Screen::InGame {
+            return "Only in a battle".to_string();
+        }
+        match self.fog.take() {
+            Some(_) => "The fog of war is lifted".to_string(),
+            None => "This battle has no fog of war".to_string(),
+        }
+    }
+
+    /// Ends the battle now as won or lost.
+    fn end_battle(&mut self, outcome: Outcome) -> String {
+        if self.screen != Screen::InGame || self.outcome.is_some() {
+            return "Only in a battle not yet over".to_string();
+        }
+        self.decide(outcome);
+        format!("{outcome:?}")
+    }
+
+    /// Sets the campaign's tech level, or with none says what it is.
+    fn set_tech(&mut self, level: Option<u32>) -> String {
+        let Some(campaign) = &mut self.campaign else {
+            return "Only in a campaign".to_string();
+        };
+        if let Some(level) = level {
+            campaign.tech = level.min(MOST_TECH);
+        }
+        let tech = campaign.tech;
+        format!(
+            "The campaign's tech level is {tech}; its battles offer {}",
+            self.tech()
+        )
+    }
+
+    /// Puts the selected units at this rank, as far as each kind has ranks.
+    fn promote_selected(&mut self, rank: u32) -> String {
+        if self.screen != Screen::InGame {
+            return "Only in a battle".to_string();
+        }
+        let set = self
+            .units
+            .iter_mut()
+            .filter(|u| u.selected)
+            .map(|u| u.set_rank(rank))
+            .filter(|&set| set)
+            .count();
+        format!("{set} put at rank {rank}")
+    }
+
+    /// Plays one of the campaign's movies, then goes back to where it was asked for.
+    fn play_movie(&mut self, name: &str) -> String {
+        let Some(file) = campaign::movie_files()
+            .into_iter()
+            .find(|file| file.eq_ignore_ascii_case(name))
+        else {
+            return format!("No movie is called {name}; movies lists them");
+        };
+        self.interlude = vec![file];
+        self.interlude_back = Some(self.screen);
+        self.console.open = false;
+        self.set_screen(Screen::Interlude(0));
+        format!("Playing {file}")
     }
 
     /// Readies the next click on the map to put one of the rules' `name` there for this side,
@@ -8356,7 +8519,7 @@ battle_state! {
         cut_buildings, console, name_focused, dropdown_open, map_folder, map_scroll, color_open, focused,
         key_paused, stats_open, minimap_dragging, reply, last_pick, placing_press, wall_start,
         aiming_strike, click_mode, speeches, last_said, selection_anchor, press_point,
-        scrolled_since_press, menu_seconds, movie_playing, interlude, control_held, battles_begun,
+        scrolled_since_press, menu_seconds, movie_playing, interlude, interlude_back, control_held, battles_begun,
         screen_elapsed, saves_folder, saves, saves_scroll, saves_picked, save_name,
         save_question, save_notice, saves_back,
     ]
@@ -18530,6 +18693,114 @@ mod tests {
             ConsoleLine::Help,
             "help's own colour"
         );
+    }
+
+    /// Types a line into the open console and gives back the last line it answered.
+    fn command(game: &mut Game, line: &str) -> String {
+        game.console.open = true;
+        type_into(game, line);
+        game.handle(Event::KeyDown(Key::Enter));
+        game.console.lines.last().unwrap().1.clone()
+    }
+
+    #[test]
+    fn the_console_gives_money_lifts_the_fog_and_ends_a_battle() {
+        let mut game = in_fog_battle();
+        let money = game.money[0];
+        assert_eq!(
+            command(&mut game, "money 500"),
+            format!("Side 0 has {} credits", money + 500)
+        );
+        assert_eq!(game.money[0], money + 500);
+        command(&mut game, "money 7 1");
+        assert!(command(&mut game, "money 7 9").starts_with("There is no side 9"));
+        assert_eq!(command(&mut game, "reveal"), "The fog of war is lifted");
+        assert!(game.fog.is_none());
+        assert_eq!(
+            command(&mut game, "reveal"),
+            "This battle has no fog of war"
+        );
+        command(&mut game, "win");
+        assert_eq!(game.outcome, Some(Outcome::Victory));
+        assert_eq!(
+            command(&mut game, "lose"),
+            "Only in a battle not yet over",
+            "already decided"
+        );
+        assert_eq!(game.outcome, Some(Outcome::Victory));
+
+        let mut game = in_battle();
+        command(&mut game, "lose");
+        assert_eq!(game.outcome, Some(Outcome::Defeat));
+    }
+
+    #[test]
+    fn the_console_tells_of_the_selected_units_and_sets_their_rank() {
+        let mut game = in_battle();
+        let ours = game
+            .units
+            .iter()
+            .position(|u| u.owner == 0 && u.role.veterancy(u.house).is_some())
+            .unwrap();
+        assert_eq!(command(&mut game, "info"), "Nothing is selected");
+        game.units[ours].selected = true;
+        let share = game.units[ours].health / game.units[ours].max_health();
+        assert_eq!(command(&mut game, "veteran 2"), "1 put at rank 2");
+        assert_eq!(game.units[ours].rank(), 2);
+        let health = game.units[ours].health / game.units[ours].max_health();
+        assert!((health - share).abs() < 1e-5, "the same share of health");
+        assert!(command(&mut game, "info").contains("rank 2"));
+        assert_eq!(command(&mut game, "veteran 4"), "0 put at rank 4");
+        assert_eq!(game.units[ours].rank(), 2, "no fourth rank");
+        command(&mut game, "veteran 0");
+        assert_eq!(game.units[ours].rank(), 0);
+    }
+
+    #[test]
+    fn the_console_sets_a_campaigns_tech_level() {
+        let mut game = in_battle();
+        assert_eq!(command(&mut game, "tech 3"), "Only in a campaign");
+        let mut game = campaign_battle();
+        game.update(LOADING_SECONDS);
+        assert_eq!(
+            command(&mut game, "tech 3"),
+            "The campaign's tech level is 3; its battles offer 4"
+        );
+        assert_eq!(game.tech(), 4);
+        command(&mut game, "tech 99");
+        assert_eq!(game.tech(), MOST_TECH);
+    }
+
+    #[test]
+    fn the_console_plays_a_movie_and_goes_back_to_the_battle() {
+        let mut game = campaign_battle();
+        game.update(LOADING_SECONDS);
+        let files = campaign::movie_files();
+        let before = game.console.lines.len();
+        command(&mut game, "movies");
+        let listed: String = game.console.lines[before + 1..]
+            .iter()
+            .map(|(_, line)| line.as_str())
+            .collect();
+        assert!(files.iter().all(|file| listed.contains(file)));
+        let file = files[0];
+        assert_eq!(
+            command(&mut game, &file.to_ascii_lowercase()),
+            format!(
+                "Unknown command: {}; help lists them",
+                file.to_ascii_lowercase()
+            ),
+        );
+        assert_eq!(
+            command(&mut game, &format!("movie {}", file.to_ascii_lowercase())),
+            format!("Playing {file}")
+        );
+        assert_eq!(game.screen, Screen::Interlude(0));
+        assert_eq!(game.interlude_movie(), Some(file));
+        assert!(!game.console.open);
+        game.handle(Event::KeyDown(Key::Escape));
+        assert_eq!(game.screen, Screen::InGame);
+        assert!(command(&mut game, "movie Nothing").starts_with("No movie is called"));
     }
 
     #[test]

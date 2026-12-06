@@ -4948,6 +4948,25 @@ impl Unit {
         true
     }
 
+    /// Puts it at this level, 0 for none, its score made the one that reaches it, keeping the
+    /// share of its health it had; `false` if it has no such level.
+    pub fn set_rank(&mut self, rank: u32) -> bool {
+        let score = match rank.checked_sub(1) {
+            None => 0,
+            Some(at) => {
+                let levels = self.role.veterancy(self.house);
+                match levels.and_then(|levels| levels.get(at as usize)) {
+                    Some(level) => level.score,
+                    None => return false,
+                }
+            }
+        };
+        let share = self.health / self.max_health();
+        self.experience = score;
+        self.health = self.max_health() * share;
+        true
+    }
+
     /// Whether a repair vehicle can work on it: a vehicle, or an aircraft while it is grounded.
     pub fn can_be_repaired(&self) -> bool {
         self.kind == UnitKind::Vehicle || (self.kind.flies() && self.is_grounded())

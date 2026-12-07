@@ -2928,9 +2928,18 @@ impl Role {
     /// How much a computer's side makes of one as a threat, the rules' `AIThreat`, its house's
     /// own where the houses' differ. What the rules give none is none (0x439e12).
     pub fn ai_threat(self, house: Faction) -> u8 {
-        let ours = AI_THREATS
+        // Worked out once: hunting asks for it of every unit, every update.
+        static THREATS: std::sync::OnceLock<Vec<((Role, Faction), u8)>> =
+            std::sync::OnceLock::new();
+        let threats = THREATS.get_or_init(|| {
+            AI_THREATS
+                .iter()
+                .filter_map(|&(name, threat)| Some((Role::named(name)?, threat)))
+                .collect()
+        });
+        let ours = threats
             .iter()
-            .filter_map(|&(name, threat)| Some((Role::named(name)?, threat)))
+            .copied()
             .filter(|&((role, _), _)| role == self);
         let (mut first, mut own) = (None, None);
         for ((_, of), threat) in ours {

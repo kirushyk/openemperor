@@ -967,14 +967,14 @@ const SCENERY: [SceneryKind; 60] = [
     SceneryKind { rules_name: "HLINMHut2", name: "Hut", health: 1000.0, plot: (3, 2), roof: 80.0 },
     SceneryKind { rules_name: "HLINMhut", name: "Hut", health: 1000.0, plot: (4, 3), roof: 80.0 },
     SceneryKind { rules_name: "HLINOxygen", name: "Oxygen Plant", health: 3000.0, plot: (8, 7), roof: 80.0 },
-    SceneryKind { rules_name: "INCrash", name: "Wreck", health: 10.0, plot: (3, 3), roof: 80.0 },
+    SceneryKind { rules_name: "INCrash", name: "Crash Wreckage", health: 10.0, plot: (3, 3), roof: 80.0 },
     SceneryKind { rules_name: "INFRCampFire", name: "Camp Fire", health: 1000.0, plot: (1, 1), roof: 80.0 },
     SceneryKind { rules_name: "INFRTent", name: "Tent", health: 1000.0, plot: (3, 3), roof: 80.0 },
     SceneryKind { rules_name: "INFRTent2", name: "Tent", health: 1000.0, plot: (3, 3), roof: 80.0 },
     SceneryKind { rules_name: "INHouse", name: "House", health: 1000.0, plot: (2, 3), roof: 80.0 },
     SceneryKind { rules_name: "INMartHouse", name: "House", health: 1000.0, plot: (5, 3), roof: 80.0 },
     SceneryKind { rules_name: "INMartHouse2", name: "House", health: 1000.0, plot: (5, 3), roof: 80.0 },
-    SceneryKind { rules_name: "INMedicalWreck", name: "Wreck", health: 2000.0, plot: (2, 2), roof: 80.0 },
+    SceneryKind { rules_name: "INMedicalWreck", name: "Wrecked Medical Vehicle", health: 2000.0, plot: (2, 2), roof: 80.0 },
     SceneryKind { rules_name: "INPalace", name: "Palace", health: 1000.0, plot: (5, 4), roof: 80.0 },
     SceneryKind { rules_name: "INStore", name: "Store", health: 1000.0, plot: (2, 2), roof: 80.0 },
     SceneryKind { rules_name: "INStore2", name: "Store", health: 1000.0, plot: (2, 2), roof: 80.0 },
@@ -1182,7 +1182,10 @@ impl Prop {
             Prop::FactoryFrigate => "Factory Frigate",
             Prop::Spotlight => "Spotlight",
             Prop::GreenSmoke => "Smoke",
-            Prop::CrawlerWreck | Prop::HarvesterWreck | Prop::BuggyWreck => "Wreck",
+            // The game's `ObjectTips` for each.
+            Prop::CrawlerWreck => "Wrecked Sandcrawler",
+            Prop::HarvesterWreck => "Wrecked Harvester",
+            Prop::BuggyWreck => "Wrecked Sand Buggy",
             Prop::HungFigure => "Hanged Figure",
             Prop::Scenery(scenery) => scenery.kind().name,
         }
@@ -2481,8 +2484,8 @@ impl Role {
     }
 
     /// The crate it leaves where it stood once destroyed, of those we have: the rules'
-    /// `ObjectTypeWhenGone`, a money crate for each wreck and a projector's crate, holding an
-    /// infiltrator, for an Ixian transport.
+    /// `ObjectTypeWhenGone`, a money crate for each wreck, a projector's crate, holding an
+    /// infiltrator, for an Ixian transport, and a leech's for a Tleilaxu one.
     pub fn crate_when_gone(self) -> Option<CrateKind> {
         let name = match self {
             Role::Prop(prop) => prop.rules_name(),
@@ -2494,6 +2497,7 @@ impl Role {
                 Some(CrateKind::Money)
             }
             "IXTransport" => Some(CrateKind::Infiltrator),
+            "TLTransport" => Some(CrateKind::Leech),
             _ => None,
         }
     }
@@ -10252,11 +10256,13 @@ pub enum CrateKind {
     Contaminator,
     /// An Ixian pod with an infiltrator in it.
     Infiltrator,
+    /// A Tleilaxu transport's crate with a leech in it.
+    Leech,
 }
 
 impl CrateKind {
     /// Each kind with the rules' names for crates of it.
-    const NAMED: [(CrateKind, &'static [&'static str]); 4] = [
+    const NAMED: [(CrateKind, &'static [&'static str]); 5] = [
         (CrateKind::Money, &["MoneyCrate"]),
         (
             CrateKind::Sardaukar,
@@ -10268,6 +10274,7 @@ impl CrateKind {
             CrateKind::Infiltrator,
             &["InfiltratorCrate", "ProjectorCrate"],
         ),
+        (CrateKind::Leech, &["LeechCrate"]),
     ];
 
     /// The kind of crate of this name in the rules, if it is one of ours.
@@ -10286,6 +10293,7 @@ impl CrateKind {
             CrateKind::Sardaukar => Gift::Unit(Role::ImSardaukar),
             CrateKind::Contaminator => Gift::Unit(Role::TlContaminator),
             CrateKind::Infiltrator => Gift::Unit(Role::IxInfiltrator),
+            CrateKind::Leech => Gift::Unit(Role::TlLeech),
         }
     }
 }
@@ -11813,7 +11821,7 @@ crate::save::saved! {
     struct Carried { carrier, vehicle, height }
     struct Crate { x, z, kind, gift, left }
     enum Gift { Money(a), Unit(a) }
-    enum CrateKind { Money, Sardaukar, Contaminator, Infiltrator }
+    enum CrateKind { Money, Sardaukar, Contaminator, Infiltrator, Leech }
     enum Flight { Coming, Slowing, Descending, Landing, Down, TakingOff, Climbing, Speeding, Leaving }
     struct Frigate { at, heading, flight, stage, cargo, starport, owner, color, deck, deck_heading, away, slowing_from, release_in }
     enum WormDoing { Surfacing, Roaming, Biting, Sinking }
@@ -17483,7 +17491,7 @@ mod tests {
             gift("ProjectorCrate"),
             Some(Gift::Unit(Role::IxInfiltrator))
         );
-        assert_eq!(gift("LeechCrate"), None, "no leech of ours to hold");
+        assert_eq!(gift("LeechCrate"), Some(Gift::Unit(Role::TlLeech)));
     }
 
     #[test]

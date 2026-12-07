@@ -14687,6 +14687,30 @@ mod tests {
     }
 
     #[test]
+    fn a_tleilaxu_transports_wreck_leaves_a_leech_and_wrecks_go_by_their_own_names() {
+        let (tleilaxu, _) = Role::named("TLTransport").unwrap();
+        assert_eq!(tleilaxu.crate_when_gone(), Some(units::CrateKind::Leech));
+        assert_eq!(
+            units::CrateKind::Leech.gift(),
+            units::Gift::Unit(Role::TlLeech)
+        );
+        assert_eq!(
+            units::CrateKind::named("LeechCrate"),
+            Some(units::CrateKind::Leech)
+        );
+        for (name, shown) in [
+            ("INBuggyWreck", "Wrecked Sand Buggy"),
+            ("INHarvesterWreck", "Wrecked Harvester"),
+            ("INSandCrawlerWreck", "Wrecked Sandcrawler"),
+            ("INMedicalWreck", "Wrecked Medical Vehicle"),
+            ("INCrash", "Crash Wreckage"),
+        ] {
+            let (role, _) = Role::named(name).unwrap();
+            assert_eq!(role.name(), shown);
+        }
+    }
+
+    #[test]
     fn a_second_click_on_a_building_makes_it_the_primary_of_its_kind() {
         let mut game = in_battle();
         let first = game

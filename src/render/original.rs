@@ -1012,11 +1012,12 @@ const SCENERY: &[(&str, &str)] = &[
 ];
 
 /// The original's model of each kind of crate.
-const CRATES: [(CrateKind, &str); 4] = [
+const CRATES: [(CrateKind, &str); 5] = [
     (CrateKind::Money, "crates\\G_Crates_H0.xbf"),
     (CrateKind::Sardaukar, "crates\\Crate_IM_Sarcophahus_H0.xbf"),
     (CrateKind::Contaminator, "crates\\Crate_TL_Egg_H0.xbf"),
     (CrateKind::Infiltrator, "crates\\Crate_IX_Pod_H0.xbf"),
+    (CrateKind::Leech, "crates\\Crate_TL_Transport_H0.xbf"),
 ];
 
 /// The original's model of each of the rules' `[DebrisTypes]`: its art list's `Xaf`, read

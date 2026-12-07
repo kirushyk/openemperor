@@ -4148,9 +4148,14 @@ impl Game {
 
     /// Where a side fires its superweapon: at the enemy's thing round which the most of what
     /// it would strike is worth the most, as the original's computer picks a square of its
-    /// enemy's to fire at once charged. None with nothing of its enemies' to strike.
+    /// enemy's to fire at once charged. The original aims the Death Hand only at buildings,
+    /// the others only at units (0x4400c4). None with nothing of its enemies' to aim at.
     fn superweapon_target(&self, owner: usize, weapon: Superweapon) -> Option<(f32, f32)> {
         let reach = weapon.reach();
+        let aimed_at = |u: &Unit| match weapon {
+            Superweapon::HkDeathHand => u.kind.is_building(),
+            Superweapon::AtHawkWeapon | Superweapon::OrBeamWeapon => !u.kind.is_building(),
+        };
         let struck = |u: &Unit| {
             u.alive
                 && u.owner != units::NEUTRAL
@@ -4170,7 +4175,7 @@ impl Game {
         };
         self.units
             .iter()
-            .filter(|u| struck(u))
+            .filter(|u| struck(u) && aimed_at(u))
             .max_by_key(|u| worth(u))
             .map(|u| (u.x, u.z))
     }
@@ -11949,6 +11954,54 @@ mod tests {
         click(&mut game, Action::Tutorial);
         assert_eq!(game.recharge(0), None);
         assert!(game.combat.launches.is_empty());
+    }
+
+    #[test]
+    fn the_computers_death_hand_waits_for_a_building_to_aim_at() {
+        let mut game = in_battle();
+        let enemy = game.units.iter().position(|u| u.owner == 1).unwrap();
+        let mut palace = game.units[enemy];
+        palace.role = Role::Palace(Faction::Harkonnen);
+        palace.kind = UnitKind::Building;
+        palace.id = game.next_unit_id;
+        game.next_unit_id += 1;
+        game.units.push(palace);
+        let buildings = |game: &Game| {
+            game.units
+                .iter()
+                .filter(|u| u.owner == 0 && u.kind.is_building())
+                .map(|u| (u.x, u.z))
+                .collect::<Vec<_>>()
+        };
+        // Its enemies keep their units but none of their buildings.
+        game.units.retain(|u| u.owner == 1 || !u.kind.is_building());
+        assert!(
+            game.units.iter().any(|u| u.owner == 0),
+            "the player has units"
+        );
+        game.recharges.resize(game.money.len(), None);
+        game.recharges[1] = Some(0.0);
+        game.update(0.05);
+        assert!(
+            game.combat.launches.is_empty(),
+            "no building of its enemies' to aim at"
+        );
+
+        let mut yard = *game.units.iter().find(|u| u.owner == 0).unwrap();
+        yard.role = Role::Windtrap;
+        yard.kind = UnitKind::Building;
+        yard.id = game.next_unit_id;
+        game.next_unit_id += 1;
+        game.units.push(yard);
+        game.update(0.05);
+        assert_eq!(game.combat.launches.len(), 1, "it fires once there is one");
+        let to = game.combat.launches[0].to;
+        assert!(
+            buildings(&game)
+                .iter()
+                .any(|&(x, z)| (x - to.0).hypot(z - to.2) < 1.0),
+            "at the building"
+        );
     }
 
     #[test]

@@ -919,12 +919,13 @@ pub const TEAM_COLORS: [TeamColor; 8] = [
     TeamColor::LightPink,
 ];
 
-/// The colour a great house fights in outside a skirmish.
+/// The colour a great house fights in outside a skirmish, as GAME.EXE gives each house's
+/// player in a campaign (0x490620): Atreides the first, Harkonnen the second, Ordos the third.
 fn house_color(house: Faction) -> TeamColor {
     match house {
         Faction::Atreides => TeamColor::Blue,
         Faction::Harkonnen => TeamColor::Red,
-        Faction::Ordos => TeamColor::Green,
+        Faction::Ordos => TeamColor::Cyan,
     }
 }
 
@@ -9690,7 +9691,7 @@ mod tests {
         let rows = game.stats_rows();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].faction, Some(Faction::Ordos));
-        assert_eq!(rows[0].color, TeamColor::Green);
+        assert_eq!(rows[0].color, TeamColor::Cyan);
         assert_ne!(rows[1].color, rows[0].color);
     }
 
@@ -9707,7 +9708,7 @@ mod tests {
         let side = TeamColor::Yellow;
         let of = |role, house| game.colour_of((role, house), side);
         assert_eq!(of(Role::HkAssault, Faction::Harkonnen), TeamColor::Red);
-        assert_eq!(of(Role::OrKobra, Faction::Ordos), TeamColor::Green);
+        assert_eq!(of(Role::OrKobra, Faction::Ordos), TeamColor::Cyan);
         let (niap, house) = Role::named("GUNIAP").unwrap();
         assert!(matches!(niap, Role::Extra(extra) if extra.house().is_none()));
         assert_eq!(of(niap, house), side, "a sub-house's in its side's");

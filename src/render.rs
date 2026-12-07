@@ -5443,17 +5443,21 @@ fn draw_diplomacy(canvas: &mut Canvas, game: &Game) {
     }
 }
 
+/// Each side's colour, as the disc's ArtIni.txt gives `Recolor` for each `Side`, the colour
+/// GAME.EXE multiplies its models' house parts by (0x4b7495, 0x4fb541).
 fn team_color(color: TeamColor) -> Color {
-    match color {
-        TeamColor::Blue => [0.20, 0.40, 0.90, 1.0],
-        TeamColor::Red => [0.85, 0.18, 0.18, 1.0],
-        TeamColor::Cyan => [0.20, 0.80, 0.85, 1.0],
-        TeamColor::Orange => [0.95, 0.55, 0.15, 1.0],
-        TeamColor::Green => [0.25, 0.70, 0.30, 1.0],
-        TeamColor::Violet => [0.55, 0.30, 0.85, 1.0],
-        TeamColor::Yellow => [0.95, 0.85, 0.25, 1.0],
-        TeamColor::LightPink => [1.00, 0.72, 0.80, 1.0],
-    }
+    let [r, g, b] = match color {
+        TeamColor::Blue => [0, 133, 226],
+        TeamColor::Red => [175, 36, 22],
+        TeamColor::Cyan => [146, 253, 202],
+        TeamColor::Orange => [255, 121, 25],
+        TeamColor::Green => [64, 255, 0],
+        TeamColor::Violet => [127, 72, 189],
+        TeamColor::Yellow => [255, 240, 106],
+        TeamColor::LightPink => [255, 163, 224],
+    };
+    let [r, g, b] = [r, g, b].map(|c: u8| f32::from(c) / 255.0);
+    [r, g, b, 1.0]
 }
 
 /// Text color that stays readable on top of `color`.

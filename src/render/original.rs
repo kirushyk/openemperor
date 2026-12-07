@@ -2481,12 +2481,13 @@ fn is_hole([r, g, b, a]: [u8; 4]) -> bool {
 
 /// A picture as the backend takes it: made `PICTURE_SIDE` wide as `resized` makes it, its
 /// see-through magenta a hole of alpha 0, and its house parts black with how much house color
-/// shows there in an alpha from 255 down to 128.
+/// shows there in an alpha from 255 down to 128. Its house parts are its pure blues, with no
+/// red or green at all, as GAME.EXE recolours a side's textures (0x4fb626).
 fn square(image: &Image, team: bool) -> Vec<u8> {
     resized(image, true, |[r, g, b, a]| {
         if is_hole([r, g, b, a]) {
             [0; 4]
-        } else if team && r < 10 && g < 10 && b > 15 {
+        } else if team && r == 0 && g == 0 && b > 0 {
             [0, 0, 0, 255 - (u16::from(b) * 127 / 255) as u8]
         } else {
             [r, g, b, 255]
@@ -5965,6 +5966,16 @@ mod tests {
             texel(&house, PICTURE_SIDE - 1, 9),
             [0, 0, 0, 128],
             "all house color"
+        );
+        let reddish = Image {
+            width: 1,
+            height: 1,
+            pixels: vec![[1, 0, 255, 255]],
+        };
+        assert_eq!(
+            texel(&square(&reddish, true), 0, 0),
+            [1, 0, 255, 255],
+            "a blue with any red is the picture's own"
         );
         let plain = square(&image, false);
         assert_eq!(texel(&plain, PICTURE_SIDE - 1, 0), [0, 0, 255, 255]);

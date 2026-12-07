@@ -1,10 +1,10 @@
 ---
 id: TASK-70
 title: The original's scaffolding when a building goes up
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-18T16:25:00Z'
-updated_date: '2026-11-23T14:33:00Z'
+updated_date: '2026-12-07T16:08:00Z'
 labels: []
 dependencies: []
 ordinal: 70000

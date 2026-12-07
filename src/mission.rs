@@ -205,12 +205,12 @@ const CAMERA_IS_SCROLLING: u16 = 110;
 const CAMERA_IS_SPINNING: u16 = 111;
 const CAMERA_STORE: u16 = 112;
 const CAMERA_RESTORE: u16 = 113;
-/// The picture-in-picture camera's: taken as the main camera's.
+/// The picture-in-picture camera's, each the main camera's fourteen on, as GAME.EXE has each
+/// call the same method of its camera as its main-camera twin (0xf3760 on).
 const PIP_CAMERA_LOOK_AT_POINT: u16 = 114;
-const PIP_CAMERA_PAN_TO_POINT: u16 = 115;
-const PIP_CAMERA_TRACK_OBJECT: u16 = 121;
-/// Closes the picture-in-picture: the main camera, standing in for it, stops following what
-/// the picture-in-picture had it follow.
+const PIP_CAMERA_RESTORE: u16 = 127;
+const PIP_FROM_MAIN: u16 = PIP_CAMERA_LOOK_AT_POINT - CAMERA_LOOK_AT_POINT;
+/// Closes the picture-in-picture.
 const PIP_RELEASE: u16 = 128;
 /// A scene begins, the player's controls taken away, and ends.
 const DISABLE_UI: u16 = 131;
@@ -523,11 +523,13 @@ pub trait Battle {
     fn scene(&mut self, _playing: bool) {}
     /// The world stands still, or moves again.
     fn freeze(&mut self, _frozen: bool) {}
-    fn camera(&mut self, _shot: Shot) {}
+    fn camera(&mut self, _lens: Lens, _shot: Shot) {}
     /// Whether the camera is doing what a script had it do.
-    fn camera_is(&self, _doing: Doing) -> bool {
+    fn camera_is(&self, _lens: Lens, _doing: Doing) -> bool {
         false
     }
+    /// Closes the picture-in-picture.
+    fn release_pip(&mut self) {}
     /// Gives a thing the text it shows under the cursor, by its number among the object tips.
     fn set_tip(&mut self, _thing: Option<u32>, _tip: u16) {}
     /// Hands a side to the computer to run.
@@ -544,6 +546,14 @@ pub trait Battle {
     fn deploy(&mut self, _thing: Option<u32>) {}
     /// Paints a side, and all it has, in the skirmish's colour of this number.
     fn set_color(&mut self, _side: i32, _color: i32) {}
+}
+
+/// Which camera a script's call is for: the main one, or the picture-in-picture's, which
+/// opens its window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lens {
+    Main,
+    Pip,
 }
 
 /// What a script can ask the camera is doing.
@@ -601,9 +611,6 @@ enum Statement {
 pub struct Script {
     statements: Vec<Statement>,
     variables: Vec<Value>,
-    /// Whether the main camera follows a thing for the picture-in-picture, which closing it
-    /// ends.
-    pip_following: bool,
 }
 
 impl Script {
@@ -611,7 +618,6 @@ impl Script {
         Script {
             statements: lines.iter().map(|line| statement(&pieces(line))).collect(),
             variables: Vec::new(),
-            pip_following: false,
         }
     }
 
@@ -702,7 +708,15 @@ impl Script {
                     Value::Place(x, z) => Some((x, z)),
                     _ => None,
                 };
-                match *callee {
+                let (lens, called) = match *callee {
+                    Piece::Function(n)
+                        if (PIP_CAMERA_LOOK_AT_POINT..=PIP_CAMERA_RESTORE).contains(&n) =>
+                    {
+                        (Lens::Pip, Piece::Function(n - PIP_FROM_MAIN))
+                    }
+                    called => (Lens::Main, called),
+                };
+                match called {
                     Piece::Keyword(NEG) => Value::Number(-number(0)),
                     Piece::Keyword(GET_NEUTRAL_SIDE) => Value::Number(NEUTRAL_SIDE),
                     Piece::Keyword(BREAK_POINT) => Value::Number(0),
@@ -880,34 +894,38 @@ impl Script {
                         battle.scene(*callee == Piece::Keyword(DISABLE_UI));
                         Value::Number(0)
                     }
-                    Piece::Function(CAMERA_LOOK_AT_POINT | PIP_CAMERA_LOOK_AT_POINT) => {
-                        film(battle, spot(0).map(Shot::LookAt))
+                    Piece::Function(CAMERA_LOOK_AT_POINT) => {
+                        film(battle, lens, spot(0).map(Shot::LookAt))
                     }
-                    Piece::Function(CAMERA_PAN_TO_POINT | PIP_CAMERA_PAN_TO_POINT) => {
-                        film(battle, spot(0).map(|to| Shot::GlideTo(to, number(1))))
+                    Piece::Function(CAMERA_PAN_TO_POINT) => {
+                        film(battle, lens, spot(0).map(|to| Shot::GlideTo(to, number(1))))
                     }
-                    Piece::Function(CAMERA_SCROLL_TO_POINT) => {
-                        film(battle, spot(0).map(|to| Shot::ScrollTo(to, number(1))))
-                    }
+                    Piece::Function(CAMERA_SCROLL_TO_POINT) => film(
+                        battle,
+                        lens,
+                        spot(0).map(|to| Shot::ScrollTo(to, number(1))),
+                    ),
                     Piece::Function(CAMERA_ZOOM_TO) => {
-                        film(battle, Some(Shot::ZoomTo(number(0), number(1))))
+                        film(battle, lens, Some(Shot::ZoomTo(number(0), number(1))))
                     }
                     Piece::Function(CAMERA_IS_PANNING) => {
-                        Value::Number(i32::from(battle.camera_is(Doing::Panning)))
+                        Value::Number(i32::from(battle.camera_is(lens, Doing::Panning)))
                     }
                     Piece::Function(CAMERA_IS_SCROLLING) => {
-                        Value::Number(i32::from(battle.camera_is(Doing::Scrolling)))
+                        Value::Number(i32::from(battle.camera_is(lens, Doing::Scrolling)))
                     }
                     Piece::Function(CAMERA_IS_SPINNING) => {
-                        Value::Number(i32::from(battle.camera_is(Doing::Spinning)))
+                        Value::Number(i32::from(battle.camera_is(lens, Doing::Spinning)))
                     }
                     Piece::Function(CAMERA_START_ROTATE) => {
-                        film(battle, Some(Shot::Circle(number(0), number(1))))
+                        film(battle, lens, Some(Shot::Circle(number(0), number(1))))
                     }
-                    Piece::Function(CAMERA_STOP_ROTATE) => film(battle, Some(Shot::StopCircling)),
-                    Piece::Function(CAMERA_STORE) => film(battle, Some(Shot::Keep)),
+                    Piece::Function(CAMERA_STOP_ROTATE) => {
+                        film(battle, lens, Some(Shot::StopCircling))
+                    }
+                    Piece::Function(CAMERA_STORE) => film(battle, lens, Some(Shot::Keep)),
                     Piece::Function(CAMERA_RESTORE) => {
-                        film(battle, Some(Shot::GlideBack(number(0))))
+                        film(battle, lens, Some(Shot::GlideBack(number(0))))
                     }
                     // Which of the rules' explosions it makes is not read yet.
                     Piece::Function(OBJECT_DETONATE) => {
@@ -943,17 +961,14 @@ impl Script {
                         Value::Number(0)
                     }
                     Piece::Function(CAMERA_TRACK_OBJECT) => {
-                        film(battle, at(0).thing().map(Shot::Follow))
+                        film(battle, lens, at(0).thing().map(Shot::Follow))
                     }
-                    Piece::Function(CAMERA_STOP_TRACK) => film(battle, Some(Shot::StopFollowing)),
-                    Piece::Function(PIP_CAMERA_TRACK_OBJECT) => {
-                        let shot = at(0).thing().map(Shot::Follow);
-                        self.pip_following |= shot.is_some();
-                        film(battle, shot)
+                    Piece::Function(CAMERA_STOP_TRACK) => {
+                        film(battle, lens, Some(Shot::StopFollowing))
                     }
                     Piece::Keyword(PIP_RELEASE) => {
-                        let following = std::mem::take(&mut self.pip_following);
-                        film(battle, following.then_some(Shot::StopFollowing))
+                        battle.release_pip();
+                        Value::Number(0)
                     }
                     Piece::Function(OBJECT_TOOL_TIP) => {
                         battle.set_tip(at(0).thing(), number(1).try_into().unwrap_or(u16::MAX));
@@ -1227,9 +1242,9 @@ fn entrance(battle: &impl Battle, (x, z): (f32, f32), reach: Reach) -> (f32, f32
 }
 
 /// Has the camera do this, if there is anything to do.
-fn film(battle: &mut impl Battle, shot: Option<Shot>) -> Value {
+fn film(battle: &mut impl Battle, lens: Lens, shot: Option<Shot>) -> Value {
     if let Some(shot) = shot {
-        battle.camera(shot);
+        battle.camera(lens, shot);
     }
     Value::Number(0)
 }
@@ -1385,7 +1400,7 @@ crate::save::saved! {
     enum Piece { Function(a), Keyword(a), Variable(a), Kind(a), Speech(a), Number(a), Open, Close, Comma }
     enum Expression { Number(a), Variable(a), Kind(a), Speech(a), Call(a, b), Both(a, b, c) }
     enum Statement { Nothing, If(a), Else, End, Set(a, b), Do(a) }
-    struct Script { statements, variables, pip_following }
+    struct Script { statements, variables }
 }
 
 #[cfg(test)]
@@ -1604,10 +1619,14 @@ mod tests {
             vec![F(RADAR_ALERT), text("("), V(13), text(")")],
             vec![K(OBJECT_DEPLOY), text("("), V(1), text(")")],
             vec![K(SET_SIDE_COLOR), text("(2,6)")],
-            // Closing a picture-in-picture that follows nothing leaves the camera be.
+            // The picture-in-picture follows a thing, and is closed, the main camera left be.
             vec![K(PIP_RELEASE), text("()")],
-            vec![F(PIP_CAMERA_TRACK_OBJECT), text("("), V(1), text(")")],
-            vec![K(PIP_RELEASE), text("()")],
+            vec![
+                F(CAMERA_TRACK_OBJECT + PIP_FROM_MAIN),
+                text("("),
+                V(1),
+                text(")"),
+            ],
             vec![K(PIP_RELEASE), text("()")],
         ];
         let mut battle = Written::default();
@@ -1624,7 +1643,9 @@ mod tests {
         assert_eq!(battle.alerts, [(13.0, 0.0)]);
         assert_eq!(battle.deployed, [thing]);
         assert_eq!(battle.colors, [(2, 6)]);
-        assert_eq!(battle.shots, [Shot::Follow(1), Shot::StopFollowing]);
+        assert!(battle.shots.is_empty());
+        assert_eq!(battle.pip_shots, [Shot::Follow(1)]);
+        assert_eq!(battle.pip_released, 2);
     }
 
     #[test]
@@ -1653,6 +1674,8 @@ mod tests {
         health: Vec<(Option<u32>, i32)>,
         scenes: Vec<bool>,
         shots: Vec<Shot>,
+        pip_shots: Vec<Shot>,
+        pip_released: usize,
         lost: bool,
         sent: Vec<(i32, (f32, f32))>,
         hunting: Vec<i32>,
@@ -1903,8 +1926,14 @@ mod tests {
         fn sell(&mut self, thing: Option<u32>) {
             self.sold.push(thing);
         }
-        fn camera(&mut self, shot: Shot) {
-            self.shots.push(shot);
+        fn camera(&mut self, lens: Lens, shot: Shot) {
+            match lens {
+                Lens::Main => self.shots.push(shot),
+                Lens::Pip => self.pip_shots.push(shot),
+            }
+        }
+        fn release_pip(&mut self) {
+            self.pip_released += 1;
         }
         fn set_tip(&mut self, thing: Option<u32>, tip: u16) {
             self.tips.push((thing, tip));
@@ -1930,9 +1959,11 @@ mod tests {
         fn set_color(&mut self, side: i32, color: i32) {
             self.colors.push((side, color));
         }
-        fn camera_is(&self, doing: Doing) -> bool {
+        fn camera_is(&self, lens: Lens, doing: Doing) -> bool {
             match doing {
-                Doing::Scrolling => matches!(self.shots.last(), Some(Shot::ScrollTo(..))),
+                Doing::Scrolling if lens == Lens::Main => {
+                    matches!(self.shots.last(), Some(Shot::ScrollTo(..)))
+                }
                 _ => false,
             }
         }
@@ -2424,7 +2455,12 @@ mod tests {
             vec![K(ENABLE_UI), text("()")],
             vec![K(UN_FREEZE_GAME), text("()")],
             vec![F(PIP_CAMERA_LOOK_AT_POINT), text("("), V(20), text(")")],
-            vec![F(PIP_CAMERA_PAN_TO_POINT), text("("), V(13), text(",80)")],
+            vec![
+                F(CAMERA_PAN_TO_POINT + PIP_FROM_MAIN),
+                text("("),
+                V(13),
+                text(",80)"),
+            ],
             // As the tutorial's opening: v1 = K139(...); F107(v1); ... F108(); and the camera
             // sent after a thing there is not does nothing.
             vec![
@@ -2478,10 +2514,14 @@ mod tests {
                 Shot::ZoomTo(60, 20),
                 Shot::ScrollTo((13.0, 0.0), 30),
                 Shot::GlideBack(60),
-                Shot::GlideTo((13.0, 0.0), 80),
                 Shot::Follow(1),
                 Shot::StopFollowing,
             ]
+        );
+        assert_eq!(
+            battle.pip_shots,
+            [Shot::GlideTo((13.0, 0.0), 80)],
+            "the picture-in-picture's camera glides, the main one stays"
         );
         assert_eq!(battle.uncovered, [((13.0, 0.0), 20)]);
         assert_eq!(battle.covered, [((16.0, 0.0), 8)]);

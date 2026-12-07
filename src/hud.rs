@@ -53,6 +53,19 @@ pub fn minimap_rect(width: f32, height: f32) -> (f32, f32, f32) {
     (width - (MARGIN + MINIMAP) * s, top * s, MINIMAP * s)
 }
 
+/// The picture-in-picture's box (x, y, w, h), as GAME.EXE lays it (0x5148e0): from 404/800 of
+/// the way across and 3 pixels down, 176/800 of the screen wide and 132/600 of it high, each
+/// size rounded up to a multiple of 4.
+pub fn pip_rect(width: f32, height: f32) -> (f32, f32, f32, f32) {
+    let up_to_four = |size: f32| (size.floor() / 4.0).ceil() * 4.0;
+    (
+        (width * 404.0 / 800.0).floor(),
+        3.0,
+        up_to_four(width * 176.0 / 800.0),
+        up_to_four(height * 132.0 / 600.0),
+    )
+}
+
 /// The gauge's center, inner radius and outer radius.
 pub fn gauge(width: f32, height: f32) -> (f32, f32, f32, f32) {
     let s = ui_scale(height);
@@ -243,6 +256,12 @@ mod tests {
     ];
     const W: f32 = 2880.0;
     const H: f32 = 1800.0;
+
+    #[test]
+    fn the_pip_is_where_the_original_puts_it() {
+        assert_eq!(pip_rect(800.0, 600.0), (404.0, 3.0, 176.0, 132.0));
+        assert_eq!(pip_rect(1024.0, 768.0), (517.0, 3.0, 228.0, 168.0));
+    }
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.1

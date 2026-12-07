@@ -45,7 +45,7 @@ struct WorldOut { float4 pos [[position]]; float3 world; float3 normal; float3 c
 struct PointLight { packed_float3 place; float radius; packed_float3 color; float unused; };
 struct Sky { float4x4 view; float4x4 sun_view; float2 size; float time; int material;
              float3 camera; float3 sun; float3 air; float3 sunlight; int mirrored; int light_count;
-             float2 wash; float sea; float spare[3]; PointLight lights[16]; };
+             float2 wash; float sea; float tint[3]; PointLight lights[16]; };
 vertex WorldOut vs_world(uint id [[vertex_id]], const device WorldIn *v [[buffer(0)]],
                          constant Sky &sky [[buffer(1)]]) {
   WorldOut o; o.world = float3(v[id].pos); o.pos = sky.view * float4(o.world, 1.0);
@@ -406,11 +406,9 @@ float fogged(float2 fog) {
   float now = smoothstep(-0.12, 0.12, fog.x), ever = smoothstep(-0.12, 0.12, fog.y);
   return mix(ever * EXPLORED_SHADE, 1.0, now);
 }
-fragment float4 fs_world(WorldOut in [[stage_in]], constant Sky &sky [[buffer(0)]],
-                         texture2d<float> mirror [[texture(0)]], depth2d<float> map [[texture(1)]],
-                         sampler smooth [[sampler(0)]], sampler compare [[sampler(1)]],
-                         texture2d_array<float> pictures [[texture(2)]], sampler tiled [[sampler(2)]],
-                         texture2d<float> wash [[texture(3)]]) {
+static float4 world_pixel(WorldOut in, constant Sky &sky, texture2d<float> mirror, depth2d<float> map,
+                          sampler smooth, sampler compare, texture2d_array<float> pictures,
+                          sampler tiled, texture2d<float> wash) {
   /* What lies under the sea's surface shows nothing in the mirror. */
   if (sky.mirrored != 0 && in.world.y < sky.sea) discard_fragment();
   in.seen *= fogged(in.fog);
@@ -482,4 +480,14 @@ fragment float4 fs_world(WorldOut in [[stage_in]], constant Sky &sky [[buffer(0)
     lit += float3(1.0, 0.3, 0.05) * near * near * (0.55 + 0.1 * sin(sky.time * 1.3 + p.x));
   }
   return float4(lit * in.seen, 1.0);
+}
+/* A pixel of the world, its color multiplied by the sky's tint: the picture-in-picture's green,
+ * and nothing in the main view. */
+fragment float4 fs_world(WorldOut in [[stage_in]], constant Sky &sky [[buffer(0)]],
+                         texture2d<float> mirror [[texture(0)]], depth2d<float> map [[texture(1)]],
+                         sampler smooth [[sampler(0)]], sampler compare [[sampler(1)]],
+                         texture2d_array<float> pictures [[texture(2)]], sampler tiled [[sampler(2)]],
+                         texture2d<float> wash [[texture(3)]]) {
+  float4 pixel = world_pixel(in, sky, mirror, map, smooth, compare, pictures, tiled, wash);
+  return float4(pixel.rgb * float3(sky.tint[0], sky.tint[1], sky.tint[2]), pixel.a);
 }

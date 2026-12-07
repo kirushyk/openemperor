@@ -501,6 +501,8 @@ fn main() {
             for show in game.take_shows_heard() {
                 effects.hear(render::original_spectacle_sounds(show));
             }
+            let interface = game.take_ui_sounds().into_iter();
+            effects.hear(interface.map(|name| (0.0, name.to_string())).collect());
             for effect in effects.due(seconds) {
                 let line = &effect.line;
                 platform.play_effect(&line.samples, line.channels, line.rate, effect.volume);

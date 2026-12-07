@@ -1243,6 +1243,20 @@ impl Camera {
         }
     }
 
+    /// Where this one looks, turned and zoomed as it is, with nothing a script had it do.
+    pub fn still(&self) -> Self {
+        Camera {
+            zoom: self.zoom_target,
+            yaw: self.yaw_target,
+            opening: 0.0,
+            glide: None,
+            zooming: None,
+            circling: 0.0,
+            kept: None,
+            ..*self
+        }
+    }
+
     /// Starts the sweep a battle opens with: far out and turned back, gliding in to the usual
     /// view.
     pub fn open(&mut self) {

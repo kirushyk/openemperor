@@ -321,6 +321,8 @@ const FRIGATE: &str = "Units\\G_Frigate_H0.xbf";
 /// The picture of the ink an inkvine catapult's shell leaves on the ground: the patch of its
 /// `InkVineSplat`'s model, `InkVineHit.xbf`.
 const INK: &str = "@inkvine.tga";
+/// What the picture-in-picture is framed with, added over it (0x514a3d).
+const RETICULE: &str = "reticule_64.tga";
 /// How many pieces each way the ink is laid in, to lie over the ground's rises and dips, and
 /// how far above the ground.
 const INK_PIECES: usize = 3;
@@ -1173,6 +1175,8 @@ struct Original {
     ink: Option<usize>,
     /// Which is the radiation the Death Hand leaves, if the disc has it.
     stain: Option<usize>,
+    /// Which is the picture-in-picture's frame, if the disc has it.
+    reticule: Option<usize>,
     pictures: Vec<u8>,
     /// How many pictures the models, spice and build buttons have, after which a map's own come.
     layers: usize,
@@ -2028,6 +2032,12 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         layers += 1;
         layers - 1
     });
+    let reticule = archive.read(&format!("{TEXTURES}{RETICULE}"));
+    let reticule = reticule.and_then(|data| xbf::tga(&data)).map(|image| {
+        pictures.extend(see_through(&image));
+        layers += 1;
+        layers - 1
+    });
     let stain = archive.read(&format!("{TEXTURES}{STAIN}"));
     let stain = stain.and_then(|data| xbf::tga(&data)).map(|image| {
         pictures.extend(see_through(&image));
@@ -2152,6 +2162,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         stealth,
         ink,
         stain,
+        reticule,
         pictures,
         layers,
         icons,
@@ -3565,6 +3576,12 @@ fn as_damaged<T>(share: f32, shapes: &[Option<T>; 2]) -> Option<&T> {
         .zip(shapes)
         .rev()
         .find_map(|(&below, shape)| shape.as_ref().filter(|_| share < below))
+}
+
+/// Which of the pictures given to the backend is the picture-in-picture's frame, once the
+/// disc's pictures have been read.
+pub fn reticule() -> Option<usize> {
+    ORIGINAL.get()?.reticule
 }
 
 /// Which of the pictures given to the backend is the logo of this name, one of `LOGOS`, once

@@ -2683,33 +2683,56 @@ impl mission::Battle for Game {
         }
     }
 
-    fn camera(&mut self, shot: mission::Shot) {
+    fn camera(&mut self, lens: mission::Lens, shot: mission::Shot) {
         let seconds = |updates: i32| updates as f32 / SCRIPT_UPDATES_PER_SECOND;
+        let (camera, following) = match lens {
+            mission::Lens::Main => (&mut self.camera, &mut self.following),
+            mission::Lens::Pip => {
+                let pip = self.open_pip();
+                (&mut pip.camera, &mut pip.following)
+            }
+        };
         match shot {
-            mission::Shot::Keep => self.camera.keep(),
-            mission::Shot::LookAt((x, z)) => self.camera.look_at(x, z),
-            mission::Shot::GlideTo(to, updates) => self.camera.glide_to(to, seconds(updates)),
-            mission::Shot::ScrollTo(to, updates) => self.camera.scroll_to(to, seconds(updates)),
-            mission::Shot::ZoomTo(percent, updates) => self
-                .camera
-                .zoom_to(percent as f32 / 100.0, seconds(updates)),
+            mission::Shot::Keep => camera.keep(),
+            mission::Shot::LookAt((x, z)) => camera.look_at(x, z),
+            mission::Shot::GlideTo(to, updates) => camera.glide_to(to, seconds(updates)),
+            mission::Shot::ScrollTo(to, updates) => camera.scroll_to(to, seconds(updates)),
+            mission::Shot::ZoomTo(percent, updates) => {
+                camera.zoom_to(percent as f32 / 100.0, seconds(updates))
+            }
             mission::Shot::Circle(degrees, way) => {
                 let way = if way == 2 { -1.0 } else { 1.0 };
                 let per_second = degrees as f32 * SCRIPT_UPDATES_PER_SECOND;
-                self.camera.circle(way * per_second.to_radians());
+                camera.circle(way * per_second.to_radians());
             }
-            mission::Shot::StopCircling => self.camera.circle(0.0),
-            mission::Shot::GlideBack(updates) => self.camera.glide_back(seconds(updates)),
-            mission::Shot::Follow(thing) => self.following = Some(thing),
-            mission::Shot::StopFollowing => self.following = None,
+            mission::Shot::StopCircling => camera.circle(0.0),
+            mission::Shot::GlideBack(updates) => camera.glide_back(seconds(updates)),
+            mission::Shot::Follow(thing) => *following = Some(thing),
+            mission::Shot::StopFollowing => *following = None,
         }
     }
 
-    fn camera_is(&self, doing: mission::Doing) -> bool {
+    fn camera_is(&self, lens: mission::Lens, doing: mission::Doing) -> bool {
+        let camera = match lens {
+            mission::Lens::Main => &self.camera,
+            mission::Lens::Pip => match &self.pip {
+                Some(pip) => &pip.camera,
+                None => return false,
+            },
+        };
         match doing {
-            mission::Doing::Panning => self.camera.is_panning(),
-            mission::Doing::Scrolling => self.camera.is_scrolling(),
-            mission::Doing::Spinning => self.camera.is_spinning(),
+            mission::Doing::Panning => camera.is_panning(),
+            mission::Doing::Scrolling => camera.is_scrolling(),
+            mission::Doing::Spinning => camera.is_spinning(),
+        }
+    }
+
+    /// Lets the picture-in-picture go: it stays a little, then closes (0x514c30).
+    fn release_pip(&mut self) {
+        if let Some(pip) = &mut self.pip
+            && pip.closing.is_none()
+        {
+            pip.closing = Some(PIP_CLOSING_SECONDS);
         }
     }
 
@@ -3167,6 +3190,27 @@ fn is_in_triangle([a, b, c]: [(f32, f32); 3], (x, y): (f32, f32)) -> bool {
     sides.iter().all(|&s| s >= 0.0) || sides.iter().all(|&s| s <= 0.0)
 }
 
+/// The picture-in-picture a mission's script shows something in: a camera of its own, drawn
+/// small and green at the top of the screen while the player keeps the main one (GAME.EXE's
+/// view +0x6f0, 0x5148e0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pip {
+    pub camera: battlefield::Camera,
+    /// The id of the unit it stays on, if any.
+    following: Option<u32>,
+    /// Seconds left before it closes, once the script has let it go.
+    closing: Option<f32>,
+}
+
+/// How near in the picture-in-picture's camera starts, as a share of the way a script zooms
+/// (0x5324f0(0.6)).
+const PIP_ZOOM: f32 = 0.6;
+/// How long it stays once the script lets it go: 125 of the original's updates (0x514c30).
+const PIP_CLOSING_SECONDS: f32 = 125.0 / units::UPDATES_PER_SECOND;
+/// What is heard as it opens and as it closes, the sections of the sound tables.
+const PIP_OPENS: &str = "GreenTVScreenOn";
+const PIP_CLOSES: &str = "GreenTVScreenOff";
+
 pub struct Game {
     pub screen: Screen,
     pub width: f32,
@@ -3292,6 +3336,10 @@ pub struct Game {
     pub carried: Vec<units::Carried>,
     /// The id of the unit the camera stays on, if any.
     following: Option<u32>,
+    /// The picture-in-picture, while a script shows something in it.
+    pub pip: Option<Pip>,
+    /// The interface's sounds since they were last asked for, by their sections.
+    ui_sounds: Vec<&'static str>,
     /// What the player's units have just answered, and who answered, until it is heard.
     reply: Option<(Said, Vec<(Role, Faction)>)>,
     pub site: Site,
@@ -3488,6 +3536,8 @@ impl Game {
             units: Vec::new(),
             carried: Vec::new(),
             following: None,
+            pip: None,
+            ui_sounds: Vec::new(),
             reply: None,
             site: Site::Idle,
             site_house: Faction::Atreides,
@@ -4585,18 +4635,71 @@ impl Game {
         let Some(id) = self.following else {
             return;
         };
-        // A vehicle a carryall holds goes along with it.
+        match self.followed(id) {
+            Some((x, z)) => self.camera.look_at(x, z),
+            None => self.following = None,
+        }
+    }
+
+    /// Where a unit a camera follows is, unless it is gone or has become a building. A
+    /// vehicle a carryall holds goes along with it.
+    fn followed(&self, id: u32) -> Option<(f32, f32)> {
         let carried = self.carried.iter().map(|load| &load.vehicle);
-        match self
-            .units
+        self.units
             .iter()
             .filter(|u| u.alive)
             .chain(carried)
-            .find(|u| u.id == id)
-        {
-            Some(unit) if !unit.kind.is_building() => self.camera.look_at(unit.x, unit.z),
-            _ => self.following = None,
+            .find(|u| u.id == id && !u.kind.is_building())
+            .map(|u| (u.x, u.z))
+    }
+
+    /// The picture-in-picture, opened as the main camera looks, a little farther out, if it
+    /// was closed; kept open if it was closing (0x5785c0).
+    fn open_pip(&mut self) -> &mut Pip {
+        if self.pip.is_none() {
+            self.ui_sounds.push(PIP_OPENS);
         }
+        let main = self.camera;
+        let pip = self.pip.get_or_insert_with(|| {
+            let mut camera = main.still();
+            camera.zoom_to(PIP_ZOOM, 0.0);
+            camera.play(0.0);
+            Pip {
+                camera,
+                following: None,
+                closing: None,
+            }
+        });
+        pip.closing = None;
+        pip
+    }
+
+    /// One frame of the picture-in-picture: its camera doing what the script had it do, and
+    /// closing once its time is up.
+    fn play_pip(&mut self, dt: f32) {
+        let Some(mut pip) = self.pip else {
+            return;
+        };
+        pip.camera.play(dt);
+        if let Some(id) = pip.following {
+            match self.followed(id) {
+                Some((x, z)) => pip.camera.look_at(x, z),
+                None => pip.following = None,
+            }
+        }
+        pip.closing = pip.closing.map(|left| left - dt);
+        if pip.closing.is_some_and(|left| left <= 0.0) {
+            self.pip = None;
+            self.ui_sounds.push(PIP_CLOSES);
+        } else {
+            self.pip = Some(pip);
+        }
+    }
+
+    /// The interface's sounds since this was last asked, by their sections in the sound
+    /// tables.
+    pub fn take_ui_sounds(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.ui_sounds)
     }
 
     /// Selects those of the player's wanted units that show on screen. If they are already
@@ -6359,6 +6462,7 @@ impl Game {
 
     /// Clears the battle for a script to set it up: only what its map has standing stays.
     fn clear_for_script(&mut self) {
+        self.pip = None;
         self.units.clear();
         self.next_unit_id = 0;
         self.script_updates = 0;
@@ -7569,6 +7673,7 @@ impl Game {
                 self.camera.ease_zoom(dt);
                 self.camera.play(dt);
                 self.follow_with_camera();
+                self.play_pip(dt);
                 // A scene a mission's script plays is watched, not scrolled away from.
                 if self.following.is_none()
                     && !self.scene_playing
@@ -8607,7 +8712,7 @@ battle_state! {
     not: [
         screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
         cut_buildings, console, name_focused, dropdown_open, map_folder, map_scroll, color_open, focused,
-        key_paused, stats_open, minimap_dragging, reply, last_pick, placing_press, wall_start,
+        key_paused, stats_open, minimap_dragging, pip, ui_sounds, reply, last_pick, placing_press, wall_start,
         aiming_strike, click_mode, speeches, last_said, selection_anchor, press_point,
         scrolled_since_press, menu_seconds, movie_playing, interlude, interlude_back, new_unit,
         new_unit_since, control_held, battles_begun,
@@ -9633,6 +9738,27 @@ mod tests {
             (2000, 0),
             "each side its own money"
         );
+    }
+
+    #[test]
+    fn a_scripts_pip_calls_open_a_view_of_their_own_that_closes_a_while_after_its_release() {
+        use mission::{Battle, Lens, Shot};
+        let mut game = in_battle();
+        let main = game.camera;
+        game.camera(Lens::Pip, Shot::LookAt((1000.0, 1200.0)));
+        let pip = game.pip.expect("opened");
+        assert_eq!((pip.camera.x, pip.camera.z), (1000.0, 1200.0));
+        assert_eq!(game.camera, main, "the player's camera left alone");
+        assert_eq!(game.take_ui_sounds(), [PIP_OPENS]);
+        game.camera(Lens::Pip, Shot::LookAt((900.0, 900.0)));
+        assert!(game.take_ui_sounds().is_empty(), "opened once");
+        game.release_pip();
+        game.update(PIP_CLOSING_SECONDS * 0.9);
+        assert!(game.pip.is_some(), "stays a little");
+        game.update(PIP_CLOSING_SECONDS * 0.2);
+        assert!(game.pip.is_none());
+        assert_eq!(game.take_ui_sounds(), [PIP_CLOSES]);
+        assert!(!game.camera_is(Lens::Pip, mission::Doing::Panning));
     }
 
     /// Makes two sides of a script each the other's enemy.
@@ -11375,7 +11501,7 @@ mod tests {
             .find(|u| u.owner == 0 && u.role == Role::Harvester && u.theft.is_some())
             .map(|u| u.id)
             .expect("a harvester on its way");
-        game.camera(Shot::Follow(brought));
+        game.camera(mission::Lens::Main, Shot::Follow(brought));
         let at = |game: &Game| {
             let carried = game.carried.iter().map(|load| &load.vehicle);
             let harvester = game.units.iter().chain(carried).find(|u| u.id == brought);
@@ -11396,7 +11522,7 @@ mod tests {
             );
         }
         assert!(followed > 50);
-        game.camera(Shot::StopFollowing);
+        game.camera(mission::Lens::Main, Shot::StopFollowing);
         let kept = (game.camera.x, game.camera.z);
         game.update(1.0);
         assert_eq!((game.camera.x, game.camera.z), kept, "left where it was");

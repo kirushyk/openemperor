@@ -93,6 +93,30 @@ typedef struct {
 
 enum { OE_MAX_LIGHTS = 16 };
 
+/* The picture-in-picture: the world as a second camera sees it, drawn in a box of the screen
+ * after the frame's world and before what goes over it, every color it shows multiplied by
+ * `tint`. */
+typedef struct {
+    const OeWorldVertex *ground;
+    uint32_t ground_count;
+    const OeWorldVertex *water;
+    uint32_t water_count;
+    const OeWorldVertex *decals;
+    uint32_t decals_count;
+    const OeWorldVertex *objects;
+    uint32_t objects_count;
+    const OeWorldVertex *casters;
+    uint32_t casters_count;
+    const OeWorldVertex *screens;
+    uint32_t screens_count;
+    float view[16];
+    float sun_view[16];
+    float camera[3];
+    float rect[4]; /* x, y, width and height, in pixels from the top left */
+    float clear[3]; /* what shows where nothing is, before the tint */
+    float tint[3];
+} OePip;
+
 /* A frame. Backends without a world pipeline get oe_draw instead. */
 typedef struct {
     const OeWorldVertex *ground;
@@ -127,6 +151,7 @@ typedef struct {
     float sea;         /* how high the sea is, which the mirror is at */
     float model_ambient[3];  /* the light the models on the map get from all around */
     float model_sunlight[3]; /* and what their faces turned to the sun get on top */
+    const OePip *pip;        /* NULL for none */
 } OeWorld;
 
 /* Draws a frame and presents: the sun's shadow map, the reflection if there is water, then the

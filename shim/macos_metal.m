@@ -50,7 +50,8 @@ static id<MTLSamplerState> g_sampler;
 static id<MTLSamplerState> g_compare_sampler;
 static id<MTLSamplerState> g_tiled_sampler;
 static id<MTLTexture> g_pictures;
-static id<MTLBuffer> g_buffers[FRAMES_IN_FLIGHT];
+/* Each frame's lists, then each frame's picture-in-picture's. */
+static id<MTLBuffer> g_buffers[FRAMES_IN_FLIGHT * 2];
 static dispatch_semaphore_t g_inflight;
 static uint32_t g_frame;
 static float g_mouse_x, g_mouse_y;
@@ -435,7 +436,7 @@ typedef struct {
     int32_t light_count;
     float wash[2];
     float sea;
-    float spare[3];
+    float tint[3]; /* what every color of the world is multiplied by */
     OePointLight lights[OE_MAX_LIGHTS];
 } OeSky;
 
@@ -562,6 +563,102 @@ static void encode_mirror(id<MTLCommandBuffer> commands, id<MTLBuffer> buffer,
     [encoder endEncoding];
 }
 
+/* The picture-in-picture: its own shadows, then what it shows, in its box of the frame with a
+ * depth of its own over what nothing covers, every color tinted. Its water shows the sky, not
+ * a mirror image. */
+static void encode_pip(id<MTLCommandBuffer> commands, id<MTLTexture> target, uint32_t slot,
+                       const OeWorld *world, const OeSky *main_sky) {
+    const OePip *pip = world->pip;
+    OeWorld seen = *world;
+    seen.ground = pip->ground;
+    seen.ground_count = pip->ground_count;
+    seen.water = pip->water;
+    seen.water_count = pip->water_count;
+    seen.decals = pip->decals;
+    seen.decals_count = pip->decals_count;
+    seen.objects = pip->objects;
+    seen.objects_count = pip->objects_count;
+    seen.casters = pip->casters;
+    seen.casters_count = pip->casters_count;
+    seen.screens = pip->screens;
+    seen.screens_count = pip->screens_count;
+    const void *const lists[LISTS] = {seen.ground, seen.objects, seen.casters, NULL,
+                                      NULL,        seen.decals,  seen.water,   seen.screens};
+    const NSUInteger bytes[LISTS] = {seen.ground_count * sizeof(OeWorldVertex),
+                                     seen.objects_count * sizeof(OeWorldVertex),
+                                     seen.casters_count * sizeof(OeWorldVertex),
+                                     0,
+                                     0,
+                                     seen.decals_count * sizeof(OeWorldVertex),
+                                     seen.water_count * sizeof(OeWorldVertex),
+                                     seen.screens_count * sizeof(OeWorldVertex)};
+    NSUInteger offsets[LISTS];
+    id<MTLBuffer> buffer = fill_buffer(FRAMES_IN_FLIGHT + slot, lists, bytes, offsets);
+
+    OeSky sky = *main_sky;
+    memcpy(sky.view, pip->view, sizeof(sky.view));
+    memcpy(sky.sun_view, pip->sun_view, sizeof(sky.sun_view));
+    memcpy(sky.camera, pip->camera, sizeof(pip->camera));
+    memcpy(sky.tint, pip->tint, sizeof(sky.tint));
+    if (seen.ground_count) encode_shadows(commands, buffer, offsets, &seen, &sky);
+
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = target;
+    pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.depthAttachment.texture = g_depth;
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.storeAction = MTLStoreActionDontCare;
+    pass.depthAttachment.clearDepth = 1.0;
+    id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
+    /* What nothing covers, the colour the frame is cleared to, tinted. */
+    const float *r = pip->rect;
+    float shade[4] = {pip->clear[0] * pip->tint[0], pip->clear[1] * pip->tint[1],
+                      pip->clear[2] * pip->tint[2], 1.0f};
+    float corners[6][2] = {{r[0], r[1]}, {r[0] + r[2], r[1]}, {r[0] + r[2], r[1] + r[3]},
+                           {r[0], r[1]}, {r[0] + r[2], r[1] + r[3]}, {r[0], r[1] + r[3]}};
+    OeVertex back[6];
+    for (int i = 0; i < 6; i++) {
+        back[i] = (OeVertex){corners[i][0], corners[i][1], shade[0], shade[1], shade[2], shade[3],
+                             0.0f, 0.0f, -1.0f};
+    }
+    float size[2] = {(float)target.width, (float)target.height};
+    [encoder setRenderPipelineState:g_pipeline];
+    [encoder setDepthStencilState:g_depth_ignored];
+    [encoder setVertexBytes:size length:sizeof(size) atIndex:1];
+    [encoder setVertexBytes:back length:sizeof(back) atIndex:0];
+    [encoder setFragmentTexture:pictures() atIndex:2];
+    [encoder setFragmentSamplerState:g_sampler atIndex:0];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
+
+    [encoder setViewport:(MTLViewport){r[0], r[1], r[2], r[3], 0.0, 1.0}];
+    [encoder setScissorRect:(MTLScissorRect){(NSUInteger)r[0], (NSUInteger)r[1],
+                                             (NSUInteger)r[2], (NSUInteger)r[3]}];
+    [encoder setRenderPipelineState:g_world_pipeline];
+    [encoder setDepthStencilState:g_depth_write];
+    bind_world(encoder, empty_texture(), &sky, world->material);
+    draw_list(encoder, buffer, offsets[0], seen.ground_count);
+    if (seen.water_count) {
+        bind_world(encoder, empty_texture(), &sky, MATERIAL_WATER);
+        draw_list(encoder, buffer, offsets[6], seen.water_count);
+    }
+    bind_world(encoder, empty_texture(), models_lit(&sky, &seen), MATERIAL_OBJECTS);
+    if (seen.screens_count) {
+        [encoder setRenderPipelineState:g_screen_pipeline];
+        draw_list(encoder, buffer, offsets[7], seen.screens_count);
+        [encoder setRenderPipelineState:g_world_pipeline];
+    }
+    draw_list(encoder, buffer, offsets[1], seen.objects_count);
+    if (seen.decals_count) {
+        [encoder setRenderPipelineState:g_decal_pipeline];
+        [encoder setDepthStencilState:g_depth_read];
+        [encoder setDepthBias:-1.0 slopeScale:-2.0 clamp:0.0];
+        bind_world(encoder, empty_texture(), models_lit(&sky, &seen), MATERIAL_DECALS);
+        draw_list(encoder, buffer, offsets[5], seen.decals_count);
+    }
+    [encoder endEncoding];
+}
+
 /* All of a frame, into a texture. */
 static void encode_world(id<MTLCommandBuffer> commands, id<MTLTexture> target, uint32_t slot,
                          const OeWorld *world, float r, float g, float b) {
@@ -592,6 +689,7 @@ static void encode_world(id<MTLCommandBuffer> commands, id<MTLTexture> target, u
     memcpy(sky.wash, world->wash, sizeof(world->wash));
     if (!g_wash) sky.wash[0] = sky.wash[1] = 0;
     sky.sea = world->sea;
+    sky.tint[0] = sky.tint[1] = sky.tint[2] = 1.0f;
     sky.light_count = (int32_t)MIN(world->lights_count, OE_MAX_LIGHTS);
     if (sky.light_count) {
         memcpy(sky.lights, world->lights, sizeof(OePointLight) * (size_t)sky.light_count);
@@ -664,6 +762,20 @@ static void encode_world(id<MTLCommandBuffer> commands, id<MTLTexture> target, u
         [encoder setRenderPipelineState:g_effect_pipeline];
         [encoder setDepthStencilState:g_depth_read];
         draw_list(encoder, buffer, offsets[3], world->effects_count);
+    }
+    /* The picture-in-picture goes over the world and under what goes over it all. */
+    if (world->pip) {
+        [encoder endEncoding];
+        encode_pip(commands, target, slot, world, &sky);
+        MTLRenderPassDescriptor *over = [MTLRenderPassDescriptor renderPassDescriptor];
+        over.colorAttachments[0].texture = target;
+        over.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        over.colorAttachments[0].storeAction = MTLStoreActionStore;
+        over.depthAttachment.texture = g_depth;
+        over.depthAttachment.loadAction = MTLLoadActionDontCare;
+        over.depthAttachment.storeAction = MTLStoreActionDontCare;
+        encoder = [commands renderCommandEncoderWithDescriptor:over];
+        [encoder setVertexBytes:size length:sizeof(size) atIndex:1];
     }
     if (world->over_count) {
         [encoder setRenderPipelineState:g_pipeline];

@@ -14,7 +14,7 @@ use crate::game::{
 use crate::hud;
 use crate::planet;
 use crate::platform::{
-    EffectVertex, Frame, MAX_LIGHTS, MonoLetters, PointLight, Vertex, WorldVertex,
+    EffectVertex, Frame, MAX_LIGHTS, MonoLetters, PipFrame, PointLight, Vertex, WorldVertex,
 };
 use crate::units::{self, Role, Target, Unit, UnitKind};
 use crate::weapons::DEATH_HAND_SPLAT_SIZE;
@@ -939,7 +939,68 @@ pub fn build_frame(game: &Game) -> Frame {
         model_sunlight: light.model_sunlight,
         wash: original::wash_reach(game.battle_map),
         size: (game.width, game.height),
+        pip: pip_frame(game),
     }
+}
+
+/// What the picture-in-picture multiplies its colors by: GAME.EXE's 0x8070ff70 (0x60da88),
+/// laid over its picture with its color as the factor (0x40b270).
+const PIP_TINT: [f32; 3] = [0x70 as f32 / 255.0, 1.0, 0x70 as f32 / 255.0];
+/// The pale green line on the radar round the ground the picture-in-picture shows.
+const PIP_OUTLINE: Color = [PIP_TINT[0], PIP_TINT[1], PIP_TINT[2], 1.0];
+
+/// The world as the picture-in-picture's camera sees it, while a script shows something in it
+/// on the battlefield.
+fn pip_frame(game: &Game) -> Option<PipFrame> {
+    let pip = game
+        .pip
+        .as_ref()
+        .filter(|_| game.in_battle && game.screen == Screen::InGame)?;
+    let (x, y, w, h) = hud::pip_rect(game.width, game.height);
+    let view = battlefield::View::new(pip.camera, w, h);
+    let mut canvas = Canvas::default();
+    draw_world(&mut canvas, game, &view, (w, h));
+    let focus = (pip.camera.x, pip.camera.z);
+    Some(PipFrame {
+        ground: canvas.ground,
+        water: canvas.water,
+        decals: canvas.decals,
+        objects: canvas.objects,
+        casters: canvas.casters,
+        screens: canvas.screens,
+        view: view.matrix(),
+        sun_view: view.sun_matrix(focus, sun_of(game), w, h),
+        camera: view.position(),
+        rect: [x, y, w, h],
+        clear: clear_color(game),
+        tint: PIP_TINT,
+    })
+}
+
+/// The reticule over the picture-in-picture, its green added to what it shows (0x40b270), once
+/// the disc's pictures are read.
+fn draw_pip_frame(canvas: &mut Canvas, game: &Game) {
+    let (Some(_), Some(layer)) = (&game.pip, original::reticule()) else {
+        return;
+    };
+    let (x, y, w, h) = hud::pip_rect(game.width, game.height);
+    let corner = |(u, v): (f32, f32)| Vertex {
+        u,
+        v,
+        layer: layer as f32,
+        ..Vertex::light((x + u * w, y + v * h), [1.0; 3])
+    };
+    canvas.vertices.extend(
+        [
+            (0.0, 0.0),
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+        ]
+        .map(corner),
+    );
 }
 
 /// How far above where a searchlight's beam ends its light hangs, how far it reaches at least
@@ -1888,15 +1949,43 @@ fn button_circle(b: Button) -> (f32, f32, f32) {
 fn draw_battle(canvas: &mut Canvas, game: &Game) {
     let s = ui_scale(game.height);
     let view = battlefield::View::new(game.camera, game.width, game.height);
+    draw_world(canvas, game, &view, (game.width, game.height));
+    draw_tower_ranges(canvas, game, &view);
+    draw_strike_aim(canvas, game, &view);
+    if !game.aiming_strike {
+        draw_selection_box(canvas, game);
+    }
+    if let (Some(faction), Some(campaign), Some(mission)) =
+        (game.faction, &game.campaign, game.mission)
+    {
+        let label = format!("{} - {}", faction.label(), campaign.title(mission));
+        canvas.text_centered(&label, game.width / 2.0, 40.0 * s, 4.0 * s, TEXT);
+    }
+    draw_pip_frame(canvas, game);
+    draw_energy_gauge(canvas, game);
+    draw_battle_minimap(canvas, game);
+    draw_money(canvas, game);
+    draw_sidebar(canvas, game);
+    draw_chat(canvas, game);
+}
+
+/// The battlefield as a camera sees it on a screen this wide and high: the ground, what lies
+/// on it, and all that stands and goes on it.
+fn draw_world(
+    canvas: &mut Canvas,
+    game: &Game,
+    view: &battlefield::View,
+    (width, height): (f32, f32),
+) {
     let fog = game.fog.as_ref();
     if !original::draw_land(
         &mut canvas.ground,
         &mut canvas.water,
         game.battle_map,
         fog,
-        &view,
-        game.width,
-        game.height,
+        view,
+        width,
+        height,
     ) {
         draw_plain_land(
             &mut canvas.ground,
@@ -1908,9 +1997,9 @@ fn draw_battle(canvas: &mut Canvas, game: &Game) {
         &mut canvas.decals,
         battlefield::terrain(game.battle_map),
         fog,
-        &view,
-        game.width,
-        game.height,
+        view,
+        width,
+        height,
     );
     // The ink inkvine catapults' shells left, where the player sees it.
     let terrain = battlefield::terrain(game.battle_map);
@@ -1927,24 +2016,8 @@ fn draw_battle(canvas: &mut Canvas, game: &Game) {
             original::draw_stain(&mut canvas.decals, terrain, fog, stain);
         }
     }
-    draw_map_objects(canvas, game);
-    draw_combat(canvas, game, &view);
-    draw_tower_ranges(canvas, game, &view);
-    draw_strike_aim(canvas, game, &view);
-    if !game.aiming_strike {
-        draw_selection_box(canvas, game);
-    }
-    if let (Some(faction), Some(campaign), Some(mission)) =
-        (game.faction, &game.campaign, game.mission)
-    {
-        let label = format!("{} - {}", faction.label(), campaign.title(mission));
-        canvas.text_centered(&label, game.width / 2.0, 40.0 * s, 4.0 * s, TEXT);
-    }
-    draw_energy_gauge(canvas, game);
-    draw_battle_minimap(canvas, game);
-    draw_money(canvas, game);
-    draw_sidebar(canvas, game);
-    draw_chat(canvas, game);
+    draw_map_objects(canvas, game, view);
+    draw_combat(canvas, game, view);
 }
 
 /// A map's ground when the disc's shape of it cannot be drawn: its cells, each in its color on
@@ -1984,9 +2057,8 @@ fn draw_plain_land(
 
 /// Units as simple boxes, farthest first, for a backend with no depth to go by. Whatever
 /// flies goes last, with its ring down on the ground below.
-fn draw_map_objects(canvas: &mut Canvas, game: &Game) {
-    let view = battlefield::View::new(game.camera, game.width, game.height);
-    draw_order_lines(canvas, game, &view);
+fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
+    draw_order_lines(canvas, game, view);
     canvas.watchers = Some(models::Watchers {
         eye: view.position(),
         sun: sun_of(game),
@@ -5568,6 +5640,22 @@ fn draw_battle_minimap(canvas: &mut Canvas, game: &Game) {
     draw_radar_sweep(canvas, rect, game.battle_time());
 
     let view = battlefield::View::new(game.camera, game.width, game.height);
+    outline_on_radar(canvas, game, rect, &view, VIEW_OUTLINE);
+    if let Some(pip) = &game.pip {
+        let (_, _, w, h) = hud::pip_rect(game.width, game.height);
+        let view = battlefield::View::new(pip.camera, w, h);
+        outline_on_radar(canvas, game, rect, &view, PIP_OUTLINE);
+    }
+}
+
+/// The ground a camera sees, outlined on the radar.
+fn outline_on_radar(
+    canvas: &mut Canvas,
+    game: &Game,
+    rect: (f32, f32, f32),
+    view: &battlefield::View,
+    color: Color,
+) {
     let Some(corners) = view.ground_corners() else {
         return;
     };
@@ -5576,7 +5664,7 @@ fn draw_battle_minimap(canvas: &mut Canvas, game: &Game) {
     for i in 0..on_map.len() {
         let (a, b) = (on_map[i], on_map[(i + 1) % on_map.len()]);
         if let Some((a, b)) = battlefield::clip_to_square(a, b, rect) {
-            canvas.line(a, b, thickness, VIEW_OUTLINE);
+            canvas.line(a, b, thickness, color);
         }
     }
 }

@@ -221,6 +221,27 @@ pub struct Frame {
     /// ground; 0 for none.
     pub wash: [f32; 2],
     pub size: (f32, f32),
+    pub pip: Option<PipFrame>,
+}
+
+/// The picture-in-picture: the world as its own camera sees it, drawn in a box of the screen
+/// after the frame's world and before what goes over it, its every color multiplied by `tint`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PipFrame {
+    pub ground: Vec<WorldVertex>,
+    pub water: Vec<WorldVertex>,
+    pub decals: Vec<WorldVertex>,
+    pub objects: Vec<WorldVertex>,
+    pub casters: Vec<WorldVertex>,
+    pub screens: Vec<WorldVertex>,
+    pub view: [f32; 16],
+    pub sun_view: [f32; 16],
+    pub camera: [f32; 3],
+    /// Its box on the screen: x, y, width and height, in pixels.
+    pub rect: [f32; 4],
+    /// What shows where nothing is, before the tint.
+    pub clear: [f32; 3],
+    pub tint: [f32; 3],
 }
 
 impl Frame {
@@ -357,6 +378,30 @@ struct RawWorld {
     sea: f32,
     model_ambient: [f32; 3],
     model_sunlight: [f32; 3],
+    pip: *const RawPip,
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct RawPip {
+    ground: *const WorldVertex,
+    ground_count: u32,
+    water: *const WorldVertex,
+    water_count: u32,
+    decals: *const WorldVertex,
+    decals_count: u32,
+    objects: *const WorldVertex,
+    objects_count: u32,
+    casters: *const WorldVertex,
+    casters_count: u32,
+    screens: *const WorldVertex,
+    screens_count: u32,
+    view: [f32; 16],
+    sun_view: [f32; 16],
+    camera: [f32; 3],
+    rect: [f32; 4],
+    clear: [f32; 3],
+    tint: [f32; 3],
 }
 
 unsafe extern "C" {
@@ -512,6 +557,26 @@ impl Platform {
 
     #[cfg(target_os = "macos")]
     pub fn draw(&mut self, frame: &Frame, clear: [f32; 3]) {
+        let pip = frame.pip.as_ref().map(|pip| RawPip {
+            ground: pip.ground.as_ptr(),
+            ground_count: pip.ground.len() as u32,
+            water: pip.water.as_ptr(),
+            water_count: pip.water.len() as u32,
+            decals: pip.decals.as_ptr(),
+            decals_count: pip.decals.len() as u32,
+            objects: pip.objects.as_ptr(),
+            objects_count: pip.objects.len() as u32,
+            casters: pip.casters.as_ptr(),
+            casters_count: pip.casters.len() as u32,
+            screens: pip.screens.as_ptr(),
+            screens_count: pip.screens.len() as u32,
+            view: pip.view,
+            sun_view: pip.sun_view,
+            camera: pip.camera,
+            rect: pip.rect,
+            clear: pip.clear,
+            tint: pip.tint,
+        });
         let world = RawWorld {
             ground: frame.ground.as_ptr(),
             ground_count: frame.ground.len() as u32,
@@ -544,6 +609,9 @@ impl Platform {
             sea: frame.sea,
             model_ambient: frame.model_ambient,
             model_sunlight: frame.model_sunlight,
+            pip: pip
+                .as_ref()
+                .map_or(std::ptr::null(), |pip| pip as *const RawPip),
         };
         // SAFETY: the pointers are valid for their counts, and the shim copies them all before
         // returning.
@@ -770,6 +838,7 @@ mod tests {
             model_sunlight: [0.5; 3],
             wash: [0.0; 2],
             size: (100.0, 100.0),
+            pip: None,
         };
         let flat = frame.flattened();
         assert_eq!(flat.len(), 4);

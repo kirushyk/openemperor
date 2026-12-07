@@ -323,6 +323,13 @@ const FRIGATE: &str = "Units\\G_Frigate_H0.xbf";
 const INK: &str = "@inkvine.tga";
 /// What the picture-in-picture is framed with, added over it (0x514a3d).
 const RETICULE: &str = "reticule_64.tga";
+/// The script that lays out the selection halo (0x602ff0, read at 0x4f8ac9).
+const HALO_SCRIPT: &str = "health\\script.txt";
+/// How far above its model's lowest point the halo lies (0x5c48fc).
+const HALO_LIFT: f32 = 0.1;
+/// How much higher than they are wide a unit's chevrons hang over it, from their top
+/// (0x4c724f).
+const CHEVRONS_HANG: f32 = 1.5;
 /// How many pieces each way the ink is laid in, to lie over the ground's rises and dips, and
 /// how far above the ground.
 const INK_PIECES: usize = 3;
@@ -1177,6 +1184,8 @@ struct Original {
     stain: Option<usize>,
     /// Which is the picture-in-picture's frame, if the disc has it.
     reticule: Option<usize>,
+    /// The selection halo's pictures and pace, if the disc has its script.
+    halo: Option<Halo>,
     pictures: Vec<u8>,
     /// How many pictures the models, spice and build buttons have, after which a map's own come.
     layers: usize,
@@ -1368,6 +1377,10 @@ struct Shape {
     /// all the models' once they all are.
     particles: Vec<Particles>,
     emissions: Vec<Emission>,
+    /// How far its first frame reaches along its x and its z, the least and the most of each,
+    /// and how low it goes: what its selection halo is laid out by (0x514c70).
+    reach: [f32; 4],
+    low: f32,
 }
 
 /// One of a model's particle systems, with the pictures its particles show one after another,
@@ -2044,6 +2057,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         layers += 1;
         layers - 1
     });
+    let halo = read_halo(&archive, &mut pictures, &mut layers);
     let mut give = |name: &str| {
         let image = xbf::tga(&archive.read(&format!("{TEXTURES}{name}.tga"))?)?;
         pictures.extend(square(&image, false));
@@ -2163,6 +2177,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         ink,
         stain,
         reticule,
+        halo,
         pictures,
         layers,
         icons,
@@ -2609,6 +2624,7 @@ fn read_shape(
         &mut shape.parts,
     );
     take_turns(&mut shape.parts);
+    (shape.reach, shape.low) = reach(&shape);
     let building = name.to_lowercase().starts_with(BUILDINGS);
     read_particles(archive, &model, pictures, &mut shape, building);
     // With no part to lift its barrel, it is what holds the end of its first weapon that does.
@@ -2622,6 +2638,87 @@ fn read_shape(
         shape.parts[holder].lift = true;
     }
     Some(shape)
+}
+
+/// How far a shape's first frame reaches along its x and its z, the least and the most of
+/// each, and how low it goes.
+fn reach(shape: &Shape) -> ([f32; 4], f32) {
+    let worlds = pose(shape, 0.0, 0.0, 0);
+    let points = shape.parts.iter().zip(&worlds).flat_map(|(part, world)| {
+        part.faces
+            .iter()
+            .flat_map(|face| face.points.map(|at| xbf::point(world, at)))
+    });
+    let far = ([f32::MAX, f32::MAX, f32::MIN, f32::MIN], f32::MAX);
+    points.fold(far, |([x0, z0, x1, z1], low), [x, y, z]| {
+        ([x0.min(x), z0.min(z), x1.max(x), z1.max(z)], low.min(y))
+    })
+}
+
+/// The selection halo as the disc's script lays it out (read at 0x4c8220): pictures lying on
+/// the ground under what is selected, each layer's whole one under what of its full one its
+/// share wipes round, and the chevrons of a unit's rank over it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Halo {
+    /// How far the ring under the health turns each update, in radians: `HaloSpeed`.
+    turn: f32,
+    /// The ring that turns under the health: `Halo`.
+    ring: Option<usize>,
+    /// The health's ring by how much is left, from the least: `Health`, numbered on.
+    health: Vec<usize>,
+    /// What a harvester or an APC carries, a refinery's spice and a shield, each empty and
+    /// full: `Carry`, `Spice` and `Shield`.
+    carry: [Option<usize>; 2],
+    spice: [Option<usize>; 2],
+    shield: [Option<usize>; 2],
+    /// A unit's chevrons by its rank, from the first: `Veteran`, numbered on.
+    veteran: Vec<usize>,
+    /// How wide the chevrons are over a machine: `GuardShieldSize`.
+    size: f32,
+}
+
+/// Reads the selection halo's script and gives the backend its pictures.
+fn read_halo(archive: &Archive, pictures: &mut Vec<u8>, layers: &mut usize) -> Option<Halo> {
+    let script = String::from_utf8_lossy(&archive.read(HALO_SCRIPT)?).into_owned();
+    let mut give = |name: &str| {
+        let image = xbf::tga(&archive.read(&format!("{TEXTURES}{name}.tga"))?)?;
+        pictures.extend(see_through(&image));
+        *layers += 1;
+        Some(*layers - 1)
+    };
+    let mut halo = Halo::default();
+    for line in script.lines() {
+        let words: Vec<&str> = line.split("//").next()?.split_whitespace().collect();
+        let (key, rest) = match words.as_slice() {
+            [key, rest @ ..] => (key.to_lowercase(), rest),
+            [] => continue,
+        };
+        match (key.as_str(), rest) {
+            ("halospeed", [speed]) => halo.turn = speed.parse().unwrap_or(0.0),
+            ("guardshieldsize", [size]) => halo.size = size.parse().unwrap_or(0.0),
+            ("halo", [name]) => halo.ring = give(name),
+            ("health", [name]) => {
+                halo.health = (0..).map_while(|n| give(&format!("{name}{n}"))).collect();
+            }
+            ("veteran", [name]) => {
+                halo.veteran = (0..).map_while(|n| give(&format!("{name}{n}"))).collect();
+            }
+            ("carry" | "spice" | "shield", [state, name]) => {
+                let slot = match key.as_str() {
+                    "carry" => &mut halo.carry,
+                    "spice" => &mut halo.spice,
+                    _ => &mut halo.shield,
+                };
+                match state.to_lowercase().as_str() {
+                    "empty" => slot[0] = give(name),
+                    "full" => slot[1] = give(name),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(halo)
 }
 
 /// Gives a shape its model's particle systems, their pictures read as the others are, each
@@ -3576,6 +3673,13 @@ fn as_damaged<T>(share: f32, shapes: &[Option<T>; 2]) -> Option<&T> {
         .zip(shapes)
         .rev()
         .find_map(|(&below, shape)| shape.as_ref().filter(|_| share < below))
+}
+
+/// Whether the disc's selection halo has been read.
+pub fn has_halo() -> bool {
+    ORIGINAL
+        .get()
+        .is_some_and(|original| original.halo.is_some())
 }
 
 /// Which of the pictures given to the backend is the picture-in-picture's frame, once the
@@ -4884,6 +4988,138 @@ pub(super) fn draw_stain(
     true
 }
 
+/// What a selected thing's halo shows, each a share from 0 to 1: its health, and for what
+/// has them, what it carries, its spice and its shield.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rings {
+    pub health: f32,
+    pub carry: Option<f32>,
+    pub spice: Option<f32>,
+    pub shield: Option<f32>,
+}
+
+/// Lays the original's halo under a selected thing, as GAME.EXE's 0x4c6de0 builds it and
+/// 0x4c7220 keeps it: pictures lying flat a little over its model's lowest point, as far
+/// across as its model reaches and turning with it, their colors added to the ground's. The
+/// ring under the health turns a little each update about the model's middle; over it, the
+/// health's ring by how much is left is wiped round to that much, and so each other layer's
+/// full picture over its empty one. Returns whether the disc has it.
+pub(super) fn draw_halo(
+    decals: &mut Vec<WorldVertex>,
+    terrain: &Terrain,
+    unit: &Unit,
+    rings: Rings,
+    updates: f32,
+) -> bool {
+    let Some(halo) = ORIGINAL.get().and_then(|original| original.halo.as_ref()) else {
+        return false;
+    };
+    let Some(shape) = shape_of(unit) else {
+        return false;
+    };
+    let [x0, z0, x1, z1] = shape.reach;
+    if x0 > x1 || z0 > z1 {
+        return false;
+    }
+    let (body, _) = places(shape, unit);
+    let (middle, half) = (
+        [(x0 + x1) / 2.0, (z0 + z1) / 2.0],
+        [(x1 - x0) / 2.0, (z1 - z0) / 2.0],
+    );
+    // A corner by where it is across the model's reach, from -1 to 1 each way, turned about
+    // the model's middle.
+    let corner = |[u, v]: [f32; 2], (sin, cos): (f32, f32), layer: usize| {
+        let (x, z) = (u * half[0], v * half[1]);
+        let at = [
+            middle[0] + x * cos - z * sin,
+            shape.low + HALO_LIFT,
+            middle[1] + x * sin + z * cos,
+        ];
+        let [x, y, z] = body.point(at);
+        WorldVertex {
+            x,
+            y,
+            z,
+            normal: [0.0, 1.0, 0.0],
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            seen: battlefield::edge_light(terrain.extent(), x, z),
+            level: ADDED,
+            stain: [0.0; 3],
+            picture: [(u + 1.0) / 2.0, (v + 1.0) / 2.0, layer as f32],
+            team: [0.0; 3],
+            fog: crate::platform::FOG_CLEAR,
+        }
+    };
+    let whole = |layer: usize, turned: f32| {
+        let [a, b, c, d] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+            .map(|at| corner(at, turned.sin_cos(), layer));
+        [a, b, c, a, c, d]
+    };
+    let health = halo.health.len();
+    let health = (health > 0).then(|| {
+        let at = (health as f32 * rings.health)
+            .min(health as f32 - 1.0)
+            .max(0.0);
+        halo.health[at as usize]
+    });
+    let layers = [
+        (halo.ring, health, Some(rings.health), halo.turn * updates),
+        (halo.carry[0], halo.carry[1], rings.carry, 0.0),
+        (halo.spice[0], halo.spice[1], rings.spice, 0.0),
+        (halo.shield[0], halo.shield[1], rings.shield, 0.0),
+    ];
+    for (empty, full, share, turned) in layers {
+        let Some(share) = share else {
+            continue;
+        };
+        if let Some(empty) = empty {
+            decals.extend(whole(empty, turned));
+        }
+        if let Some(full) = full {
+            let rim = wiped(share);
+            for pair in rim.windows(2) {
+                let [a, b, c] =
+                    [[0.0, 0.0], pair[0], pair[1]].map(|at| corner(at, (0.0, 1.0), full));
+                decals.extend([a, b, c]);
+            }
+        }
+    }
+    true
+}
+
+/// The rim of what of a square a wipe of this share shows, from -1 to 1 each way: round from
+/// the middle of its +z edge towards +x, through each corner it passes, to as far as it
+/// reaches, as a ray from the middle turning that far round meets the edge (0x5151d0).
+fn wiped(share: f32) -> Vec<[f32; 2]> {
+    let end = share.clamp(0.0, 1.0) * TAU;
+    if end <= 0.0 {
+        return Vec::new();
+    }
+    let on_rim = |angle: f32| {
+        let (x, z) = angle.sin_cos();
+        let reach = x.abs().max(z.abs());
+        [x / reach, z / reach]
+    };
+    let corners = (0..4).map(|n| std::f32::consts::FRAC_PI_4 + n as f32 * FRAC_PI_2);
+    let turns = std::iter::once(0.0).chain(corners.filter(|&at| at < end));
+    turns.chain([end]).map(on_rim).collect()
+}
+
+/// The chevrons over a unit of this rank, and how wide they are and how high their top hangs
+/// over it, as GAME.EXE's 0x4c7aa0 hangs them: as wide as `GuardShieldSize` over a machine,
+/// a third of it over a soldier or a building (0x4c7b08, 0x4c7b1e).
+pub fn chevrons(unit: &Unit) -> Option<(usize, f32, f32)> {
+    let halo = ORIGINAL.get()?.halo.as_ref()?;
+    let layer = *halo.veteran.get((unit.rank() as usize).checked_sub(1)?)?;
+    let size = match unit.kind {
+        UnitKind::Vehicle | UnitKind::Aircraft => halo.size,
+        _ => halo.size / 3.0,
+    };
+    Some((layer, size, size * CHEVRONS_HANG))
+}
+
 /// A model standing in a place at a frame, nothing of it turning on its own.
 fn posed(shape: &Shape, body: Place, frame: usize, seconds: f32) -> Posed {
     Posed {
@@ -5866,6 +6102,55 @@ mod tests {
                 .collect();
             assert!(wind.len() >= 2, "{name}: its two streams of wind");
         }
+    }
+
+    #[test]
+    fn a_wipe_shows_its_share_of_a_square_round_from_the_middle_of_its_far_edge() {
+        assert!(wiped(0.0).is_empty());
+        let close = |a: &[[f32; 2]], b: &[[f32; 2]]| {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(p, q)| (p[0] - q[0]).abs() < 1e-5 && (p[1] - q[1]).abs() < 1e-5)
+        };
+        let half = wiped(0.5);
+        assert!(
+            close(&half, &[[0.0, 1.0], [1.0, 1.0], [1.0, -1.0], [0.0, -1.0]]),
+            "{half:?}"
+        );
+        let eighth = wiped(0.125);
+        assert!(close(&eighth, &[[0.0, 1.0], [1.0, 1.0]]), "{eighth:?}");
+        assert_eq!(wiped(1.0).len(), 6, "all four corners, round to the start");
+    }
+
+    #[test]
+    fn the_halo_on_the_disc_is_laid_out_by_its_script() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(index) = archive::from_cabinet(&disc.join(CABINET), INDEX) else {
+            return;
+        };
+        let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
+        let (mut pictures, mut layers) = (Vec::new(), 0);
+        let halo = read_halo(&archive, &mut pictures, &mut layers).unwrap();
+        assert_eq!((halo.turn, halo.size), (-0.005, 50.0));
+        assert!(halo.ring.is_some());
+        assert_eq!((halo.health.len(), halo.veteran.len()), (7, 3));
+        for (name, [empty, full]) in [
+            ("carry", halo.carry),
+            ("spice", halo.spice),
+            ("shield", halo.shield),
+        ] {
+            assert!(empty.is_some() && full.is_some(), "{name}");
+        }
+        assert_eq!(layers, 7 + 3 + 6 + 1);
+        // A tank's halo reaches as far as its model does, round its middle.
+        let tank = read_shape(&archive, "Units\\AT_Mongoose_H0.xbf", &mut HashMap::new()).unwrap();
+        let [x0, z0, x1, z1] = tank.reach;
+        assert!(
+            x0 < 0.0 && x1 > 0.0 && z0 < 0.0 && z1 > 0.0,
+            "{:?}",
+            tank.reach
+        );
     }
 
     #[test]

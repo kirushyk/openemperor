@@ -2077,6 +2077,8 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
             draw_selected_ring(canvas, game, &view, unit);
         }
     }
+    // The halo shows the health of what it is under; a bar shows it otherwise.
+    let barred = |unit: &Unit| !(is_marked(unit) && original::has_halo());
     // Farthest first: the screen's bottom lies where x and z both grow.
     let mut order: Vec<&Unit> = game
         .units
@@ -2089,7 +2091,9 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
             draw_selected_ring(canvas, game, &view, unit);
         }
         draw_unit(canvas, game, &view, unit);
-        draw_health_bar(canvas, game, &view, unit);
+        if barred(unit) {
+            draw_health_bar(canvas, game, &view, unit);
+        }
         draw_pips(canvas, game, &view, unit);
         draw_medals(canvas, game, &view, unit);
         draw_group_number(canvas, game, &view, unit);
@@ -2178,7 +2182,9 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
     draw_on_threads(canvas, &flying, |canvas, &unit| {
         draw_carried(canvas, game, &view, unit);
         draw_unit(canvas, game, &view, unit);
-        draw_health_bar(canvas, game, &view, unit);
+        if barred(unit) {
+            draw_health_bar(canvas, game, &view, unit);
+        }
         draw_pips(canvas, game, &view, unit);
         draw_medals(canvas, game, &view, unit);
         draw_group_number(canvas, game, &view, unit);
@@ -3163,10 +3169,40 @@ fn draw_primary(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit
     canvas.text_centered("Primary", x, y - 12.0 * s, chat_px(game), GOLD);
 }
 
-/// One gold V for each rank above the first, stacked above where a health bar goes.
+/// A unit's chevrons over it, the disc's for its rank added to what is behind them, as the
+/// original hangs them; without the disc, one gold V for each rank above the first, stacked
+/// above where a health bar goes.
 fn draw_medals(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
     let rank = unit.rank();
     if rank == 0 {
+        return;
+    }
+    if let Some((layer, size, top)) = original::chevrons(unit) {
+        let y = unit.y + unit.altitude;
+        let (Some((x, high)), Some((_, low))) = (
+            view.project(unit.x, y + top, unit.z),
+            view.project(unit.x, y + top - size, unit.z),
+        ) else {
+            return;
+        };
+        let side = low - high;
+        let corner = |(u, v): (f32, f32)| Vertex {
+            u,
+            v,
+            layer: layer as f32,
+            ..Vertex::light((x + (u - 0.5) * side, high + v * side), [1.0; 3])
+        };
+        canvas.vertices.extend(
+            [
+                (0.0, 0.0),
+                (1.0, 0.0),
+                (1.0, 1.0),
+                (0.0, 0.0),
+                (1.0, 1.0),
+                (0.0, 1.0),
+            ]
+            .map(corner),
+        );
         return;
     }
     let Some((x, y)) = view.project(unit.x, unit.pick_height() + 45.25, unit.z) else {
@@ -4620,6 +4656,11 @@ fn draw_turned_box(
 
 fn draw_selected_ring(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
     const SIDES: usize = 16;
+    let terrain = battlefield::terrain(game.battle_map);
+    let updates = game.battle_time() * units::UPDATES_PER_SECOND;
+    if original::draw_halo(&mut canvas.decals, terrain, unit, rings(unit), updates) {
+        return;
+    }
     let radius = unit.radius() + 4.525;
     let thickness = (2.0 * ui_scale(game.height)).max(1.0);
     let point = |i: usize| {
@@ -4632,6 +4673,25 @@ fn draw_selected_ring(canvas: &mut Canvas, game: &Game, view: &battlefield::View
     };
     for i in 0..SIDES {
         canvas.deep_line(view, point(i), point(i + 1), thickness, SELECTED_RING);
+    }
+}
+
+/// What a selected thing's halo shows: its health, what a harvester carries or an APC has on
+/// board, and its shield.
+fn rings(unit: &Unit) -> original::Rings {
+    let carry = if unit.role == Role::Harvester {
+        Some(unit.load / units::HARVESTER_LOAD)
+    } else if unit.role.carries_infantry() {
+        let aboard = unit.passengers.iter().flatten().count();
+        Some(aboard as f32 / units::APC_ROOM as f32)
+    } else {
+        None
+    };
+    original::Rings {
+        health: unit.health_share().clamp(0.0, 1.0),
+        carry,
+        spice: None,
+        shield: unit.shield_share().map(|(left, _)| left),
     }
 }
 

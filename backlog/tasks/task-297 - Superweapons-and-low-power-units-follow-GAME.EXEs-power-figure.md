@@ -1,9 +1,10 @@
 ---
 id: TASK-297
 title: Superweapons and low-power units follow GAME.EXE's power figure
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-07T09:52:00Z'
+updated_date: '2026-12-07T10:01:00Z'
 labels: []
 dependencies: []
 ordinal: 493000
@@ -24,7 +25,13 @@ Findings from GAME.EXE (addresses in memory; file offset = address - 0x400000):
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A palace's superweapon charges only while its side's power figure is above 0 and at least 50, as 0x53d22e
-- [ ] #2 DisableWithLowPower units stop at GAME.EXE's level below 2, including a side making no power
-- [ ] #3 PowerDown and PowerUp play when the player's level crosses 2, if not already
+- [x] #1 A palace's superweapon charges only while its side's power figure is above 0 and at least 50, as 0x53d22e
+- [x] #2 DisableWithLowPower units stop at GAME.EXE's level below 2, including a side making no power
+- [x] #3 PowerDown and PowerUp play when the player's level crosses 2, if not already
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+units::power_figure is GAME.EXE's 0x53ee90 (100 - 50 x used/made, 0..100, 0 with nothing made or used), and units::is_powered its level 2 or more (figure >= 50). A palace's superweapon charges only while its side is powered (0x53d22e); DisableWithLowPower turrets stop when it is not, a side making no power included. The player's gauge takes the level silently as the battle starts, then plays PowerDown (with the LowPower speech) as it drops and PowerUp as it comes back (0x4cfcb6). The build pace and the radar keep the used > made rule until GAME.EXE's own is found (TASK-28). Tests: power figure, held charge and gauge sounds; the test palace now comes with a windtrap. Harkonnen --try-campaign won all four routes, the long way included (it used to lose Defend(24, Atreides)).
+<!-- SECTION:FINAL_SUMMARY:END -->

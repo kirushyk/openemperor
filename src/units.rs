@@ -6369,6 +6369,25 @@ pub fn power(units: &[Unit], owner: usize) -> (i32, i32) {
         })
 }
 
+/// GAME.EXE's power figure for an owner (0x53ee90): 100 less 50 times what its standing
+/// buildings use over what they make, from 0 to 100, and 0 while they make and use nothing.
+pub fn power_figure(units: &[Unit], owner: usize) -> f32 {
+    match power(units, owner) {
+        (0, 0) => 0.0,
+        (made, used) => (100.0 - 50.0 * used as f32 / made as f32).clamp(0.0, 100.0),
+    }
+}
+
+/// The power figure from which an owner is powered: GAME.EXE's power level 2 (0x53ede0).
+const POWERED_FIGURE: f32 = 50.0;
+
+/// Whether an owner is powered, as GAME.EXE's power level of 2 or more: its buildings make at
+/// least what they use, and make some. Its superweapon charges and the turrets that need
+/// power work only then.
+pub fn is_powered(units: &[Unit], owner: usize) -> bool {
+    power_figure(units, owner) >= POWERED_FIGURE
+}
+
 /// Whether an owner's buildings use more power than they make.
 pub fn is_short_of_power(units: &[Unit], owner: usize) -> bool {
     let (made, used) = power(units, owner);
@@ -6387,7 +6406,7 @@ pub fn work_pace(units: &[Unit], owner: usize) -> f32 {
 /// Stops the turrets that need power of every owner short of it, and lets the others work.
 pub fn settle_power(units: &mut [Unit]) {
     let owners = units.iter().map(|u| u.owner + 1).max().unwrap_or(0);
-    let short: Vec<bool> = (0..owners).map(|o| is_short_of_power(units, o)).collect();
+    let short: Vec<bool> = (0..owners).map(|o| !is_powered(units, o)).collect();
     for unit in units.iter_mut() {
         unit.unpowered = unit.role.needs_power_to_work() && short[unit.owner];
     }
@@ -11813,6 +11832,22 @@ mod tests {
 
     fn unit_at(x: f32, z: f32, kind: UnitKind) -> Unit {
         Unit::for_test(x, z, kind)
+    }
+
+    #[test]
+    fn the_power_figure_is_game_exes() {
+        let figure = |roles: &[Role]| {
+            let built: Vec<Unit> = roles.iter().map(|&role| produced(role)).collect();
+            power_figure(&built, 0)
+        };
+        assert_eq!(figure(&[]), 0.0, "nothing made or used");
+        assert_eq!(figure(&[Role::Barracks]), 0.0, "used with nothing made");
+        assert_eq!(figure(&[Role::Windtrap]), 100.0);
+        assert_eq!(figure(&[Role::Windtrap, Role::Refinery]), 80.0);
+        assert_eq!(
+            figure(&[Role::Windtrap, Role::Palace(Faction::Atreides)]),
+            25.0
+        );
     }
 
     #[test]

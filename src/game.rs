@@ -3209,6 +3209,10 @@ const PIP_ZOOM: f32 = 0.6;
 const PIP_CLOSING_SECONDS: f32 = 125.0 / units::UPDATES_PER_SECOND;
 /// What is heard as it opens and as it closes, the sections of the sound tables.
 const PIP_OPENS: &str = "GreenTVScreenOn";
+/// What the power gauge plays as the player's base runs short of power and as it has enough
+/// again (0x5f7744, 0x5f773c).
+const POWER_DOWN: &str = "PowerDown";
+const POWER_UP: &str = "PowerUp";
 const PIP_CLOSES: &str = "GreenTVScreenOff";
 
 pub struct Game {
@@ -3382,9 +3386,9 @@ pub struct Game {
     speeches: Vec<Speech>,
     last_said: Vec<(Speech, f32)>,
     /// How hurt each of the player's units was at the last look, by id, to hear of attacks;
-    /// and whether the player was short of power then.
+    /// and whether the player was short of power then, none before the battle's first look.
     health_seen: std::collections::HashMap<u32, f32>,
-    was_short_of_power: bool,
+    was_short_of_power: Option<bool>,
     /// The player's buildings that were going up at the last look.
     constructing_seen: Vec<u32>,
     /// Seconds the retreat button still waits for its second click.
@@ -3560,7 +3564,7 @@ impl Game {
             speeches: Vec::new(),
             last_said: Vec::new(),
             health_seen: std::collections::HashMap::new(),
-            was_short_of_power: false,
+            was_short_of_power: None,
             constructing_seen: Vec::new(),
             retreat_armed: 0.0,
             recharges: Vec::new(),
@@ -4159,8 +4163,8 @@ impl Game {
         }
     }
 
-    /// Charges each side's superweapon while it has a palace to fire it, from empty once its
-    /// palace is finished. The player hears theirs come ready; an opponent's fires once ready,
+    /// Charges each side's superweapon while it has a palace to fire it and power, from empty
+    /// once its palace is finished. The player hears theirs come ready; an opponent's fires once ready,
     /// at where its enemies have the most it would strike.
     fn charge_superweapons(&mut self, dt: f32, opponents_play: bool) {
         let sides = self.money.len();
@@ -4175,7 +4179,12 @@ impl Game {
             };
             let weapon = Superweapon::of(house);
             let left = self.recharges[owner].unwrap_or(weapon.charge_seconds());
-            let now = (left - dt).max(0.0);
+            // It charges only while its side is powered (0x53d22e).
+            let now = if units::is_powered(&self.units, owner) {
+                (left - dt).max(0.0)
+            } else {
+                left
+            };
             self.recharges[owner] = Some(now);
             self.units[palace].charge_left = now;
             if owner == 0 {
@@ -6832,7 +6841,7 @@ impl Game {
         self.speeches.clear();
         self.last_said.clear();
         self.health_seen.clear();
-        self.was_short_of_power = false;
+        self.was_short_of_power = None;
         self.constructing_seen.clear();
         self.retreat_armed = 0.0;
         self.recharges.clear();
@@ -7846,11 +7855,18 @@ impl Game {
         if finished {
             self.announce(Speech::ConstructionComplete);
         }
-        let short = units::is_short_of_power(&self.units, 0);
-        if short && !self.was_short_of_power {
-            self.announce(Speech::LowPower);
+        // The power gauge takes the side's level as the battle starts, and plays PowerDown as
+        // it drops below powered, PowerUp as it comes back (0x4cfcb6).
+        let short = !units::is_powered(&self.units, 0);
+        match self.was_short_of_power {
+            Some(false) if short => {
+                self.ui_sounds.push(POWER_DOWN);
+                self.announce(Speech::LowPower);
+            }
+            Some(true) if !short => self.ui_sounds.push(POWER_UP),
+            _ => {}
         }
-        self.was_short_of_power = short;
+        self.was_short_of_power = Some(short);
     }
 
     /// Has the selected units answer this.
@@ -11243,6 +11259,12 @@ mod tests {
         palace.id = game.next_unit_id;
         game.next_unit_id += 1;
         game.units.push(palace);
+        // And the power it needs, for its superweapon to charge.
+        let mut windtrap = palace;
+        windtrap.role = Role::LaWindtrap;
+        windtrap.id = game.next_unit_id;
+        game.next_unit_id += 1;
+        game.units.push(windtrap);
     }
 
     #[test]
@@ -11308,6 +11330,31 @@ mod tests {
             (again - left).abs() < 1e-3,
             "a new palace starts from empty: {again}"
         );
+    }
+
+    #[test]
+    fn the_superweapon_charges_only_while_its_side_is_powered_and_the_gauge_says_so() {
+        let mut game = in_battle();
+        give_palace(&mut game);
+        game.update(1.0);
+        game.take_ui_sounds();
+        let left = game.recharge(0).unwrap();
+        let windtraps = |u: &Unit| u.owner == 0 && u.role.power_made() > 0;
+        let kept: Vec<Unit> = game
+            .units
+            .iter()
+            .filter(|u| windtraps(u))
+            .cloned()
+            .collect();
+        game.units.retain(|u| !windtraps(u));
+        assert_eq!(units::power_figure(&game.units, 0), 0.0);
+        game.update(1.0);
+        assert_eq!(game.recharge(0), Some(left), "held while unpowered");
+        assert!(game.take_ui_sounds().contains(&POWER_DOWN));
+        game.units.extend(kept);
+        game.update(1.0);
+        assert!(game.recharge(0).unwrap() < left, "charging again");
+        assert!(game.take_ui_sounds().contains(&POWER_UP));
     }
 
     #[test]

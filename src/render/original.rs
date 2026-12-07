@@ -1379,8 +1379,9 @@ struct Shape {
     /// all the models' once they all are.
     particles: Vec<Particles>,
     emissions: Vec<Emission>,
-    /// How far its first frame reaches along its x and its z, the least and the most of each,
-    /// and how low it goes: what its selection halo is laid out by (0x514c70).
+    /// What its selection halo is laid out by (0x514c70): where its halo part lies, the least
+    /// and the most of its x and its z, else how far its first frame reaches; and how low it
+    /// goes.
     reach: [f32; 4],
     low: f32,
 }
@@ -2660,6 +2661,9 @@ fn read_shape(
     );
     take_turns(&mut shape.parts);
     (shape.reach, shape.low) = reach(&shape);
+    if let Some(square) = halo_square(&model.objects, &shape) {
+        shape.reach = square;
+    }
     let building = name.to_lowercase().starts_with(BUILDINGS);
     read_particles(archive, &model, pictures, &mut shape, building);
     // With no part to lift its barrel, it is what holds the end of its first weapon that does.
@@ -2688,6 +2692,34 @@ fn reach(shape: &Shape) -> ([f32; 4], f32) {
     points.fold(far, |([x0, z0, x1, z1], low), [x, y, z]| {
         ([x0.min(x), z0.min(z), x1.max(x), z1.max(z)], low.min(y))
     })
+}
+
+/// Where a shape's halo part lies in its first frame, the least and the most of its x and its
+/// z: the part GAME.EXE lays the selection halo out by, the first whose name has `^` in it
+/// (`#^^0`, found at 0x4faa82), a square as wide as its scale makes it.
+fn halo_square(objects: &[Object], shape: &Shape) -> Option<[f32; 4]> {
+    fn flat<'a>(objects: &'a [Object], into: &mut Vec<&'a Object>) {
+        for object in objects {
+            into.push(object);
+            flat(&object.children, into);
+        }
+    }
+    let mut order = Vec::new();
+    flat(objects, &mut order);
+    let (at, object) = order
+        .iter()
+        .enumerate()
+        .find(|(_, object)| object.name.contains('^'))?;
+    let world = pose(shape, 0.0, 0.0, 0).get(at).copied()?;
+    let far = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    let square = object
+        .vertices
+        .iter()
+        .fold(far, |[x0, z0, x1, z1], vertex| {
+            let [x, _, z] = xbf::point(&world, vertex.position);
+            [x0.min(x), z0.min(z), x1.max(x), z1.max(z)]
+        });
+    (square[0] <= square[2]).then_some(square)
 }
 
 /// The selection halo as the disc's script lays it out (read at 0x4c8220): pictures lying on
@@ -2720,7 +2752,11 @@ fn read_halo(archive: &Archive, pictures: &mut Vec<u8>, layers: &mut usize) -> O
     let script = String::from_utf8_lossy(&archive.read(HALO_SCRIPT)?).into_owned();
     let mut over = Vec::new();
     let mut give = |name: &str| {
-        let image = xbf::tga(&archive.read(&format!("{TEXTURES}{name}.tga"))?)?;
+        let file = archive.read(&format!("{TEXTURES}{name}.tga"))?;
+        let mut image = xbf::tga(&file)?;
+        if !xbf::tga_has_alpha(&file) {
+            give_alpha(name, &mut image);
+        }
         pictures.extend(see_through(&image));
         *layers += 1;
         if !name.contains('@') {
@@ -3001,13 +3037,22 @@ fn make_alpha(archive: &Archive, name: &str, picture: &mut Picture) {
     let (Picture::Glow { image, .. } | Picture::SeeThrough { image, .. }) = picture else {
         return;
     };
-    let Some(after) = name.find('!').map(|at| &name.as_bytes()[at + 1..]) else {
+    if !name.contains('!') {
         return;
-    };
+    }
     let file = archive.read(&format!("{TEXTURES}{name}"));
     if file.as_deref().is_none_or(xbf::tga_has_alpha) {
         return;
     }
+    give_alpha(name, image);
+}
+
+/// Gives a picture marked `!` whose file keeps no alpha the one GAME.EXE makes it, as
+/// `make_alpha` says.
+fn give_alpha(name: &str, image: &mut Image) {
+    let Some(after) = name.find('!').map(|at| &name.as_bytes()[at + 1..]) else {
+        return;
+    };
     let figure = match after {
         [tens, ones, ..] if tens.is_ascii_digit() && ones.is_ascii_digit() => {
             Some((u32::from(tens - b'0') * 10 + u32::from(ones - b'0')).min(15) as u8)
@@ -6274,6 +6319,18 @@ mod tests {
     }
 
     #[test]
+    fn a_halo_is_laid_on_its_models_halo_part_a_square() {
+        let Some(original) = read_original() else {
+            return;
+        };
+        // A Devastator's halo part is scaled 0.54 across its 106.7-wide square, whatever its
+        // own length.
+        let [x0, z0, x1, z1] = original.shapes["Units\\HK_devastator_H0.xbf"].reach;
+        assert!(((x1 - x0) - (z1 - z0)).abs() < 0.01, "square");
+        assert!(((x1 - x0) - 2.0 * 53.368 * 0.5419).abs() < 0.5);
+    }
+
+    #[test]
     fn the_halo_on_the_disc_is_laid_out_by_its_script() {
         let disc = Path::new("/Volumes/EMPEROR1");
         let Some(index) = archive::from_cabinet(&disc.join(CABINET), INDEX) else {
@@ -6286,6 +6343,12 @@ mod tests {
         assert!(halo.ring.is_some());
         assert_eq!((halo.health.len(), halo.veteran.len()), (7, 3));
         let ring = halo.ring.unwrap();
+        let ring_alpha =
+            &pictures[ring * PICTURE_SIDE * PICTURE_SIDE * 4..][..PICTURE_SIDE * PICTURE_SIDE * 4];
+        assert!(
+            ring_alpha.chunks(4).any(|texel| texel[3] < 64),
+            "!Halo, a 24-bit file, given a quarter of its brightness as alpha"
+        );
         assert!(halo.over.contains(&ring), "!Halo laid over by its alpha");
         assert!(
             halo.health.iter().all(|layer| !halo.over.contains(layer)),

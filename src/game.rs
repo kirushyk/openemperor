@@ -6646,7 +6646,7 @@ impl Game {
         let dug_in = name.ends_with(CONSTRUCTION_YARD);
         let anchor = match facing {
             Some(_) if dug_in => units::Anchor::Yard,
-            Some(_) => units::Anchor::Corner,
+            Some(_) => units::Anchor::Middle,
             None => units::Anchor::Nearest,
         };
         let terrain = battlefield::terrain(self.battle_map);

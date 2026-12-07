@@ -6770,11 +6770,17 @@ pub fn put(
             .unwrap_or_else(|| role.plot_facing(house, at, facing))
             .center()
     } else if stands {
-        // Its squares as it faces, from the one the point is in across and down; a building
-        // that would reach past the map's edge stands in from it, as the tutorial's refinery.
+        // Its squares as it faces, from the one the point is in across and down, or round it;
+        // a building that would reach past the map's edge stands in from it.
         let plot = role.plot_facing(house, (0.0, 0.0), facing.unwrap_or_default());
         let (u, v) = world_to_grid(at.0, at.1);
-        let (u, v) = (u.floor(), v.floor());
+        let (u, v) = match anchor {
+            Anchor::Middle => (
+                u.floor() - (plot.cols / 2) as f32,
+                v.floor() - (plot.rows / 2) as f32,
+            ),
+            _ => (u.floor(), v.floor()),
+        };
         let (cells_u, cells_v) = terrain.cells();
         let within = |at: f32, size: i32, cells: usize| {
             if matches!(role, Role::Prop(_)) {
@@ -6805,12 +6811,15 @@ pub fn put(
     Some(id)
 }
 
-/// Which of a building's squares the point it is put at is: as maps and scripts give them,
-/// the first across and down of its squares as it faces; or for a construction yard a script
-/// digs in, the middle of its back row.
+/// Which of a building's squares the point it is put at is: as maps give them, the first
+/// across and down of its squares as it faces; as scripts put them, the middle one, the next
+/// past the middle where it has two, as the walls they put round them have it (a camp's gate
+/// in the gap of its wall); or for a construction yard a script digs in, the middle of its
+/// back row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Anchor {
     Corner,
+    Middle,
     Yard,
     /// The free squares nearest the point, for what a script brings in rather than puts.
     Nearest,
@@ -17680,9 +17689,37 @@ mod tests {
     }
 
     #[test]
-    fn a_scripted_building_that_would_reach_past_the_maps_edge_stands_in_from_it() {
-        // The tutorial's refinery, 11 squares across from square 55 on a map 64 squares wide,
-        // stands on the last 11 instead.
+    fn a_scripts_building_stands_round_its_point_in_the_gap_its_walls_leave() {
+        // Alazor Steppe's camp: walls to square -3 and from 3, the lightning gate, five squares
+        // across, at 0 between them, and the hall, five by four, likewise.
+        let terrain = Terrain::blank(64, 64);
+        let mut units = Vec::new();
+        let side = (NEUTRAL, TeamColor::Yellow);
+        for (name, facing, plot) in [
+            ("HLINLighGate", 0, (28, 20, 5, 1)),
+            ("HKINTrafford", 2, (28, 18, 5, 4)),
+        ] {
+            let thing = Role::named(name).unwrap();
+            let facing = (false, Some(Facing::numbered(facing)), Anchor::Middle);
+            put(
+                &mut units,
+                &terrain,
+                grid_to_world(30.5, 20.5),
+                thing,
+                side,
+                facing,
+                0,
+            )
+            .unwrap();
+            let at = units.last().unwrap().plot().unwrap();
+            assert_eq!((at.u, at.v, at.cols, at.rows), plot, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_maps_building_that_would_reach_past_the_maps_edge_stands_in_from_it() {
+        // A refinery, 11 squares across from square 55 on a map 64 squares wide, stands on the
+        // last 11 instead.
         let terrain = Terrain::blank(64, 112);
         let mut units = Vec::new();
         let side = (0, TeamColor::Blue);

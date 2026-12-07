@@ -2710,15 +2710,22 @@ struct Halo {
     veteran: Vec<usize>,
     /// How wide the chevrons are over a machine: `GuardShieldSize`.
     size: f32,
+    /// The pictures laid over what is under them by their alpha: those marked `!` but not `@`,
+    /// as GAME.EXE's picture loader marks them (0x41c931). The rest, marked both, it adds.
+    over: Vec<usize>,
 }
 
 /// Reads the selection halo's script and gives the backend its pictures.
 fn read_halo(archive: &Archive, pictures: &mut Vec<u8>, layers: &mut usize) -> Option<Halo> {
     let script = String::from_utf8_lossy(&archive.read(HALO_SCRIPT)?).into_owned();
+    let mut over = Vec::new();
     let mut give = |name: &str| {
         let image = xbf::tga(&archive.read(&format!("{TEXTURES}{name}.tga"))?)?;
         pictures.extend(see_through(&image));
         *layers += 1;
+        if !name.contains('@') {
+            over.push(*layers - 1);
+        }
         Some(*layers - 1)
     };
     let mut halo = Halo::default();
@@ -2753,6 +2760,7 @@ fn read_halo(archive: &Archive, pictures: &mut Vec<u8>, layers: &mut usize) -> O
             _ => {}
         }
     }
+    halo.over = over;
     Some(halo)
 }
 
@@ -5054,7 +5062,8 @@ pub struct Rings {
 
 /// Lays the original's halo under a selected thing, as GAME.EXE's 0x4c6de0 builds it and
 /// 0x4c7220 keeps it: pictures lying flat a little over its model's lowest point, as far
-/// across as its model reaches and turning with it, their colors added to the ground's. The
+/// across as its model reaches and turning with it, each added to the ground or laid over it
+/// as `Halo::over` says. The
 /// ring under the health turns a little each update about the model's middle; over it, the
 /// health's ring by how much is left is wiped round to that much, and so each other layer's
 /// full picture over its empty one. Returns whether the disc has it.
@@ -5101,7 +5110,11 @@ pub(super) fn draw_halo(
             g: 1.0,
             b: 1.0,
             seen: battlefield::edge_light(terrain.extent(), x, z),
-            level: ADDED,
+            level: if halo.over.contains(&layer) {
+                1.0
+            } else {
+                ADDED
+            },
             stain: [0.0; 3],
             picture: [(u + 1.0) / 2.0, (v + 1.0) / 2.0, layer as f32],
             team: [0.0; 3],
@@ -6272,6 +6285,12 @@ mod tests {
         assert_eq!((halo.turn, halo.size), (-0.005, 50.0));
         assert!(halo.ring.is_some());
         assert_eq!((halo.health.len(), halo.veteran.len()), (7, 3));
+        let ring = halo.ring.unwrap();
+        assert!(halo.over.contains(&ring), "!Halo laid over by its alpha");
+        assert!(
+            halo.health.iter().all(|layer| !halo.over.contains(layer)),
+            "@!Health added"
+        );
         for (name, [empty, full]) in [
             ("carry", halo.carry),
             ("spice", halo.spice),

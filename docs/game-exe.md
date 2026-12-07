@@ -197,7 +197,9 @@ The picture loader at `0x41c931` reads the marks in a picture's name: `!` sets f
 `!` with `@` also `0x200`. The effect loaders at `0x4b3320` (called from `0x46e3d1`) and
 `0x4b34c0` (numbered pictures, `%s%d.tga`) clear `0x200` and set it again unless the name holds
 `@`, so an effect's picture not marked to be seen through is added whole, its alpha left aside.
-`0x4cfdb0` sets `0x200` on its picture whatever it is named. Hence the Hawk Strike's beams, the
+`0x4cfdb0` sets `0x200` on its picture whatever it is named. The selection halo's pictures
+(`health\script.txt`) keep the loader's marks: `@!Health`, `@!Harv` and the other bars are
+added, `!Halo`, `!Veteran`, `!guard` and `!%star` laid over by their alpha. Hence the Hawk Strike's beams, the
 Atreides palace's beam and the hawk over what flees, painted with `eaglebeam.tga`, whose alpha
 is nothing anywhere, and its hawk's `eaglewing.tga`, show only added.
 

@@ -2263,6 +2263,8 @@ pub enum MenuScene {
     NewUnits,
     Score,
     Campaign,
+    /// The popup a battle loads under.
+    Progress,
 }
 
 /// The new units screen's scene, where the interface's own models of units are, the part of
@@ -2297,7 +2299,7 @@ type Run = Option<(usize, usize)>;
 
 /// Each menu scene: where it is in the interface archive, the parts it is drawn without, and
 /// the run of its frames it plays, if it plays only one.
-const MENU_SCENES: [(MenuScene, &str, &[&str], Run); 13] = {
+const MENU_SCENES: [(MenuScene, &str, &[&str], Run); 14] = {
     use Faction::{Atreides, Harkonnen, Ordos};
     const BRIEFING: &str = "FRONTEND\\BRIEFING.XBF";
     const LOAD_SAVE: &str = "FRONTEND\\LOADSAVE.XBF";
@@ -2323,6 +2325,7 @@ const MENU_SCENES: [(MenuScene, &str, &[&str], Run); 13] = {
         // Its logos are the battle's sides', which the original puts on them.
         (MenuScene::Score, "FRONTEND\\SCORE.XBF", &["logo"], None),
         (MenuScene::Campaign, "FRONTEND\\CAMPAIGN.XBF", &[], None),
+        (MenuScene::Progress, "FRONTEND\\PROGRESS.XBF", &[], None),
     ]
 };
 
@@ -2345,6 +2348,25 @@ pub(super) fn draw_menu(
             Some(run) => scene.draw_run(vertices, screen, time, run),
             None => scene.draw(vertices, screen, time),
         }
+        true
+    })
+}
+
+/// Draws the original's scene of a menu screen at this frame of its parts', as the original
+/// sets its popups' frames, once the disc's is read. Returns whether it was drawn.
+pub(super) fn draw_menu_frame(
+    vertices: &mut Vec<Vertex>,
+    menu: MenuScene,
+    screen: (f32, f32),
+    frame: usize,
+) -> bool {
+    let n = MENU_SCENES.iter().position(|&(of, ..)| of == menu);
+    let scene = ORIGINAL
+        .get()
+        .zip(n)
+        .and_then(|(original, n)| original.menus.get(n)?.as_ref());
+    scene.is_some_and(|scene| {
+        scene.draw_frame(vertices, screen, frame);
         true
     })
 }
@@ -7575,6 +7597,34 @@ mod tests {
         };
         assert_ne!(briefing(Faction::Atreides), briefing(Faction::Harkonnen));
         assert_ne!(briefing(Faction::Harkonnen), briefing(Faction::Ordos));
+        // The progress popup, laid flat, opens out across from its middle to black out the
+        // whole screen, its insides with it, and shuts again.
+        let found = MENU_SCENES
+            .iter()
+            .position(|&(of, ..)| of == MenuScene::Progress);
+        let progress = scenes[found.unwrap()].as_ref().unwrap();
+        let across = |frame: usize| {
+            let mut vertices = Vec::new();
+            progress.draw_frame(&mut vertices, (1024.0, 768.0), frame);
+            let (low, high) = vertices
+                .iter()
+                .fold((f32::MAX, f32::MIN), |(low, high), v| {
+                    (low.min(v.x), high.max(v.x))
+                });
+            (low, high)
+        };
+        let shut = across(0);
+        assert!(
+            shut.1 - shut.0 < 1.0 && (shut.0 - 512.0).abs() < 1.0,
+            "{shut:?}"
+        );
+        let half = across(3);
+        assert!(half.0 > 0.0 && half.1 < 1024.0, "{half:?}");
+        for frame in [7, 60] {
+            let open = across(frame);
+            assert!(open.0 < 0.0 && open.1 > 1024.0, "{frame}: {open:?}");
+        }
+        assert_eq!(across(117), shut);
     }
 }
 #[cfg(test)]

@@ -19,6 +19,30 @@ use crate::weapons::{Combat, Made, Noise, Show, Superweapon};
 
 pub const INTRO_SECONDS: f32 = 3.0;
 pub const LOADING_SECONDS: f32 = 2.0;
+/// GAME.EXE's progress popup, which a battle loads under: the frames it opens over, those its
+/// bar runs over as loading goes on, and those it closes over, 50 ms a frame.
+const PROGRESS_OPENING: usize = 7;
+const PROGRESS_RUN: (usize, usize) = (10, 110);
+const PROGRESS_CLOSING: (usize, usize) = (110, 117);
+const PROGRESS_FRAME_SECONDS: f32 = 0.05;
+/// How far loading a battle has got as GAME.EXE reports it, in hundredths, and the line each
+/// report adds to the popup's list: `FlavourText`'s, its dots, and `LoadLoadOk` at the end.
+const LOADING_REPORTS: [(usize, Option<&str>); 14] = [
+    (1, Some("Filtering atmospheric interference")),
+    (2, Some(".")),
+    (3, Some("Scanning battlefield")),
+    (4, Some(".")),
+    (84, Some("Contacting field operatives")),
+    (88, Some(".")),
+    (89, Some("Generating tactical view")),
+    (90, Some(".")),
+    (91, Some("Preparing command interface")),
+    (92, Some(".")),
+    (93, Some("Systems engaging")),
+    (94, None),
+    (95, Some(".")),
+    (100, Some("Concluded")),
+];
 pub const MOVIE_SECONDS: f32 = 3.0;
 /// How long the opening movie's screen waits for its movie to start before going on without
 /// it.
@@ -7352,9 +7376,49 @@ impl Game {
         }
     }
 
-    /// Progress of the dummy loading screen, 0 to 1.
-    pub fn loading_progress(&self) -> f32 {
-        (self.screen_elapsed / LOADING_SECONDS).min(1.0)
+    /// How far loading has got, in hundredths, by the last of GAME.EXE's reports made by now:
+    /// the popup opens, its reports come over the time left but its closing, and it closes.
+    pub fn loading_reported(&self) -> usize {
+        let opening = (PROGRESS_OPENING + 1) as f32 * PROGRESS_FRAME_SECONDS;
+        let closing = (PROGRESS_CLOSING.1 - PROGRESS_CLOSING.0 + 1) as f32 * PROGRESS_FRAME_SECONDS;
+        let share = (self.screen_elapsed - opening) / (LOADING_SECONDS - opening - closing);
+        let reached = (share.clamp(0.0, 1.0) * 100.0).round() as usize;
+        LOADING_REPORTS
+            .iter()
+            .map(|&(at, _)| at)
+            .take_while(|&at| at <= reached)
+            .last()
+            .unwrap_or(0)
+    }
+
+    /// The lines GAME.EXE's reports have added to the progress popup's list by now.
+    pub fn loading_lines(&self) -> impl Iterator<Item = &'static str> {
+        let reported = self.loading_reported();
+        LOADING_REPORTS
+            .iter()
+            .take_while(move |&&(at, _)| at <= reported)
+            .filter_map(|&(_, line)| line)
+    }
+
+    /// Whether the progress popup stands open, neither opening nor closing.
+    pub fn loading_popup_open(&self) -> bool {
+        (PROGRESS_OPENING..=PROGRESS_CLOSING.0).contains(&self.loading_frame())
+    }
+
+    /// The frame the progress popup stands at: opening, as far as its bar has run by the last
+    /// report, or closing once all is loaded.
+    pub fn loading_frame(&self) -> usize {
+        let frames = (self.screen_elapsed / PROGRESS_FRAME_SECONDS) as usize;
+        let closing = (PROGRESS_CLOSING.1 - PROGRESS_CLOSING.0 + 1) as f32 * PROGRESS_FRAME_SECONDS;
+        let closed_at = ((LOADING_SECONDS - closing) / PROGRESS_FRAME_SECONDS).round() as usize;
+        let (first, last) = PROGRESS_RUN;
+        if frames <= PROGRESS_OPENING {
+            frames
+        } else if frames < closed_at {
+            first + (last - first) * self.loading_reported() / 100
+        } else {
+            (PROGRESS_CLOSING.0 + frames - closed_at).min(PROGRESS_CLOSING.1)
+        }
     }
 
     /// The buttons that accept input right now.
@@ -9356,12 +9420,31 @@ mod tests {
         click(&mut game, Action::SinglePlayer);
         click(&mut game, Action::Tutorial);
         assert_eq!(game.screen, Screen::Loading, "loading starts immediately");
-        assert_eq!(game.loading_progress(), 0.0);
+        assert_eq!(game.loading_frame(), 0, "the popup opens");
+        assert_eq!(game.loading_lines().count(), 0);
         assert!(game.buttons().is_empty());
 
         game.update(LOADING_SECONDS / 2.0);
         assert_eq!(game.screen, Screen::Loading);
-        assert_eq!(game.loading_progress(), 0.5);
+        // Halfway, the world loaded as far as GAME.EXE's fourth report.
+        assert_eq!(game.loading_reported(), 4);
+        assert_eq!(game.loading_frame(), 14);
+        let lines: Vec<_> = game.loading_lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "Filtering atmospheric interference",
+                ".",
+                "Scanning battlefield",
+                "."
+            ]
+        );
+
+        game.update(LOADING_SECONDS * 0.39);
+        assert_eq!(game.loading_reported(), 100);
+        assert_eq!(game.loading_lines().last(), Some("Concluded"));
+        assert_eq!(game.loading_lines().count(), 13);
+        assert!((110..=117).contains(&game.loading_frame()), "closing");
 
         game.update(LOADING_SECONDS);
         assert_eq!(game.screen, Screen::InGame);
@@ -17684,7 +17767,7 @@ mod tests {
         for _ in 0..2 {
             click(&mut game, Action::SinglePlayer);
             click(&mut game, Action::Tutorial);
-            assert_eq!(game.loading_progress(), 0.0);
+            assert_eq!(game.loading_frame(), 0);
             game.update(LOADING_SECONDS);
             assert_eq!(game.screen, Screen::InGame);
             leave_battle(&mut game);
@@ -17831,7 +17914,7 @@ mod tests {
         click(&mut game, Action::ConfirmFaction);
         game.update(OPENING_WAIT_SECONDS + 0.05);
         assert_eq!(game.screen, Screen::Loading);
-        assert_eq!(game.loading_progress(), 0.0);
+        assert_eq!(game.loading_frame(), 0);
         game.update(LOADING_SECONDS);
         assert_eq!(game.screen, Screen::InGame);
         assert_eq!(game.faction, Some(Faction::Ordos));

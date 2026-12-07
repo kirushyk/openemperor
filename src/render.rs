@@ -1142,13 +1142,7 @@ fn canvas_of(game: &Game) -> Canvas {
             let text = format!("{} movie placeholder", faction.label());
             canvas.text_centered(&text, cx, game.height / 2.0, 6.0 * s, QUIET);
         }
-        Screen::Loading => {
-            let (bar_w, bar_h) = (800.0 * s, 32.0 * s);
-            let (bar_x, bar_y) = (cx - bar_w / 2.0, game.height / 2.0 + 40.0 * s);
-            canvas.text_centered("Loading", cx, game.height / 2.0 - 30.0 * s, 6.0 * s, TEXT);
-            canvas.rect(bar_x, bar_y, bar_w, bar_h, BUTTON);
-            canvas.rect(bar_x, bar_y, bar_w * game.loading_progress(), bar_h, GOLD);
-        }
+        Screen::Loading => draw_loading(&mut canvas, game),
         Screen::MainMenu
         | Screen::SinglePlayerMenu
         | Screen::Options
@@ -1538,6 +1532,35 @@ fn draw_save_message(canvas: &mut Canvas, game: &Game) {
 /// The highlight over the saved game picked in the list, as the original's `highlight01`.
 const SAVE_PICKED: Color = [0.95, 0.55, 0.15, 0.45];
 const SAVE_HOVERED: Color = [0.95, 0.76, 0.32, 0.15];
+
+/// The popup a battle loads under, as GAME.EXE's `progress.xbf` with its title and the lines
+/// its loading has reported; without the disc, a bar where the popup's runs.
+fn draw_loading(canvas: &mut Canvas, game: &Game) {
+    let screen = (game.width, game.height);
+    let frame = game.loading_frame();
+    let layout = hud::progress_layout(game.width, game.height);
+    let scene = original::MenuScene::Progress;
+    if !original::draw_menu_frame(&mut canvas.vertices, scene, screen, frame) {
+        let (x, y, w, h) = layout.bar;
+        canvas.rect(x, y, w, h, BUTTON);
+        canvas.rect(x, y, w * game.loading_reported() as f32 / 100.0, h, GOLD);
+    }
+    if !game.loading_popup_open() {
+        return;
+    }
+    let px = small_text_px(game.height);
+    let (x, y, w, h) = layout.title;
+    // GAME.EXE's own words for it, `HandshakeLoad`.
+    canvas.text_centered("Loading game…", x + w / 2.0, y + h / 2.0, px, GOLD);
+    let (x, mut y, w, _) = layout.list;
+    let row = (font::CAP_HEIGHT * 2.0 * px).round();
+    for line in game.loading_lines() {
+        for text in font::wrapped(line, w, px) {
+            y += row;
+            canvas.text_left(&text, x, y, px, TEXT);
+        }
+    }
+}
 
 /// The load and save screen, laid out as the original's `loadsave.xbf`: its title, its panel,
 /// the box with the name of the game to load or save, and the list of saved games with its

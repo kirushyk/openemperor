@@ -27,6 +27,8 @@ const SLIVER: f32 = 1e-3;
 const STANDING: f32 = 2.0;
 /// What starts the name of an object that only marks a place.
 const MARKER: char = '#';
+/// The part marking the screen of a scene laid out flat on it, as the original's popups are.
+const FLAT_SCREEN: &str = "#screen";
 /// What in front of a picture's name says it is light, added to what is behind it.
 const LIGHT: [char; 2] = ['%', '!'];
 
@@ -57,13 +59,16 @@ struct Face {
     shell: Option<[f32; 3]>,
 }
 
-/// A part of the scene that moves: its faces as it is made, how it stands at each frame, and
-/// where what it sits in stands.
+/// A part of the scene that moves: its faces as it is made, how it stands at each frame, if it
+/// moves itself, and where it stands in the moving part it sits in, if it sits in one, as the
+/// progress popup's insides sit in its backdrop, which opens out with them.
 #[derive(Clone, Debug, PartialEq)]
 struct Moving {
     faces: Vec<Face>,
-    animation: Animation,
+    animation: Option<Animation>,
     above: [[f32; 4]; 4],
+    /// The moving part it sits in, earlier among the scene's.
+    within: Option<usize>,
 }
 
 /// The scene, ready to draw.
@@ -73,6 +78,9 @@ pub(super) struct Scene {
     /// What never moves, where it stands.
     still: Vec<Face>,
     moving: Vec<Moving>,
+    /// How far up and down its screen reaches, if it is laid out flat on the screen rather than
+    /// seen from its camera: in its `#screen`, as the progress popup is.
+    flat: Option<f32>,
 }
 
 /// Reads the scene out of its model, adding its pictures to those given to the backend:
@@ -251,8 +259,27 @@ fn build(
         });
         scene.pictures.push(*picture);
     }
+    scene.flat = model
+        .objects
+        .iter()
+        .find(|object| object.name.eq_ignore_ascii_case(FLAT_SCREEN))
+        .and_then(|screen| {
+            screen
+                .vertices
+                .iter()
+                .map(|v| v.position[1])
+                .reduce(f32::max)
+        });
+    // TASK-302: the other scenes' parts are yet to move with what they sit in.
+    let nested = scene.flat.is_some();
     for (object, above) in roots {
-        gather(object, &above, &model.slides, &mut scene);
+        gather(
+            object,
+            &above,
+            nested.then_some(None),
+            &model.slides,
+            &mut scene,
+        );
     }
     (!scene.still.is_empty() || !scene.moving.is_empty()).then_some(scene)
 }
@@ -272,16 +299,27 @@ fn tile(image: &Image, tiles: usize, (across, down): (usize, usize)) -> Vec<u8> 
 }
 
 /// Adds an object's faces to the scene, and those of what sits in it: where they stand if
-/// nothing moves them, or else as a moving part of their own.
-fn gather(object: &Object, above: &[[f32; 4]; 4], slides: &[xbf::Slide], scene: &mut Scene) {
-    let world = times(&affine(&object.transform), above);
+/// nothing moves them, or else as a moving part of their own. `above` places it in the moving
+/// part it sits `within`, if it does, or else in the scene; if `within` is not given at all,
+/// what sits in a moving part stands where the part's own transform puts it.
+fn gather(
+    object: &Object,
+    above: &[[f32; 4]; 4],
+    within: Option<Option<usize>>,
+    slides: &[xbf::Slide],
+    scene: &mut Scene,
+) {
+    let mut world = times(&affine(&object.transform), above);
+    let mut within = within;
+    let inside = within.flatten();
     let slide = slides
         .iter()
         .find(|slide| slide.part == object.name)
         .map_or([0.0; 2], |slide| slide.step);
+    let mut faces = Vec::new();
     if !object.name.starts_with(MARKER) {
         let shell = shell_middle(object);
-        let faces = object.faces.iter().filter_map(|face| {
+        faces.extend(object.faces.iter().filter_map(|face| {
             let picture = face.texture?;
             scene.pictures.get(picture)?.as_ref()?;
             let corner = |n: usize| object.vertices.get(face.corners[n]).map(|v| v.position);
@@ -292,22 +330,38 @@ fn gather(object: &Object, above: &[[f32; 4]; 4], slides: &[xbf::Slide], scene: 
                 slide,
                 shell,
             })
+        }));
+    }
+    let animation = object.animation.as_ref().filter(|a| a.frames.len() > 1);
+    if let Some(animation) = animation {
+        scene.moving.push(Moving {
+            faces,
+            animation: Some(animation.clone()),
+            above: *above,
+            within: inside,
         });
-        match &object.animation {
-            Some(animation) if animation.frames.len() > 1 => scene.moving.push(Moving {
-                faces: faces.collect(),
-                animation: animation.clone(),
-                above: *above,
-            }),
-            _ => scene.still.extend(faces.map(|face| Face {
-                corners: face.corners.map(|corner| point(&world, corner)),
-                shell: face.shell.map(|middle| point(&world, middle)),
-                ..face
-            })),
+        // What sits in it moves with it.
+        if within.is_some() {
+            (world, within) = (IDENTITY, Some(Some(scene.moving.len() - 1)));
         }
+    } else if inside.is_some() {
+        if !faces.is_empty() {
+            scene.moving.push(Moving {
+                faces,
+                animation: None,
+                above: world,
+                within: inside,
+            });
+        }
+    } else {
+        scene.still.extend(faces.into_iter().map(|face| Face {
+            corners: face.corners.map(|corner| point(&world, corner)),
+            shell: face.shell.map(|middle| point(&world, middle)),
+            ..face
+        }));
     }
     for child in &object.children {
-        gather(child, &world, slides, scene);
+        gather(child, &world, within, slides, scene);
     }
 }
 
@@ -418,6 +472,13 @@ impl Scene {
         self.lay_faces(vertices, screen, faces);
     }
 
+    /// Draws the scene with each part at this frame of its own, or at its last if it has fewer,
+    /// as the original sets its popups' frames.
+    pub(super) fn draw_frame(&self, vertices: &mut Vec<Vertex>, screen: (f32, f32), frame: usize) {
+        let faces = self.posed_at(|count| frame.min(count.saturating_sub(1)));
+        self.lay_faces(vertices, screen, faces);
+    }
+
     /// Draws it where `place` puts it, each face as bright as it faces the light from above,
     /// to the left and in front, as a unit stands lit on the new units screen.
     pub(super) fn draw_placed(
@@ -463,9 +524,15 @@ impl Scene {
             None => face.corners.iter().map(|c| c[2]).sum::<f32>() / 3.0,
         };
         faces.sort_by(|a, b| depth(b).total_cmp(&depth(a)));
-        let scale = height / 2.0 / HALF_DOWN;
-        let on_screen =
-            |[x, y, z]: [f32; 3]| (width / 2.0 + x / z * scale, height / 2.0 - y / z * scale);
+        // Laid flat, its screen's height is the screen's; else the original's 4:3 view fills it.
+        let (scale, depth_shrinks) = match self.flat {
+            Some(half) => (height / 2.0 / half, false),
+            None => (height / 2.0 / HALF_DOWN, true),
+        };
+        let on_screen = |[x, y, z]: [f32; 3]| {
+            let z = if depth_shrinks { z } else { 1.0 };
+            (width / 2.0 + x / z * scale, height / 2.0 - y / z * scale)
+        };
         for face in faces {
             let Some(Some(picture)) = self.pictures.get(face.picture) else {
                 continue;
@@ -543,15 +610,24 @@ impl Scene {
     }
 
     fn posed_at_staying(&self, frame: impl Fn(usize) -> usize, stays: bool) -> Vec<Face> {
-        let moved = self.moving.iter().flat_map(|part| {
-            let frames = part.animation.frames.len();
-            let cycle = frame(frames);
-            let mut pose = part.animation.at(cycle).map_or(IDENTITY, affine);
-            if stays {
-                let end = part.animation.at(frames.saturating_sub(1));
-                pose[3] = end.map_or(IDENTITY, affine)[3];
-            }
-            let world = times(&pose, &part.above);
+        let mut worlds: Vec<[[f32; 4]; 4]> = Vec::with_capacity(self.moving.len());
+        for part in &self.moving {
+            let pose = part.animation.as_ref().map_or(IDENTITY, |animation| {
+                let frames = animation.frames.len();
+                let mut pose = animation.at(frame(frames)).map_or(IDENTITY, affine);
+                if stays {
+                    let end = animation.at(frames.saturating_sub(1));
+                    pose[3] = end.map_or(IDENTITY, affine)[3];
+                }
+                pose
+            });
+            let placed = times(&pose, &part.above);
+            worlds.push(match part.within {
+                Some(within) => times(&placed, &worlds[within]),
+                None => placed,
+            });
+        }
+        let moved = self.moving.iter().zip(worlds).flat_map(|(part, world)| {
             part.faces.iter().map(move |face| Face {
                 corners: face.corners.map(|corner| point(&world, corner)),
                 shell: face.shell.map(|middle| point(&world, middle)),
@@ -930,6 +1006,64 @@ mod tests {
         assert!((middle[2] - 2600.0).abs() < 1.0, "{middle:?}");
         object.vertices[0].position[2] -= 100.0;
         assert_eq!(shell_middle(&object), None, "no longer round");
+    }
+
+    #[test]
+    fn what_sits_in_a_moving_part_moves_with_it_as_the_progress_popup_opens() {
+        let part = |name: &str, transform, animation, faces: bool| Object {
+            name: name.into(),
+            transform,
+            animation,
+            bending: None,
+            vertices: [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+                .map(|position| xbf::Vertex {
+                    position,
+                    normal: [0.0, 0.0, -1.0],
+                })
+                .to_vec(),
+            faces: faces
+                .then_some(xbf::Face {
+                    corners: [0, 1, 2],
+                    texture: Some(0),
+                    uv: [[0.0; 2]; 3],
+                })
+                .into_iter()
+                .collect(),
+            children: Vec::new(),
+        };
+        let scaled = |by: f32, z: f32| {
+            let mut pose = IDENTITY;
+            pose[0][0] = by;
+            pose[3] = [0.0, 0.0, z, 1.0];
+            pose
+        };
+        // A backdrop opening out across from nothing, with a box sitting 100 right of its
+        // middle and 10 nearer, as the popup's insides sit in its `black`.
+        let opening = Animation {
+            poses: vec![scaled(0.0, 60.0), scaled(1.0, 60.0)],
+            frames: vec![0, 1],
+        };
+        let mut inside = IDENTITY;
+        inside[3] = [100.0, 0.0, -10.0, 1.0];
+        let mut backdrop = part("black", scaled(0.0, 60.0), Some(opening), true);
+        backdrop.children.push(part("box", inside, None, true));
+        let mut scene = Scene {
+            pictures: vec![Some(Picture {
+                first: 0,
+                tiles: 1,
+                light: false,
+            })],
+            ..Scene::default()
+        };
+        gather(&backdrop, &IDENTITY, Some(None), &[], &mut scene);
+        assert!(scene.still.is_empty(), "the box moves with the backdrop");
+        let boxed = |frame: usize| scene.posed_at(|_| frame)[1].corners;
+        assert_eq!(
+            boxed(0)[1],
+            [0.0, 0.0, 50.0],
+            "shut, all across lies at its middle"
+        );
+        assert_eq!(boxed(1)[1], [101.0, 0.0, 50.0], "open");
     }
 
     #[test]

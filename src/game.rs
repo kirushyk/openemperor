@@ -11013,6 +11013,39 @@ mod tests {
     }
 
     #[test]
+    fn an_air_strikes_ornithopters_come_off_the_map_edge_after_the_side_they_strike() {
+        // The test campaign's kind 7: an Atreides ornithopter. AirStrike(side, the map's
+        // edge, 0, ATOrni, ATOrni) as the script does it: brought, the sides made enemies,
+        // and sent hunting; the side new, so neutral to all until then.
+        let orni = 7;
+        let mut game = Game::new(1280.0, 800.0);
+        assert!(game.play_mission("ORP3D30TL"));
+        game.update(LOADING_SECONDS);
+        let side = mission::Battle::new_side(&mut game);
+        let edge = (8.0, game.map_extent().1 / 2.0);
+        for _ in 0..2 {
+            assert!(mission::Battle::bring(&mut game, side, orni, edge).is_some());
+        }
+        mission::Battle::relate(&mut game, side, 0, units::Stance::Enemy);
+        mission::Battle::relate(&mut game, 0, side, units::Stance::Enemy);
+        mission::Battle::hunt_towards(&mut game, side, 0);
+        game.update(5.0);
+        let strike: Vec<&Unit> = game
+            .units
+            .iter()
+            .filter(|u| u.role == Role::AtOrni)
+            .collect();
+        assert_eq!(strike.len(), 2);
+        for orni in strike {
+            assert!(orni.target.is_some(), "after the player");
+            assert!(
+                orni.altitude > 0.0 && orni.x > edge.0,
+                "off the edge, in the air"
+            );
+        }
+    }
+
+    #[test]
     fn a_script_fills_an_apc_with_new_soldiers_and_a_side_with_nothing_left_has_lost() {
         // The test campaign's kinds 5 and 6: an Atreides APC and a Kindjal.
         let (apc_kind, kindjal) = (5, 6);

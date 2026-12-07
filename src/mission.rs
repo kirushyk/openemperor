@@ -829,13 +829,16 @@ impl Script {
                         None => Value::Thing(None),
                     },
                     // AirStrike(side, place, target side, aircraft…): each comes in at the
-                    // place and goes after the target side; done once none is left.
+                    // place, the two sides become each other's enemies, and the strike goes
+                    // after its target (0x4ee150); done once none is left.
                     Piece::Keyword(AIR_STRIKE) => {
-                        let (side, from) = (number(0), at(1).place());
+                        let (side, from, target) = (number(0), at(1).place(), number(2));
                         for kind in (3..arguments.len()).filter_map(kind) {
                             battle.bring(side, kind, from);
                         }
-                        battle.hunt_towards(side, number(2));
+                        battle.relate(side, target, Stance::Enemy);
+                        battle.relate(target, side, Stance::Enemy);
+                        battle.hunt_towards(side, target);
                         Value::Number(0)
                     }
                     Piece::Keyword(AIR_STRIKE_DONE) => {
@@ -2204,6 +2207,8 @@ mod tests {
         let mut script = Script::new(&lines);
         script.run(&mut battle);
         assert_eq!(battle.brought, [(2, 7), (2, 7)]);
+        let enemies = [(2, 0, Stance::Enemy), (0, 2, Stance::Enemy)];
+        assert_eq!(battle.related, enemies, "whatever they were before");
         assert_eq!(battle.hunting_towards, [(2, 0)]);
         let n = Value::Number;
         assert_eq!(script.variables[1..=2], [n(0), n(0)], "three are left");

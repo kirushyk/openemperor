@@ -1014,7 +1014,7 @@ impl Campaign {
             .map_or_else(Phase::default, |&(_, phase)| phase)
     }
 
-    fn is_jump_point(&self, at: usize) -> bool {
+    pub fn is_jump_point(&self, at: usize) -> bool {
         data().is_some_and(|data| data.jump_points.iter().any(|&(_, point)| point == at))
     }
 
@@ -1551,6 +1551,10 @@ pub(crate) mod tests {
                     "ORP3D30TL".to_string(),
                     vec![vec![Token::Text("defend".to_string())]],
                 ),
+                (
+                    "Ordos homeworld assault".to_string(),
+                    vec![vec![Token::Text("assault".to_string())]],
+                ),
             ],
             movies: movies(MOVIES_TXT),
         }
@@ -1671,7 +1675,10 @@ pub(crate) mod tests {
         ] {
             assert_eq!(named_mission(other), None, "{other}");
         }
-        assert_eq!(mission_names(), vec!["ORP3D30TL"]);
+        assert_eq!(
+            mission_names(),
+            vec!["ORP3D30TL", "Ordos homeworld assault"]
+        );
         let script = mission_script(Faction::Ordos, 3, true, 29).unwrap();
         assert_eq!(script[0], vec![Token::Text("defend".to_string())]);
         assert_eq!(
@@ -1969,15 +1976,16 @@ pub(crate) mod tests {
         assert_eq!(campaign.next(), Next::Won);
     }
 
-    #[test]
-    fn the_atreides_campaign_won_battle_by_battle_goes_through_every_phase_to_the_end() {
-        let mut campaign = Campaign::new(Faction::Atreides, 7);
+    /// A house's campaign won battle by battle, taking this side in a civil war, the jump
+    /// point once one may be taken, else the first territory there is: what was fought, by
+    /// phase, and the campaign as it ends.
+    fn won_through(house: Faction, side: Side) -> (Vec<(u32, Mission)>, Campaign) {
+        let mut campaign = Campaign::new(house, 7);
         let mut fought = Vec::new();
         while fought.len() < 200 {
             let mission = match campaign.next() {
                 Next::Fight(mission) => mission,
                 Next::Defend(at, by) => Mission::Defend(at, by),
-                // A jump point once one may be taken, else the first there is.
                 Next::Pick => {
                     let targets = campaign.targets();
                     assert!(!targets.is_empty(), "stuck in phase {}", campaign.phase);
@@ -1987,12 +1995,30 @@ pub(crate) mod tests {
                         .find(|&at| campaign.is_jump_point(at));
                     campaign.attack(at.unwrap_or(targets[0])).unwrap()
                 }
-                Next::Side => unreachable!("only the Harkonnen take a side"),
+                Next::Side => {
+                    campaign.take_side(side);
+                    continue;
+                }
                 Next::Won | Next::Lost => break,
             };
             fought.push((campaign.phase, mission));
             campaign.finish(mission, true);
         }
+        (fought, campaign)
+    }
+
+    #[test]
+    fn the_harkonnen_campaign_won_battle_by_battle_goes_through_either_civil_war_to_the_end() {
+        for side in [Side::Copec, Side::Gunseng] {
+            let (fought, campaign) = won_through(Faction::Harkonnen, side);
+            eprintln!("{side:?}: {fought:?}");
+            assert_eq!(campaign.next(), Next::Won, "{side:?}: {fought:?}");
+        }
+    }
+
+    #[test]
+    fn the_atreides_campaign_won_battle_by_battle_goes_through_every_phase_to_the_end() {
+        let (fought, campaign) = won_through(Faction::Atreides, Side::Copec);
         assert_eq!(campaign.next(), Next::Won, "{fought:?}");
         let phases: Vec<u32> = fought.iter().map(|&(phase, _)| phase).collect();
         let mut gone_through = phases.clone();

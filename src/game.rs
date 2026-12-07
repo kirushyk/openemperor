@@ -6265,6 +6265,7 @@ impl Game {
         };
         if let Some(lines) = script {
             self.clear_for_script();
+            self.side_starts[0] = player_start(battlefield::terrain(self.battle_map), mission);
             if let Some(enemy) = enemy {
                 let terrain = battlefield::terrain(self.battle_map);
                 let near = kept.first().map(|kept| kept.at);
@@ -6764,6 +6765,13 @@ impl Game {
         self.units_shown = 0;
         self.picked = None;
         self.fight(Mission::Start);
+    }
+
+    /// Fights this battle of the campaign under way, as picking it on the map and accepting
+    /// its briefing would.
+    pub fn fight_in_campaign(&mut self, mission: Mission) {
+        self.picked = None;
+        self.fight(mission);
     }
 
     /// Goes straight into a territory's battle by its script's name on the disc, `ATP1M7FR`,
@@ -8311,6 +8319,17 @@ const LOAD_SAVE_BACK: [f32; 4] = [-0.671, 0.905, -0.347, 0.953];
 pub const LOAD_SAVE_TITLE: f32 = 0.046;
 
 /// A part of the load and save screen on a screen this wide and tall, as (x, y, w, h).
+/// Where the player's side starts a battle of the campaign with a script, as GAME.EXE puts
+/// the human's side: at the map's first entrance past the territories, there being no
+/// territory to come from (a territory's own battle starts it by where the attack comes from);
+/// the first battle where its script puts it.
+fn player_start(terrain: &battlefield::Terrain, mission: Mission) -> Option<(f32, f32)> {
+    match mission {
+        Mission::Start => None,
+        _ => terrain.player_start(None),
+    }
+}
+
 fn load_save_rect([left, top, right, bottom]: [f32; 4], width: f32, height: f32) -> Rect {
     (
         width / 2.0 + left * height,
@@ -10621,6 +10640,25 @@ mod tests {
                 .iter()
                 .any(|u| u.owner == 0 && u.kind != UnitKind::Building && u.role != Role::Mcv)
         );
+    }
+
+    #[test]
+    fn past_the_territories_the_player_comes_in_at_the_maps_first_entrance() {
+        let map = battlefield::Terrain::blank(64, 64)
+            .with_entrance(6, (100.0, 0.0))
+            .with_point(battlefield::DEFAULT_BASE, (1800.0, 200.0));
+        let homeworld = Mission::Homeworld(Faction::Ordos);
+        assert_eq!(player_start(&map, homeworld), Some((100.0, 0.0)));
+        assert_eq!(player_start(&map, Mission::Heighliner), Some((100.0, 0.0)));
+        assert_eq!(
+            player_start(&map, Mission::Start),
+            None,
+            "where its script puts it"
+        );
+        let mut game = Game::new(1280.0, 800.0);
+        assert!(game.play_mission("Ordos homeworld assault"));
+        let terrain = battlefield::terrain(game.battle_map);
+        assert_eq!(game.side_starts[0], player_start(terrain, homeworld));
     }
 
     #[test]

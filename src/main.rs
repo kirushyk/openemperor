@@ -82,6 +82,11 @@ Options:
                      Fight each of a house's battles on the disc without a window: its
                      script run for three minutes, then its enemies wiped out; tell
                      whether each was won, and quit
+  --try-campaign <HOUSE>
+                     Play a house's campaign through without a window, each battle fought
+                     as --try-missions fights it, the jump point taken once it may be, and
+                     the Harkonnen civil war on each side; tell each battle, whether the
+                     campaign was won, and quit
   --large-windtraps  Let the large windtrap be built, which the original's rules leave out
   --smelters         Let the smelter be built, which the original's rules leave out; it
                      only stands and uses power, as the rules give it no work
@@ -95,6 +100,7 @@ struct Options {
     campaign_maps: bool,
     list_missions: bool,
     try_missions: Option<String>,
+    try_campaign: Option<String>,
     large_windtraps: bool,
     smelters: bool,
     mission: Option<String>,
@@ -112,6 +118,10 @@ impl Options {
                 Some("--try-missions") => {
                     let house = args.next().ok_or("--try-missions needs a house")?;
                     options.try_missions = Some(house.to_string_lossy().into_owned());
+                }
+                Some("--try-campaign") => {
+                    let house = args.next().ok_or("--try-campaign needs a house")?;
+                    options.try_campaign = Some(house.to_string_lossy().into_owned());
                 }
                 Some("--large-windtraps") => options.large_windtraps = true,
                 Some("--smelters") => options.smelters = true,
@@ -161,9 +171,46 @@ fn list_missions() {
 /// Fights each battle on the disc of the house whose name has `house` in it, without a
 /// window: in, its script run for three minutes of battle, then every enemy wiped out until
 /// none comes back. Prints how each went; whether every one was won.
+/// Steps a battle without a window are fought in, and how long its script is let run.
+const TRY_STEP: f32 = 1.0 / units::UPDATES_PER_SECOND as f32;
+const TRY_SCRIPT_SECONDS: f32 = 180.0;
+
+/// Fights the battle a game has gone into without a window: its script run for three minutes,
+/// then its enemies wiped out. Whether it was won, and how.
+fn fight_out(game: &mut game::Game) -> (bool, String) {
+    let mut waited = 0.0;
+    while game.screen != game::Screen::InGame && waited < 30.0 {
+        game.update(TRY_STEP);
+        waited += TRY_STEP;
+    }
+    let mut seconds = 0.0;
+    while game.outcome.is_none() && seconds < TRY_SCRIPT_SECONDS {
+        game.update(TRY_STEP);
+        seconds += TRY_STEP;
+    }
+    let by_itself = game.outcome;
+    for _ in 0..100 {
+        if game.outcome.is_some() {
+            break;
+        }
+        for unit in &mut game.units {
+            if units::are_enemies(&game.teams, 0, unit.owner) {
+                unit.alive = false;
+            }
+        }
+        game.update(TRY_STEP);
+    }
+    let won = game.outcome == Some(game::Outcome::Victory);
+    let how = match by_itself {
+        Some(outcome) => format!("{outcome:?} by itself after {seconds:.0} s"),
+        None => format!("{:?} once its enemies were gone", game.outcome),
+    };
+    (won, how)
+}
+
+/// Fights each of a house's battles on the disc without a window, and tells whether each
+/// was won. Whether all were.
 fn try_missions(house: &str) -> bool {
-    const STEP: f32 = 1.0 / units::UPDATES_PER_SECOND as f32;
-    const SCRIPT_SECONDS: f32 = 180.0;
     let house = house.to_lowercase();
     let mut all_won = true;
     for name in campaign::mission_names() {
@@ -175,35 +222,86 @@ fn try_missions(house: &str) -> bool {
         }
         let mut game = game::Game::new(1024.0, 768.0).with_start_seed(1);
         game.play_mission(name);
-        let mut waited = 0.0;
-        while game.screen != game::Screen::InGame && waited < 30.0 {
-            game.update(STEP);
-            waited += STEP;
-        }
-        let mut seconds = 0.0;
-        while game.outcome.is_none() && seconds < SCRIPT_SECONDS {
-            game.update(STEP);
-            seconds += STEP;
-        }
-        let by_itself = game.outcome;
-        for _ in 0..100 {
-            if game.outcome.is_some() {
-                break;
-            }
-            for unit in &mut game.units {
-                if units::are_enemies(&game.teams, 0, unit.owner) {
-                    unit.alive = false;
-                }
-            }
-            game.update(STEP);
-        }
-        let won = game.outcome == Some(game::Outcome::Victory);
+        let (won, how) = fight_out(&mut game);
         all_won &= won;
-        let how = match by_itself {
-            Some(outcome) => format!("{outcome:?} by itself after {seconds:.0} s"),
-            None => format!("{:?} once its enemies were gone", game.outcome),
-        };
         println!("{}  {name}: {how}", if won { "won " } else { "LOST" });
+    }
+    all_won
+}
+
+/// Plays a house's campaign through without a window, each battle as `fight_out` fights it,
+/// the jump point taken once it may be, else the first territory there is, and the Harkonnen
+/// civil war on each side. Tells each battle and how the campaign ended; whether it was won
+/// every time.
+fn try_campaign(house: &str) -> bool {
+    use campaign::{Campaign, Mission, Next, Side};
+    /// More battles than any campaign takes: past these it is stuck.
+    const MOST_BATTLES: usize = 300;
+    let house = house.to_lowercase();
+    let Some(of) = [
+        game::Faction::Atreides,
+        game::Faction::Harkonnen,
+        game::Faction::Ordos,
+    ]
+    .into_iter()
+    .find(|of| of.label().to_lowercase().contains(&house)) else {
+        eprintln!("No house called {house}");
+        return false;
+    };
+    let sides = match of {
+        game::Faction::Harkonnen => vec![Side::Copec, Side::Gunseng],
+        _ => vec![Side::Copec],
+    };
+    let mut all_won = true;
+    for side in sides {
+        let mut game = game::Game::new(1024.0, 768.0).with_start_seed(1);
+        game.campaign = Some(Campaign::new(of, 1));
+        let mut battles = 0;
+        let end = loop {
+            let Some(campaign) = game.campaign.as_mut() else {
+                break None;
+            };
+            let mission = match campaign.next() {
+                Next::Fight(mission) => mission,
+                Next::Defend(at, by) => Mission::Defend(at, by),
+                Next::Pick => {
+                    let targets = campaign.targets();
+                    let at = targets
+                        .iter()
+                        .copied()
+                        .find(|&at| campaign.is_jump_point(at));
+                    match at
+                        .or(targets.first().copied())
+                        .and_then(|at| campaign.attack(at))
+                    {
+                        Some(mission) => mission,
+                        None => break Some(Next::Pick),
+                    }
+                }
+                Next::Side => {
+                    campaign.take_side(side);
+                    continue;
+                }
+                end @ (Next::Won | Next::Lost) => break Some(end),
+            };
+            if battles == MOST_BATTLES {
+                break None;
+            }
+            battles += 1;
+            let phase = campaign.phase;
+            game.fight_in_campaign(mission);
+            let (won, how) = fight_out(&mut game);
+            println!(
+                "{}  phase {phase} {mission:?}: {how}",
+                if won { "won " } else { "LOST" }
+            );
+            if let Some(campaign) = game.campaign.as_mut() {
+                campaign.finish(mission, won);
+            }
+        };
+        let won = end == Some(Next::Won);
+        all_won &= won;
+        println!("{of:?} ({side:?} in a civil war): {end:?} after {battles} battles");
     }
     all_won
 }
@@ -249,6 +347,10 @@ fn main() {
     if let Some(house) = &options.try_missions {
         let all_won = try_missions(house);
         std::process::exit(if all_won { 0 } else { 1 });
+    }
+    if let Some(house) = &options.try_campaign {
+        let won = try_campaign(house);
+        std::process::exit(if won { 0 } else { 1 });
     }
     // Known by the battle it names, so a Heighliner's name may be given without its spaces.
     let on_disc = |name: &str| {
@@ -594,6 +696,9 @@ mod tests {
         assert!(parse(&["-h"]).unwrap().help);
         let movie = parse(&["intro.bik"]).unwrap().movie;
         assert_eq!(movie, Some("intro.bik".into()));
+        let options = parse(&["--try-campaign", "harkonnen"]).unwrap();
+        assert_eq!(options.try_campaign.as_deref(), Some("harkonnen"));
+        assert!(parse(&["--try-campaign"]).is_err());
         assert!(parse(&["--mission"]).is_err());
         assert!(parse(&["--nonsense"]).is_err());
     }

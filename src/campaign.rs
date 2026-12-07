@@ -55,6 +55,14 @@ const NEW_UNITS: &str = "NEWUNITS.INI";
 /// The game's text: the newer table first, whose names win, then the older one; and the
 /// table of what is spoken, which says what each unit is.
 const TEXTS: [&str; 2] = ["E_Output_Text_Pickup.txt", "Text strings.txt"];
+/// Each house's texts of its battles, whose `Briefing` section has each battle's briefing by
+/// the name of its script.
+const MISSION_TEXTS: [&str; 3] = [
+    "Atreides mission text strings.txt",
+    "Harkonnen mission text strings.txt",
+    "Ordos mission text strings.txt",
+];
+const BRIEFINGS: &str = "Briefing";
 /// The sections of the text listing what things show under the cursor, and how every section
 /// ends.
 const OBJECT_TIPS: &str = "ObjectTips";
@@ -182,6 +190,8 @@ pub struct Data {
     mission_scripts: Vec<(String, Vec<Vec<Token>>)>,
     /// The movies `Movies.txt` names, in its order.
     movies: Vec<Movie>,
+    /// Each battle's briefing, by the name of its script.
+    briefings: Vec<(String, String)>,
 }
 
 /// One of `Movies.txt`'s lines: what the movie is played for and for whom, its file without
@@ -387,7 +397,26 @@ fn read(disc: &Path) -> Option<Data> {
         reinforcement_texts: REINFORCEMENT_TEXTS.map(named),
         mission_scripts,
         movies,
+        briefings: MISSION_TEXTS
+            .iter()
+            .filter_map(|name| from(TEXT_INDEX, TEXT_DATA, name))
+            .flat_map(|bytes| section(&archive::utf16(&bytes), BRIEFINGS))
+            .collect(),
     })
+}
+
+/// The texts of a section of the game's text, as `name_of` reads each, by their keys: from
+/// the line with only its name to its `[END]`.
+fn section(text: &str, name: &str) -> Vec<(String, String)> {
+    text.lines()
+        .skip_while(|line| line.split('\t').next().map(str::trim) != Some(name))
+        .skip(1)
+        .take_while(|line| line.trim() != "[END]")
+        .filter_map(|line| {
+            let key = line.split('\t').next()?.trim();
+            Some((key.to_string(), maps::name_of(line, key)?))
+        })
+        .collect()
 }
 
 /// The script of a house's first battle, if the disc has it.
@@ -405,6 +434,16 @@ pub fn mission_script(
     defence: bool,
     territory: usize,
 ) -> Option<&'static [Vec<Token>]> {
+    territory_script(house, phase, defence, territory).map(|(_, script)| script.as_slice())
+}
+
+/// The name and script of a house's battle for a territory in a phase, as `mission_script`.
+fn territory_script(
+    house: Faction,
+    phase: u32,
+    defence: bool,
+    territory: usize,
+) -> Option<&'static (String, Vec<Vec<Token>>)> {
     let prefix = format!(
         "{}P{phase}{}{}",
         crate::units::house_letters(house),
@@ -415,7 +454,27 @@ pub fn mission_script(
         .mission_scripts
         .iter()
         .find(|(name, _)| name.strip_prefix(&prefix).is_some_and(names_whom))
-        .map(|(_, script)| script.as_slice())
+}
+
+/// The briefing of a house's battle in a phase, as GAME.EXE finds it by its script's name
+/// in the house's `Briefing`, if the disc has one.
+pub fn briefing(house: Faction, phase: u32, mission: Mission) -> Option<&'static str> {
+    let name = match mission {
+        Mission::Attack(at) => territory_script(house, phase, false, at)?.0.as_str(),
+        Mission::Defend(at, _) => territory_script(house, phase, true, at)?.0.as_str(),
+        Mission::Start => return None,
+        _ => {
+            let battle = BATTLE_SCRIPTS
+                .iter()
+                .find(|&&(of, b, _)| of == house && b == mission);
+            battle?.2
+        }
+    };
+    let (_, text) = data()?
+        .briefings
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))?;
+    Some(text)
 }
 
 /// The scripts of the battles past Arrakis' territories, each a house's, by their names on
@@ -1558,6 +1617,10 @@ pub(crate) mod tests {
                 ),
             ],
             movies: movies(MOVIES_TXT),
+            briefings: vec![(
+                "ORP3D30TL".to_string(),
+                "Hold the territory against the Tleilaxu.".to_string(),
+            )],
         }
     }
 

@@ -7400,6 +7400,15 @@ impl Game {
             .filter_map(|&(_, line)| line)
     }
 
+    /// The briefing the progress popup shows in its middle while a campaign's battle loads,
+    /// as GAME.EXE puts its `Briefing` there.
+    pub fn loading_briefing(&self) -> Option<&'static str> {
+        let campaign = self.campaign.as_ref()?;
+        let mission = self.mission?;
+        (self.battle_kind == BattleKind::Campaign)
+            .then(|| campaign::briefing(campaign.house, campaign.phase, mission))?
+    }
+
     /// Whether the progress popup stands open, neither opening nor closing.
     pub fn loading_popup_open(&self) -> bool {
         (PROGRESS_OPENING..=PROGRESS_CLOSING.0).contains(&self.loading_frame())
@@ -9440,6 +9449,12 @@ mod tests {
             ]
         );
 
+        assert_eq!(
+            game.loading_briefing(),
+            None,
+            "nothing to brief in the tutorial"
+        );
+
         game.update(LOADING_SECONDS * 0.39);
         assert_eq!(game.loading_reported(), 100);
         assert_eq!(game.loading_lines().last(), Some("Concluded"));
@@ -11009,6 +11024,17 @@ mod tests {
         assert!(
             game.reinforcement_timer_text().is_some(),
             "the next is timed"
+        );
+    }
+
+    #[test]
+    fn a_campaign_battle_loads_under_its_briefing() {
+        let mut game = Game::new(1280.0, 800.0);
+        assert!(game.play_mission("ORP3D30TL"));
+        assert_eq!(game.screen, Screen::Loading);
+        assert_eq!(
+            game.loading_briefing(),
+            Some("Hold the territory against the Tleilaxu.")
         );
     }
 

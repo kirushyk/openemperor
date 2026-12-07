@@ -1560,6 +1560,13 @@ fn draw_loading(canvas: &mut Canvas, game: &Game) {
             canvas.text_left(&text, x, y, px, TEXT);
         }
     }
+    if let Some(briefing) = game.loading_briefing() {
+        let (x, mut y, w, _) = layout.briefing;
+        for text in font::wrapped(briefing, w, px) {
+            y += row;
+            canvas.text_centered(&text, x + w / 2.0, y, px, TEXT);
+        }
+    }
 }
 
 /// The load and save screen, laid out as the original's `loadsave.xbf`: its title, its panel,

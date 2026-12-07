@@ -1436,6 +1436,8 @@ pub struct ModelParticles {
     pub system: fn(u32) -> Option<&'static crate::xbf::ParticleSystem>,
     /// Whether a unit's model has particle systems, which show in place of our own wisps.
     pub has_systems: fn(&Unit) -> bool,
+    /// Whether a building going up plays its own construction model, with no welding of ours.
+    pub plays_construction: fn(&Unit) -> bool,
 }
 
 static MODEL_PARTICLES: std::sync::OnceLock<ModelParticles> = std::sync::OnceLock::new();
@@ -1450,6 +1452,13 @@ fn has_systems(unit: &Unit) -> bool {
     MODEL_PARTICLES
         .get()
         .is_some_and(|particles| (particles.has_systems)(unit))
+}
+
+/// Whether a building going up plays its own construction model, so that it is not welded.
+fn plays_construction(unit: &Unit) -> bool {
+    MODEL_PARTICLES
+        .get()
+        .is_some_and(|particles| (particles.plays_construction)(unit))
 }
 
 /// One of a model's particle systems going on one of its parts, as GAME.EXE keeps it
@@ -2820,6 +2829,7 @@ impl Combat {
         let welding = |u: &&Unit| {
             u.is_under_construction()
                 && (CONSTRUCTION_UP..=CONSTRUCTION_DOWN).contains(&u.construction_done())
+                && !plays_construction(u)
         };
         if !units.iter().any(|u| welding(&u)) {
             return;
@@ -4475,6 +4485,7 @@ mod tests {
             },
             system: |number| [&THROWN, &HELD].get(number as usize).copied(),
             has_systems: |_| true,
+            plays_construction: |_| false,
         }
     }
 
@@ -5711,7 +5722,7 @@ mod tests {
     #[test]
     fn what_is_going_up_does_not_fire_and_is_welded() {
         let mut tower = as_role(Role::HkGunTurret, 0.0, 2715.0);
-        tower.constructing = crate::units::CONSTRUCTION_SECONDS / 2.0;
+        tower.constructing = Role::HkGunTurret.construction_seconds(tower.house) / 2.0;
         tower.cooldown = 0.0;
         let mut units = [tower, target_at(135.8, 2715.0)];
         let before = units[1].health;

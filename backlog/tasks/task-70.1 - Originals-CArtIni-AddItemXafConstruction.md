@@ -1,9 +1,10 @@
 ---
 id: TASK-70.1
 title: Original's CArtIni::AddItemXafConstruction
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T15:23:00Z'
+updated_date: '2026-12-07T16:34:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-70
@@ -18,6 +19,12 @@ The original's C++ CArtIni::AddItemXafConstruction, in GAME.EXE at file offset 0
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The game has what CArtIni::AddItemXafConstruction does in the original, in whatever form fits our code: it need not be one function, nor be built the same way
-- [ ] #2 A test covers that behaviour
+- [x] #1 The game has what CArtIni::AddItemXafConstruction does in the original, in whatever form fits our code: it need not be one function, nor be built the same way
+- [x] #2 A test covers that behaviour
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Every building's construction model, its Xaf with _HC as GAME.EXE loads it (0x602f40), is read with the disc's models; a building going up shows it, playing its Construct run as far as the building has got. Tests cover it.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -1034,14 +1034,6 @@ const CONSTRUCTION_YARDS: [(Faction, &str); 3] = [
     (Faction::Harkonnen, "Buildings\\HK_conyard_H0.XbF"),
     (Faction::Ordos, "Buildings\\OR_conyard_H0.XBF"),
 ];
-/// The models of the construction yards putting themselves together out of an MCV and folding
-/// back into one: each the yard's construction model, its `Xaf` with `_HC`, as GAME.EXE loads
-/// it (0x602f40), whose Construct and Deconstruct runs these are.
-const YARDS_ASSEMBLING: [(Faction, &str); 3] = [
-    (Faction::Atreides, "Buildings\\AT_Conyard_HC.XBF"),
-    (Faction::Harkonnen, "Buildings\\HK_conyard_HC.XBF"),
-    (Faction::Ordos, "Buildings\\OR_ConYard_HC.XBF"),
-];
 
 /// The folder of the buildings' and towers' models, which have damaged ones too.
 const BUILDINGS: &str = "buildings\\";
@@ -1121,8 +1113,15 @@ const SYMBOLS: [(Symbol, &[&str]); 10] = [
 
 /// What the name of its model as it is destroyed ends with.
 const DESTROYED: &str = "_h3.";
+/// What the name of a building's construction model has instead of its whole one's: its `Xaf`
+/// with `_HC`, as GAME.EXE loads it (0x602f40). Its Construct run is the building going up,
+/// and a construction yard's the yard putting itself together out of an MCV, its Deconstruct
+/// the yard folding back into one.
+const CONSTRUCTING: &str = "_hc.";
 /// The run of a model's animation as it is destroyed.
 const EXPLODE: &str = "Explode";
+/// The run of a construction model as what it is of goes up.
+const CONSTRUCT: &str = "Construct";
 /// How much of its health a building has left when it shows each of its damaged models. The
 /// disc does not say; these are the shares Westwood's games turn a health bar yellow and red at.
 const DAMAGED_BELOW: [f32; 2] = [0.5, 0.25];
@@ -1174,6 +1173,8 @@ struct Original {
     /// The model a building or a tower falls apart with, its destroyed one, by the name of its
     /// whole one.
     fallen: HashMap<&'static str, Shape>,
+    /// A building's or a tower's construction model, by the name of its whole one.
+    constructing: HashMap<&'static str, Shape>,
     /// Which of the pictures each house's logo is, by its name.
     logos: HashMap<&'static str, usize>,
     /// Which of the pictures are the frames of the shimmer an invisible unit shows its own
@@ -1924,7 +1925,6 @@ fn read_shapes(disc: &Path) -> Option<Original> {
     let mut pictures = HashMap::new();
     let names = MODELS.iter().map(|&(_, _, name)| name);
     let names = names.chain(CONSTRUCTION_YARDS.iter().map(|&(_, name)| name));
-    let names = names.chain(YARDS_ASSEMBLING.iter().map(|&(_, name)| name));
     let names = names.chain(WALLS.iter().flat_map(|(_, pieces)| pieces.iter().copied()));
     let names = names.chain([TORNADO, FRIGATE, SURFACE_WORM, BIG_WORM]);
     let names = names.chain([
@@ -1981,6 +1981,15 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             ))
         })
         .collect();
+    let mut constructing: HashMap<_, _> = buildings
+        .iter()
+        .filter_map(|&name| {
+            Some((
+                name,
+                read_shape(&archive, &variant(name, CONSTRUCTING)?, &mut pictures)?,
+            ))
+        })
+        .collect();
     let particles = number_particles(
         shapes
             .values_mut()
@@ -1989,7 +1998,8 @@ fn read_shapes(disc: &Path) -> Option<Original> {
                     .values_mut()
                     .flat_map(|both| both.iter_mut().flatten()),
             )
-            .chain(fallen.values_mut()),
+            .chain(fallen.values_mut())
+            .chain(constructing.values_mut()),
     );
     let ruins = buildings
         .iter()
@@ -2172,6 +2182,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         damaged,
         ruins,
         fallen,
+        constructing,
         symbols,
         logos,
         stealth,
@@ -3356,10 +3367,13 @@ fn paint(face: &xbf::Face, picture: Option<&Picture>) -> Option<([f32; 3], f32)>
 }
 
 /// The model the original has for the unit, if it has been read: a building's or a tower's
-/// as damaged as it is.
+/// construction model while it plays it, otherwise as damaged as it is.
 fn shape_of(unit: &Unit) -> Option<&'static Shape> {
     let name = model_name(unit)?;
     let original = ORIGINAL.get()?;
+    if let Some(shape) = constructing(original, unit, name) {
+        return Some(shape);
+    }
     let share = unit.health / unit.max_health();
     let damaged = original
         .damaged
@@ -3376,12 +3390,7 @@ fn model_name(unit: &Unit) -> Option<&'static str> {
             .iter()
             .find(|&&(house, _)| house == unit.house)
             .map(|(_, pieces)| pieces[piece as usize])
-    } else if assembling(unit).is_some() {
-        YARDS_ASSEMBLING
-            .iter()
-            .find(|&&(house, _)| house == unit.house)
-            .map(|&(_, name)| name)
-    } else if unit.role == Role::Mcv && unit.deployed {
+    } else if unit.role == Role::Mcv && (unit.deployed || assembling(unit).is_some()) {
         CONSTRUCTION_YARDS
             .iter()
             .find(|&&(house, _)| house == unit.house)
@@ -3404,15 +3413,27 @@ fn model_name(unit: &Unit) -> Option<&'static str> {
     }
 }
 
-/// The run of its yard's construction model an MCV is playing, deploying or packing up, and
-/// how far through it it is.
+/// The run of its construction model a building going up is playing, or an MCV's yard
+/// deploying or packing up, and how far through it it is.
 fn assembling(unit: &Unit) -> Option<(&'static str, f32)> {
     let done = unit.yard_assembled();
     match unit.deployment {
-        Deployment::Drilling if unit.role == Role::Mcv => Some(("Construct", done)),
+        Deployment::Drilling if unit.role == Role::Mcv => Some((CONSTRUCT, done)),
         Deployment::Packing if unit.role == Role::Mcv => Some(("Deconstruct", 1.0 - done)),
+        _ if unit.is_under_construction() && unit.role != Role::Mcv => {
+            Some((CONSTRUCT, unit.construction_done()))
+        }
         _ => None,
     }
+}
+
+/// The construction model a unit is playing a run of, if it has that run.
+fn constructing<'a>(original: &'a Original, unit: &Unit, name: &str) -> Option<&'a Shape> {
+    let (run, _) = assembling(unit)?;
+    original
+        .constructing
+        .get(name)
+        .filter(|shape| shape.sequences.iter().any(|sequence| sequence.name == run))
 }
 
 /// The sounds a run of a model's animation plays, played from its start: each by its section
@@ -3500,7 +3521,12 @@ pub fn unit_sounds(unit: &Unit, before: f32, now: f32) -> Vec<(f32, String)> {
     let Some(shape) = shape_of(unit).filter(|_| unit.alive) else {
         return Vec::new();
     };
-    let (from, to) = (frame(shape, unit, before), frame(shape, unit, now));
+    // A construction model's run goes by how far the building is up, which it was less so.
+    let mut then = *unit;
+    if assembling(unit).is_some() {
+        then.constructing += now - before;
+    }
+    let (from, to) = (frame(shape, &then, before), frame(shape, unit, now));
     if from == to {
         return Vec::new();
     }
@@ -3545,6 +3571,7 @@ pub fn model_particles() -> ModelParticles {
         nozzle: particle_nozzle,
         system: |number| Some(&particles(number)?.system),
         has_systems: |unit| shape_of(unit).is_some_and(|shape| !shape.emissions.is_empty()),
+        plays_construction: plays_assembly,
     }
 }
 
@@ -3781,10 +3808,13 @@ pub(super) fn has_model(unit: &Unit) -> bool {
     shape_of(unit).is_some()
 }
 
-/// Whether the original's model of an MCV's yard is playing it putting itself together or
-/// folding up.
+/// Whether a building going up, or an MCV's yard putting itself together or folding up, is
+/// playing that on the original's construction model.
 pub(super) fn plays_assembly(unit: &Unit) -> bool {
-    assembling(unit).is_some() && has_model(unit)
+    let (Some(original), Some(name)) = (ORIGINAL.get(), model_name(unit)) else {
+        return false;
+    };
+    constructing(original, unit, name).is_some()
 }
 
 /// Which frame of its model a palace with a superweapon to fire is at: opening over its
@@ -3834,6 +3864,13 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
             .find(|sequence| sequence.name == name)
             .map(|sequence| sequence.ranges.as_slice())
     };
+    if let Some((name, share)) = assembling(unit)
+        && let Some(ranges) = find(name)
+    {
+        let total: usize = ranges.iter().copied().map(length).sum();
+        let at = ((total as f32 * share) as usize).min(total.saturating_sub(1));
+        return once(ranges, at).unwrap_or(0);
+    }
     // A tower plays its model's run of firing as it fires, a rocket turret's tubes kicking
     // back; those that rise out of the ground do so by themselves.
     if unit.kind == UnitKind::Tower {
@@ -3847,13 +3884,6 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
                 )
             })
             .unwrap_or(0);
-    }
-    if let Some((name, share)) = assembling(unit)
-        && let Some(ranges) = find(name)
-    {
-        let total: usize = ranges.iter().copied().map(length).sum();
-        let at = ((total as f32 * share) as usize).min(total.saturating_sub(1));
-        return once(ranges, at).unwrap_or(0);
     }
     let played = (time * FRAMES_PER_SECOND) as usize;
     if let Some(frame) = palace_frame(shape, unit, played) {
@@ -5792,6 +5822,77 @@ mod tests {
     }
 
     #[test]
+    fn a_building_going_up_plays_its_construction_model_as_far_as_it_has_got() {
+        let shape = Shape {
+            sequences: vec![Sequence {
+                name: CONSTRUCT.into(),
+                ranges: vec![(0, 70)],
+            }],
+            ..Shape::default()
+        };
+        let mut tower = Unit::for_test(0.0, 0.0, UnitKind::Tower);
+        tower.role = Role::HkGunTurret;
+        assert_eq!(assembling(&tower), None, "standing");
+        tower.start_construction();
+        assert_eq!(assembling(&tower), Some((CONSTRUCT, 0.0)));
+        assert_eq!(frame(&shape, &tower, 3.0), 0, "Construct's first");
+        tower.constructing /= 2.0;
+        assert_eq!(frame(&shape, &tower, 3.0), 35, "not its run of firing");
+    }
+
+    #[test]
+    fn a_building_going_up_is_its_construction_model_on_the_disc() {
+        let Some(original) = read_original() else {
+            return;
+        };
+        let mut barracks = Unit::for_test(0.0, 0.0, UnitKind::Building);
+        barracks.role = Role::Barracks;
+        barracks.house = Faction::Atreides;
+        let name = model_name(&barracks).unwrap();
+        barracks.start_construction();
+        let shape = shape_of(&barracks).unwrap();
+        assert!(std::ptr::eq(shape, &original.constructing[name]));
+        assert!(plays_assembly(&barracks));
+        let run = shape
+            .sequences
+            .iter()
+            .find(|s| s.name == CONSTRUCT)
+            .unwrap();
+        let frames: usize = run.ranges.iter().copied().map(length).sum();
+        let takes = Role::Barracks.construction_seconds(Faction::Atreides);
+        assert_eq!(
+            frames as f32 / FRAMES_PER_SECOND,
+            takes,
+            "as long as its run"
+        );
+        barracks.constructing = 0.0;
+        assert!(!plays_assembly(&barracks));
+        assert!(std::ptr::eq(
+            shape_of(&barracks).unwrap(),
+            &original.shapes[name]
+        ));
+        // Every building's and tower's takes as long to go up as its run plays.
+        for &(role, only, name) in MODELS {
+            let Some(run) = original
+                .constructing
+                .get(name)
+                .and_then(|shape| shape.sequences.iter().find(|s| s.name == CONSTRUCT))
+            else {
+                continue;
+            };
+            let frames: usize = run.ranges.iter().copied().map(length).sum();
+            let houses = [Faction::Atreides, Faction::Harkonnen, Faction::Ordos];
+            for house in houses.into_iter().filter(|&h| only.is_none_or(|o| o == h)) {
+                assert_eq!(
+                    role.construction_seconds(house),
+                    frames as f32 / FRAMES_PER_SECOND,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn an_mcvs_yard_plays_construct_deploying_and_deconstruct_packing_as_far_as_it_has_got() {
         let sequence = |name: &str, first, last| Sequence {
             name: name.into(),
@@ -5799,7 +5900,7 @@ mod tests {
         };
         let shape = Shape {
             sequences: vec![
-                sequence("Construct", 0, 191),
+                sequence(CONSTRUCT, 0, 191),
                 sequence("Deconstruct", 192, 383),
                 sequence("Sell", 384, 575),
             ],
@@ -5812,7 +5913,7 @@ mod tests {
         mcv.constructing = crate::units::YARD_ASSEMBLES;
         assert_eq!(frame(&shape, &mcv, 3.0), 0, "Construct's first");
         mcv.constructing = crate::units::YARD_ASSEMBLES / 2.0;
-        assert_eq!(assembling(&mcv), Some(("Construct", 0.5)));
+        assert_eq!(assembling(&mcv), Some((CONSTRUCT, 0.5)));
         assert_eq!(frame(&shape, &mcv, 3.0), 95);
         mcv.constructing = 0.0;
         assert_eq!(frame(&shape, &mcv, 3.0), 190, "Construct's last");

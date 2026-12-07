@@ -2352,6 +2352,26 @@ impl Role {
 
     /// What one of this house's costs to make, in credits, paid bit by bit while it is being
     /// made: its rules' `Cost`.
+    /// How many seconds it takes to go up once put down: as long as the Construct run of its
+    /// construction model, its `_HC` one, plays at 25 frames a second, as GAME.EXE starts that
+    /// run as a building is put down and keeps the building busy until it ends (0x485480,
+    /// 0x486650). Most runs are 70 frames; those of windtraps, helipads, towers and walls are
+    /// shorter.
+    pub fn construction_seconds(self, house: Faction) -> f32 {
+        let frames: u8 = match self {
+            Role::Wall => 5,
+            Role::Windtrap if house == Faction::Ordos => 40,
+            Role::Windtrap | Role::LaWindtrap => 35,
+            Role::Helipad => 45,
+            Role::AtPillbox => 60,
+            Role::OrGasTurret => 25,
+            Role::OrPopUpTurret => 50,
+            Role::AtRocketTurret | Role::HkGunTurret | Role::HkFlameTurret => 40,
+            _ => 70,
+        };
+        f32::from(frames) / 25.0
+    }
+
     pub fn cost(self, house: Faction) -> i32 {
         match self {
             Role::Extra(_) | Role::Prop(_) | Role::SurfaceWorm => 0,
@@ -3564,8 +3584,10 @@ pub const CANNON_REACH: f32 = 1.45;
 pub const PLATFORM_PIVOT: [f32; 2] = [0.0, 0.92];
 pub const CANNON_HINGE: f32 = 0.43;
 pub const PLATFORM_SHARE_OF_PITCH: f32 = 0.4;
-/// Seconds a building takes to go up once it has been placed.
-pub const CONSTRUCTION_SECONDS: f32 = 1.0;
+/// The longest a building takes to go up once it has been put down: most buildings'
+/// construction models' Construct runs, 70 frames at 25 a second.
+#[cfg(test)]
+pub const CONSTRUCTION_SECONDS: f32 = 70.0 / 25.0;
 /// Where the nozzle of a carryall's right jet is, as [along, up, across] on its model: at the
 /// back of the jet on the end of the middle wing. The left one is across from it.
 pub const CARRYALL_JET_NOZZLE: [f32; 3] = [-0.2, 0.12, 0.4];
@@ -5086,9 +5108,15 @@ impl Unit {
         self.constructing > 0.0
     }
 
+    /// Starts it going up, as it is put down.
+    pub fn start_construction(&mut self) {
+        self.constructing = self.role.construction_seconds(self.house);
+    }
+
     /// How far along its construction is, from 0 to 1.
     pub fn construction_done(&self) -> f32 {
-        1.0 - (self.constructing / CONSTRUCTION_SECONDS).clamp(0.0, 1.0)
+        let takes = self.role.construction_seconds(self.house);
+        1.0 - (self.constructing / takes).clamp(0.0, 1.0)
     }
 
     /// How much of its height is up, from 0 to 1: it only grows once the scaffolding and

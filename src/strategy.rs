@@ -174,6 +174,7 @@ impl Strategy {
         self.building = None;
         let mut building = units::new_building(terrain, at, role, (owner, maker.color), id);
         building.join_house(maker.house);
+        building.start_construction();
         Some(building)
     }
 
@@ -256,8 +257,13 @@ impl Strategy {
             (can && has(role) < wanted).then_some(role)
         });
         // Power first: a windtrap before anything, and another whenever what comes next
-        // would use more than there is.
-        let (made, used) = units::power(units, self.owner);
+        // would use more than there is, counting what is still going up.
+        let (made, used) = units
+            .iter()
+            .filter(|u| u.alive && u.owner == self.owner)
+            .fold((0, 0), |(made, used), u| {
+                (made + u.role.power_made(), used + u.power_used())
+            });
         let short = next.is_none_or(|role| used + role.power_used() > made);
         let all_built = next.is_none() && used <= made && has(Role::Windtrap) > 0;
         if short && !all_built {

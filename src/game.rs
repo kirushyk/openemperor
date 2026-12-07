@@ -4941,7 +4941,7 @@ impl Game {
         let at = battlefield::grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
         let mut wall = units::new_building(terrain, at, Role::Wall, side, self.next_unit_id);
         wall.join_house(self.site_house);
-        wall.constructing = units::CONSTRUCTION_SECONDS;
+        wall.start_construction();
         self.units.push(wall);
         self.next_unit_id += 1;
         units::join_walls(&mut self.units);
@@ -5631,7 +5631,7 @@ impl Game {
             return;
         }
         if let Some((mut building, true)) = self.placing_preview() {
-            building.constructing = units::CONSTRUCTION_SECONDS;
+            building.start_construction();
             self.script_constructed.push(building.id);
             self.units.push(building);
             self.next_unit_id += 1;
@@ -11534,7 +11534,7 @@ mod tests {
     }
 
     #[test]
-    fn a_building_placed_takes_a_second_to_go_up_and_only_then_works() {
+    fn a_building_placed_takes_its_construction_run_to_go_up_and_only_then_works() {
         let mut game = in_battle();
         game.site = Site::Placing(Role::Barracks);
         let (x, y) = buildable_spot_on_screen(&mut game);
@@ -11547,8 +11547,10 @@ mod tests {
             .unwrap();
         assert!(game.units[barracks].is_under_construction());
         assert!(!game.units[barracks].can_make(Role::Scout));
+        let takes = Role::Barracks.construction_seconds(game.units[barracks].house);
+        assert_eq!(takes, 70.0 / 25.0, "its Construct run's 70 frames");
         let objects = |game: &Game| crate::render::build_frame(game).objects.len();
-        game.update(0.5);
+        game.update(takes * 0.5);
         let with_cranes = objects(&game);
         let left = std::mem::take(&mut game.units[barracks].constructing);
         assert!(with_cranes > objects(&game), "cranes are up");
@@ -11557,7 +11559,7 @@ mod tests {
             game.combat.particles.iter().any(|p| !p.smoke),
             "and it is being welded"
         );
-        game.update(0.6);
+        game.update(takes * 0.6);
         assert!(!game.units[barracks].is_under_construction());
         assert!(game.units[barracks].can_make(Role::Scout));
     }

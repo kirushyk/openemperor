@@ -4295,7 +4295,8 @@ impl Game {
             let mut spare = money - saving - units::still_owed(&self.units, owner, terms);
             while standing < OPPONENT_UNITS_AT_MOST {
                 let affordable = |role: Role| {
-                    terms.cost_of(role, house) <= spare
+                    role.tech_level(house) <= self.tech()
+                        && terms.cost_of(role, house) <= spare
                         && units::has_free_maker(&self.units, role, owner, None)
                 };
                 let refineries = has(&self.units, Role::Refinery);
@@ -5898,6 +5899,7 @@ impl Game {
             BattleKind::Campaign => OpponentKind::Competent,
         };
         let mut strategy = Strategy::new(owner, kind);
+        strategy.tech = self.tech();
         // The computer builds by the difficulty the player picked for a skirmish.
         if self.battle_kind == BattleKind::Skirmish {
             strategy.terms = units::BuildTerms::for_computer(self.skirmish.difficulty);

@@ -95,6 +95,9 @@ pub struct Strategy {
     random: u32,
     /// How long it takes to make things and what it pays, for the battle's difficulty.
     pub terms: BuildTerms,
+    /// The tech level it is at, which what it builds and upgrades waits for, as each side's
+    /// does in GAME.EXE.
+    pub tech: u32,
 }
 
 impl Strategy {
@@ -115,6 +118,7 @@ impl Strategy {
             building: None,
             random: owner as u32 * 2 + 1,
             terms: BuildTerms::NORMAL,
+            tech: u32::MAX,
         }
     }
 
@@ -190,9 +194,12 @@ impl Strategy {
         // Its yard at once, for the towers that need it; the rest once it has a few fighters.
         let role = UPGRADE_ORDER.into_iter().find(|&role| {
             (role == Role::Mcv || fighters >= FIGHTERS_BEFORE_UPGRADES)
-                && units
-                    .iter()
-                    .any(|u| u.owner == owner && u.role == role && u.can_be_upgraded())
+                && units.iter().any(|u| {
+                    u.owner == owner
+                        && u.role == role
+                        && u.can_be_upgraded()
+                        && role.upgrade_tech_level(u.house) <= self.tech
+                })
         });
         // Twice its cost: the other half is left for its army meanwhile.
         if let Some(role) = role
@@ -243,7 +250,9 @@ impl Strategy {
         };
         let next = order.iter().copied().enumerate().find_map(|(i, role)| {
             let wanted = order[..=i].iter().filter(|&&r| r == role).count();
-            let can = makes(role) && role.needs().is_none_or(|needed| has(needed) > 0);
+            let can = makes(role)
+                && role.tech_level(house) <= self.tech
+                && role.needs().is_none_or(|needed| has(needed) > 0);
             (can && has(role) < wanted).then_some(role)
         });
         // Power first: a windtrap before anything, and another whenever what comes next
@@ -720,7 +729,7 @@ fn nearest(units: &[Unit], (x, z): (f32, f32), fit: impl Fn(&Unit) -> bool) -> O
 
 // What of this goes into a saved game: see `crate::save`.
 crate::save::saved! {
-    struct Strategy { owner, wave_size, growth, attackers, think_in, first_attack_in, building, random, terms }
+    struct Strategy { owner, wave_size, growth, attackers, think_in, first_attack_in, building, random, terms, tech }
 }
 
 #[cfg(test)]
@@ -935,6 +944,41 @@ mod tests {
             assert_eq!(raiding.count(), if all { RAID_SIZE } else { 0 });
         }
         assert_eq!(strategy.wave_size, 5, "no ground wave went");
+    }
+
+    #[test]
+    fn a_computer_side_builds_and_upgrades_only_what_its_tech_level_has_brought() {
+        // A yard with a windtrap, barracks and refinery up: next, its factory.
+        let base = [Role::Mcv, Role::Windtrap, Role::Barracks, Role::Refinery];
+        let mut units: Vec<Unit> = (0..)
+            .zip(base)
+            .map(|(n, role)| {
+                let mut building = Unit::for_test(n as f32 * 400.0, 0.0, UnitKind::Building);
+                (building.id, building.owner, building.role) = (n + 1, 1, role);
+                building.house = Faction::Atreides;
+                building.deployed = true;
+                building
+            })
+            .collect();
+        units[0].upgrades = 0;
+        let mut strategy = Strategy::new(1, OpponentKind::Competent);
+        assert_eq!(strategy.next_building(&units), Some(Role::Factory));
+        strategy.upgrade(&mut units, 100_000);
+        assert!(
+            units[0].upgrading.is_some(),
+            "its yard, with every tech level"
+        );
+
+        // At the first campaign battle's tech level, as the player's side.
+        units[0].upgrading = None;
+        strategy.tech = 1;
+        assert!(Role::Factory.tech_level(Faction::Atreides) > 1);
+        assert_ne!(strategy.next_building(&units), Some(Role::Factory));
+        strategy.upgrade(&mut units, 100_000);
+        assert!(
+            units.iter().all(|u| u.upgrading.is_none()),
+            "no upgrade at 1"
+        );
     }
 
     #[test]

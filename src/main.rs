@@ -84,9 +84,9 @@ Options:
                      whether each was won, and quit
   --try-campaign <HOUSE>
                      Play a house's campaign through without a window, each battle fought
-                     as --try-missions fights it, the jump point taken once it may be, and
-                     the Harkonnen civil war on each side; tell each battle, whether the
-                     campaign was won, and quit
+                     as --try-missions fights it, once taking the jump point when it may
+                     and once never, and the Harkonnen civil war on each side; tell each
+                     battle, whether the campaign was won, and quit
   --large-windtraps  Let the large windtrap be built, which the original's rules leave out
   --smelters         Let the smelter be built, which the original's rules leave out; it
                      only stands and uses power, as the rules give it no work
@@ -253,7 +253,10 @@ fn try_campaign(house: &str) -> bool {
         _ => vec![Side::Copec],
     };
     let mut all_won = true;
-    for side in sides {
+    let routes = sides
+        .into_iter()
+        .flat_map(|side| [(side, true), (side, false)]);
+    for (side, jump) in routes {
         let mut game = game::Game::new(1024.0, 768.0).with_start_seed(1);
         game.campaign = Some(Campaign::new(of, 1));
         let mut battles = 0;
@@ -266,10 +269,11 @@ fn try_campaign(house: &str) -> bool {
                 Next::Defend(at, by) => Mission::Defend(at, by),
                 Next::Pick => {
                     let targets = campaign.targets();
+                    // The jump point if taking it, else the first target that is not one.
                     let at = targets
                         .iter()
                         .copied()
-                        .find(|&at| campaign.is_jump_point(at));
+                        .find(|&at| campaign.is_jump_point(at) == jump);
                     match at
                         .or(targets.first().copied())
                         .and_then(|at| campaign.attack(at))
@@ -301,7 +305,8 @@ fn try_campaign(house: &str) -> bool {
         };
         let won = end == Some(Next::Won);
         all_won &= won;
-        println!("{of:?} ({side:?} in a civil war): {end:?} after {battles} battles");
+        let route = if jump { "jumping" } else { "the long way" };
+        println!("{of:?} ({side:?} in a civil war, {route}): {end:?} after {battles} battles");
     }
     all_won
 }

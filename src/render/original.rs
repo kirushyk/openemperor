@@ -5058,6 +5058,8 @@ pub(super) fn draw_halo(
             middle[1] + x * sin + z * cos,
         ];
         let [x, y, z] = body.point(at);
+        // Never in the ground: on a slope the flat halo's low side would sink into it.
+        let y = y.max(terrain.height_at(x, z) + HALO_LIFT);
         WorldVertex {
             x,
             y,

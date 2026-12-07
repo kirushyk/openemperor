@@ -353,6 +353,37 @@ fn main() {
         let all_won = try_missions(house);
         std::process::exit(if all_won { 0 } else { 1 });
     }
+    if let Ok(name) = std::env::var("PROBE_SW") {
+        let mut game = game::Game::new(1024.0, 768.0).with_start_seed(1);
+        game.play_mission(&name);
+        let mut t = 0.0;
+        let mut last = std::collections::HashMap::new();
+        while t < 1500.0 && game.outcome.is_none() {
+            game.update(TRY_STEP);
+            t += TRY_STEP;
+            for u in game
+                .units
+                .iter()
+                .filter(|u| u.alive && matches!(u.role, units::Role::Palace(_)))
+            {
+                let before = last.insert(u.id, u.charge_left).unwrap_or(u.charge_left);
+                if u.charge_left > before + 1.0 {
+                    println!("t{t:.0} palace {} owner {} FIRED", u.id, u.owner);
+                }
+                if (t as i32) % 120 == 0 && t.fract() < TRY_STEP {
+                    println!(
+                        "t{t:.0} palace owner {} charge {:.0} powered {} power {:.0}",
+                        u.owner,
+                        u.charge_left,
+                        units::is_powered(&game.units, u.owner),
+                        units::power_figure(&game.units, u.owner)
+                    );
+                }
+            }
+        }
+        println!("outcome {:?} at {t:.0}", game.outcome);
+        return;
+    }
     if let Some(house) = &options.try_campaign {
         let won = try_campaign(house);
         std::process::exit(if won { 0 } else { 1 });

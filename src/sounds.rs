@@ -251,7 +251,9 @@ fn spoken_name(speech: Speech, house: Faction) -> &'static str {
         (Speech::BuildingLost, _) => "ui-g010",
         (Speech::BuildingSold, _) => "ui-g018",
         (Speech::BaseUnderAttack, _) => "ui-g006",
-        (Speech::HarvesterUnderAttack, _) => "ui-g004",
+        // The harvester's own alert, its rules' `AlertString` `HarvAttack`, not the houses'
+        // `ATHarvAttack` and the like.
+        (Speech::HarvesterUnderAttack, _) => "ui-g186",
         (Speech::LowPower, _) => "ui-g316",
         (Speech::InsufficientFunds, _) => "ui-g162",
         (Speech::Upgrading, _) => "ui-g106",

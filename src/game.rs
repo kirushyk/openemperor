@@ -639,7 +639,9 @@ impl Speech {
     /// longer than anything else, so that a fight does not keep it saying so.
     fn quiet_for(self) -> f32 {
         match self {
-            Speech::BaseUnderAttack | Speech::HarvesterUnderAttack | Speech::LowPower => 20.0,
+            Speech::BaseUnderAttack | Speech::LowPower => 20.0,
+            // The harvester's rules' `AlertTimeOut`, 300 updates.
+            Speech::HarvesterUnderAttack => 300.0 / units::UPDATES_PER_SECOND,
             _ => 3.0,
         }
     }
@@ -7878,7 +7880,8 @@ impl Game {
     }
 
     /// Has this said out loud, unless it was said only a moment ago.
-    fn announce(&mut self, speech: Speech) {
+    /// Whether it was said, not having been just now.
+    fn announce(&mut self, speech: Speech) -> bool {
         let now = self.battle_time;
         let recent = self
             .last_said
@@ -7889,6 +7892,7 @@ impl Game {
             self.last_said.push((speech, now));
             self.speeches.push(speech);
         }
+        !recent
     }
 
     /// Tells the player what the worms did: "Wormsign" with a flash on the radar where one
@@ -7953,8 +7957,9 @@ impl Game {
         if attacked.0 {
             self.announce(Speech::BaseUnderAttack);
         }
-        if attacked.1 {
-            self.announce(Speech::HarvesterUnderAttack);
+        // Written in the chat too, as the strings' `HarvAttack` (the rules' `AlertString`).
+        if attacked.1 && self.announce(Speech::HarvesterUnderAttack) {
+            self.post_chat("Harvester under attack!".to_string());
         }
         if finished {
             self.announce(Speech::ConstructionComplete);
@@ -11668,6 +11673,46 @@ mod tests {
                 .iter()
                 .all(|row| crate::font::text_width(&row.text) * px <= width)
         );
+    }
+
+    #[test]
+    fn a_harvester_hit_is_announced_and_written_once_in_its_alerts_time_out() {
+        let mut game = in_battle();
+        let terrain = battlefield::terrain(game.battle_map);
+        let color = game.units.iter().find(|u| u.owner == 0).unwrap().color;
+        let id = game.next_unit_id;
+        game.next_unit_id += 1;
+        units::put(
+            &mut game.units,
+            terrain,
+            game.home,
+            (Role::Harvester, Faction::Atreides),
+            (0, color),
+            (false, None, units::Anchor::Nearest),
+            id,
+        )
+        .unwrap();
+        let harvester = game.units.len() - 1;
+        game.update(0.1);
+        game.take_speeches();
+        game.chat.clear();
+        let hit = |game: &mut Game| {
+            game.units[harvester].health -= 1.0;
+            game.update(0.1);
+            game.take_speeches().contains(&Speech::HarvesterUnderAttack)
+        };
+        assert!(hit(&mut game));
+        assert!(
+            game.chat
+                .iter()
+                .any(|row| row.text == "Harvester under attack!")
+        );
+        assert!(!hit(&mut game), "not again at once");
+        // The rules' AlertTimeOut of 300 updates.
+        for _ in 0..120 {
+            game.update(0.1);
+        }
+        assert!(hit(&mut game), "again 12 seconds on");
     }
 
     #[test]

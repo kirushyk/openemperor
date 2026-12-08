@@ -2756,7 +2756,11 @@ fn read_halo(archive: &Archive, pictures: &mut Vec<u8>, layers: &mut usize) -> O
     let mut give = |name: &str| {
         let file = archive.read(&format!("{TEXTURES}{name}.tga"))?;
         let mut image = xbf::tga(&file)?;
-        if !xbf::tga_has_alpha(&file) {
+        if name.contains('@') {
+            // Added whole, its alpha counts for nothing: kept whole, its black stays black
+            // rather than taking the color of what shows, and so adds nothing.
+            image.pixels.iter_mut().for_each(|pixel| pixel[3] = u8::MAX);
+        } else if !xbf::tga_has_alpha(&file) {
             give_alpha(name, &mut image);
         }
         pictures.extend(see_through(&image));
@@ -6356,6 +6360,19 @@ mod tests {
             halo.health.iter().all(|layer| !halo.over.contains(layer)),
             "@!Health added"
         );
+        let picture = |layer: usize| {
+            &pictures[layer * PICTURE_SIDE * PICTURE_SIDE * 4..][..PICTURE_SIDE * PICTURE_SIDE * 4]
+        };
+        let full = picture(*halo.health.last().unwrap());
+        let (corner, middle) = (
+            &full[..4],
+            &full[(PICTURE_SIDE / 2) * (PICTURE_SIDE + 1) * 4..][..4],
+        );
+        assert!(
+            corner[..3].iter().chain(&middle[..3]).all(|&c| c < 8),
+            "@!Health's black corner and middle add nothing: {corner:?} {middle:?}"
+        );
+        assert!(full.chunks(4).any(|texel| texel[1] > 128), "its green ring");
         for (name, [empty, full]) in [
             ("carry", halo.carry),
             ("spice", halo.spice),

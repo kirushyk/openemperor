@@ -912,6 +912,7 @@ impl Terrain {
     /// The first place to head for on the way around whatever lies between two points: as far
     /// along the shortest route as can be reached in a straight line. `None` if there is no
     /// way there at all.
+    #[cfg(test)]
     pub fn next_on_route(
         &self,
         going: Going,

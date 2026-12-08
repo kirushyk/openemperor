@@ -1048,7 +1048,7 @@ const UI_DATA: &str = "\\data\\UI0001.RFD";
 const SIDEBAR: &str = "SIDEBAR\\SIDEBAR1.XBF";
 /// The original's cursors in the interface's data, each for the look it gives the cursor:
 /// models of their own, most lying on the ground under it.
-const CURSORS: [(CursorLook, &str); 14] = [
+const CURSORS: [(CursorLook, &str); 15] = [
     (CursorLook::Arrow, "CU_Pointer_H0"),
     (CursorLook::Attack, "CU_attack_H0"),
     (CursorLook::Heal, "CU_Repair_H0"),
@@ -1060,6 +1060,7 @@ const CURSORS: [(CursorLook, &str); 14] = [
     (CursorLook::Harvest, "CU_attack_H0"),
     (CursorLook::March, "CU_Move_Formation_H0"),
     (CursorLook::Board, "CU_Enter_H0"),
+    (CursorLook::Capture, "CU_Enter_H0"),
     (CursorLook::Sell, "CU_Sell_H0"),
     (CursorLook::Repair, "CU_Repair_H0"),
     (CursorLook::Wait, "CU_Wait_H0"),

@@ -508,6 +508,8 @@ pub enum CursorLook {
     March,
     /// The selected soldiers would get into the APC under the cursor.
     Board,
+    /// A selected engineer would go into the building under the cursor and take it over.
+    Capture,
     /// A click would sell what is here, or anything of the player's it is put on.
     Sell,
     /// A click would start or stop mending the player's building here.
@@ -5302,7 +5304,9 @@ impl Game {
                     || s.can_project(u)
                     || (self.control_held && s.can_fire_on(u))
             };
-            if selected.iter().any(armed) {
+            if selected.iter().any(|s| s.can_capture(u, &self.teams)) {
+                CursorLook::Capture
+            } else if selected.iter().any(armed) {
                 CursorLook::Attack
             } else if selected.iter().any(|s| s.can_fix(u, &self.teams)) {
                 CursorLook::Heal
@@ -7622,6 +7626,8 @@ impl Game {
         units::tend_harvesters(&mut self.units, terrain, &mut self.money, dt);
         units::tend_carryalls(&mut self.units, terrain);
         units::board_apcs(&mut self.units);
+        let entered = units::enter_buildings(&mut self.units, &self.teams);
+        self.script_side_of.retain(|(id, _)| !entered.contains(id));
         self.combat
             .advance(&mut self.units, &self.teams, terrain, dt);
         self.combat
@@ -15919,7 +15925,7 @@ mod tests {
     }
 
     #[test]
-    fn an_engineer_really_captures_an_enemy_tower_which_then_wins_the_battle() {
+    fn an_engineer_goes_into_an_enemy_building_and_takes_it_which_then_wins_the_battle() {
         let mut game = in_setup();
         let ai = slider(&game, SliderId::AiPlayers);
         drag(&mut game, SliderId::AiPlayers, ai.x_of(1));
@@ -15927,32 +15933,26 @@ mod tests {
         game.update(LOADING_SECONDS);
         with_bases(&mut game);
         game.handle(Event::MouseMove(W / 2.0, H / 2.0));
-        game.units
-            .retain(|u| !(u.owner == 1 && u.kind == UnitKind::Building));
-        for unit in game
+        // All the enemy has left is a building the rules let an engineer take.
+        let id = game
             .units
-            .iter_mut()
-            .filter(|u| u.owner == 1 && u.kind != UnitKind::Tower)
-        {
-            unit.alive = false;
-        }
-        game.units
-            .retain(|u| u.owner != 1 || u.role != Role::HkFlameTurret);
-        let tower = tower_of(&game, 1);
-        // Disarmed, tough enough to outlast the player's own fire, and moved into view.
-        game.units[tower].cooldown = 1e9;
-        game.units[tower].health = 1e9;
-        let (x, z) = beside((game.camera.x, game.camera.z), -271.5);
-        (
-            game.units[tower].x,
-            game.units[tower].z,
-            game.units[tower].destination,
-        ) = (x, z, (x, z));
+            .iter()
+            .find(|u| {
+                u.owner == 1
+                    && u.kind == UnitKind::Building
+                    && u.role.counts_for_losing()
+                    && u.role.can_be_engineered(u.house)
+            })
+            .unwrap()
+            .id;
+        game.units.retain(|u| u.owner != 1 || u.id == id);
+        // Nor anything to make more with.
+        game.money[1] = 0;
         game.update(0.01);
-        let id = game.units.iter().find(|u| u.owner == 1).unwrap().id;
         let engineer = select_new(&mut game, 3);
         let engineer_id = game.units[engineer].id;
         let enemy = game.units.iter().position(|u| u.id == id).unwrap();
+        game.units[enemy].health = 1e9;
         // On the far side from the player's group, so that nobody stands in the way.
         let (x, z) = beside((game.units[engineer].x, game.units[engineer].z), -226.3);
         (
@@ -15965,6 +15965,8 @@ mod tests {
             .view()
             .project(unit.x, unit.pick_height(), unit.z)
             .unwrap();
+        game.handle(Event::MouseMove(px, py));
+        assert_eq!(game.cursor_look(), CursorLook::Capture);
         click_at(&mut game, px, py);
         for _ in 0..800 {
             game.update(0.05);
@@ -15974,8 +15976,11 @@ mod tests {
         }
         assert_eq!(game.outcome, Some(Outcome::Victory));
         let captured = game.units.iter().find(|u| u.id == id).unwrap();
-        let engineer = game.units.iter().find(|u| u.id == engineer_id).unwrap();
-        assert_eq!((captured.owner, captured.color), (0, engineer.color));
+        assert_eq!(captured.owner, 0);
+        assert!(
+            game.units.iter().all(|u| u.id != engineer_id),
+            "the engineer went into it"
+        );
         assert_eq!(game.killed.buildings, 0, "taken, not destroyed");
     }
 

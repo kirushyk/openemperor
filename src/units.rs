@@ -2874,6 +2874,16 @@ impl Role {
         }
     }
 
+    /// Whether an engineer can take one of this house over: the rules mark it
+    /// `CanBeEngineered`, and nothing else they do not.
+    pub fn can_be_engineered(self, house: Faction) -> bool {
+        let bare = |name: &str| name.replace("SmWindtrap", "Windtrap");
+        let section = bare(&self.rules_section(house));
+        CAN_BE_ENGINEERED
+            .iter()
+            .any(|name| bare(name).eq_ignore_ascii_case(&section))
+    }
+
     /// The rules' `Occupy` rows for it, for one whose squares are not all solid: see
     /// `OCCUPY`. A construction yard goes by the yard's name, a palace by its house's.
     fn occupy(self, house: Faction) -> Option<&'static [&'static str]> {
@@ -5437,6 +5447,7 @@ impl Unit {
             && self.alive
             && other.alive
             && other.kind.is_building()
+            && other.role.can_be_engineered(other.house)
             && are_enemies(teams, self.owner, other.owner)
     }
 
@@ -8037,6 +8048,41 @@ pub fn board_apcs(units: &mut Vec<Unit>) {
     }
 }
 
+/// Engineers that have reached the building they were sent at go into it and are gone from
+/// the battlefield, and it is their side's, as GAME.EXE's engineer does (0x568b45). Those
+/// that went in.
+pub fn enter_buildings(units: &mut Vec<Unit>, teams: &Relations) -> Vec<u32> {
+    let mut entered = Vec::new();
+    for i in 0..units.len() {
+        let Some(Target::Unit(id)) = units[i].target else {
+            continue;
+        };
+        let Some(building) = units.iter().position(|u| u.id == id) else {
+            continue;
+        };
+        let (engineer, other) = (units[i], units[building]);
+        // Up against its solid squares, however big it is.
+        let away = other
+            .nearest_blocking((engineer.x, engineer.z))
+            .map_or(f32::INFINITY, |(_, away)| away);
+        if !engineer.can_capture(&other, teams) || away > engineer.radius() + CAPTURE_MARGIN {
+            continue;
+        }
+        let taken = &mut units[building];
+        (taken.owner, taken.color) = (engineer.owner, engineer.color);
+        taken.selected = false;
+        taken.primary = false;
+        taken.gathering = None;
+        taken.making = None;
+        taken.queue = [None; QUEUE_ROOM];
+        entered.push(engineer.id);
+    }
+    if !entered.is_empty() {
+        units.retain(|u| !entered.contains(&u.id));
+    }
+    entered
+}
+
 /// Each deployed Eye in the Sky is gone, and a saboteur of its side jumps from it, to
 /// come down by parachute, selected if it was. Returns them as they were, to let their bombs
 /// go from there.
@@ -8210,7 +8256,11 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
                     Target::Forced(_) => units[i].can_fire_on(u),
                     Target::Rescue(_) => units[i].can_fix(u, teams) && u.health < u.max_health(),
                     Target::RunOver(_) => can_run_over(&units[i], u, teams),
-                    _ => units[i].can_attack_when_told(u, teams) || units[i].can_tend(u, teams),
+                    _ => {
+                        units[i].can_attack_when_told(u, teams)
+                            || units[i].can_tend(u, teams)
+                            || units[i].can_capture(u, teams)
+                    }
                 };
                 let Some(other_index) = units.iter().position(|u| u.alive && u.id == id && fit(u))
                 else {
@@ -8219,19 +8269,11 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
                 };
                 let other = units[other_index];
                 if matches!(target, Target::Unit(_)) && units[i].can_capture(&other, teams) {
-                    let touching = units[i].radius() + other.radius() + CAPTURE_MARGIN;
-                    if (other.x - x).hypot(other.z - z) <= touching {
-                        (units[other_index].owner, units[other_index].color) =
-                            (units[i].owner, units[i].color);
-                        units[other_index].selected = false;
-                        units[other_index].primary = false;
-                        units[other_index].gathering = None;
-                        units[other_index].making = None;
-                        units[other_index].queue = [None; QUEUE_ROOM];
-                        units[i].stand_down();
-                    } else {
-                        units[i].destination = (other.x, other.z);
-                    }
+                    // Up to its nearest side, a way being found to that much better than
+                    // to its middle: `enter_buildings` hands it over once it is there.
+                    units[i].destination = other
+                        .nearest_blocking((x, z))
+                        .map_or((other.x, other.z), |(near, _)| near);
                     continue;
                 }
                 if matches!(target, Target::Unit(_)) && units[i].can_bomb(&other, teams) {
@@ -8735,11 +8777,10 @@ fn plan_way(
     if !may_search || past_buildings && terrain.line_is_clear(going, here, unit.destination) {
         return false;
     }
-    let route = if past_buildings {
-        terrain.next_on_route(going, here, unit.destination)
-    } else {
-        terrain.next_on_route_around(going, here, unit.destination, &in_way)
-    };
+    // Round what stands about even when the straight line misses it all, as the route it
+    // takes instead may not: a way through a row of barrels one moment and round it the next
+    // would have it go back and forth between them.
+    let route = terrain.next_on_route_around(going, here, unit.destination, &in_way);
     let through = route.unwrap_or(unit.destination);
     unit.way = Some(Way {
         through,
@@ -11220,6 +11261,48 @@ const TASTY: [(&str, i32); 62] = [
     ("Harvester", 2),
 ];
 
+/// The kinds the rules mark `CanBeEngineered`, the only ones an engineer takes over.
+const CAN_BE_ENGINEERED: [&str; 38] = [
+    "HKConYard",
+    "HKSmWindtrap",
+    "HKOutpost",
+    "HKRefinery",
+    "HKFactory",
+    "HKHelipad",
+    "HKStarport",
+    "HKPalace",
+    "ATConYard",
+    "ATSmWindtrap",
+    "ATBarracks",
+    "ATRefinery",
+    "ATOutpost",
+    "ATFactory",
+    "ATHanger",
+    "ATHelipad",
+    "ATStarport",
+    "ATPalace",
+    "ORConYard",
+    "ORSmWindtrap",
+    "ORRefinery",
+    "OROutpost",
+    "ORFactory",
+    "ORStarport",
+    "ORPalace",
+    "ORHanger",
+    "TLFleshVat",
+    "IXResCentre",
+    "IXMegaCannon",
+    "GUMegaCannon",
+    "GUPalace",
+    "IMBarracks",
+    "FRCamp",
+    "IXRefinery",
+    "HLINOxygen",
+    "IXWindtrap",
+    "GURefinery",
+    "INTLWindtrap",
+];
+
 /// The kinds the rules have always `Stealthed`, which worms do not find.
 const STEALTHED: [&str; 3] = ["FRFremen", "FRADVFremen", "IXInfiltrator"];
 
@@ -12026,6 +12109,51 @@ mod tests {
     }
 
     const TWO_SIDES: [usize; 2] = [0, 1];
+
+    #[test]
+    fn only_what_the_rules_mark_can_be_engineered_can_be_taken_over() {
+        for name in CAN_BE_ENGINEERED {
+            let (role, house) = Role::named(name).unwrap();
+            assert!(role.can_be_engineered(house), "{name}");
+        }
+        assert!(Role::Barracks.can_be_engineered(Faction::Atreides));
+        assert!(!Role::Barracks.can_be_engineered(Faction::Harkonnen));
+        assert!(!Role::HkGunTurret.can_be_engineered(Faction::Harkonnen));
+        assert!(!Role::Prop(Prop::FactoryFrigate).can_be_engineered(Faction::Ordos));
+        let teams = Relations::of_teams(&[0, 1]);
+        let engineer = produced(Role::Engineer);
+        let mut tower = produced(Role::HkGunTurret);
+        tower.owner = 1;
+        assert!(!engineer.can_capture(&tower, &teams));
+        let mut windtrap = produced(Role::Windtrap);
+        windtrap.owner = 1;
+        assert!(engineer.can_capture(&windtrap, &teams));
+    }
+
+    #[test]
+    fn an_engineer_at_a_big_buildings_side_goes_into_it_and_is_gone() {
+        let teams = Relations::of_teams(&[0, 1]);
+        let (plant, _) = Role::named("HLINOxygen").unwrap();
+        let mut building = produced(plant);
+        (building.owner, building.id) = (1, 1);
+        let mut engineer = produced(Role::Engineer);
+        engineer.id = 7;
+        engineer.target = Some(Target::Unit(building.id));
+        // Beyond a common building's reach of its middle, at this one's side.
+        let ((near_x, near_z), _) = building.nearest_blocking((building.x, 0.0)).unwrap();
+        (engineer.x, engineer.z) = (near_x, near_z - 20.0);
+        assert!(building.z - engineer.z > BUILDING_RADIUS + engineer.radius() + CAPTURE_MARGIN);
+        let mut units = vec![building, engineer];
+        assert_eq!(enter_buildings(&mut units, &teams), [7]);
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].owner, 0);
+        // Not before it gets there.
+        let mut engineer = produced(Role::Engineer);
+        engineer.target = Some(Target::Unit(1));
+        (engineer.x, engineer.z) = (near_x, near_z - 100.0);
+        let mut units = vec![building, engineer];
+        assert!(enter_buildings(&mut units, &teams).is_empty());
+    }
 
     #[test]
     fn a_moving_heavy_vehicle_squashes_enemy_infantry_in_its_way() {
@@ -12901,62 +13029,50 @@ mod tests {
         assert!(!units[0].is_moving());
     }
 
-    fn engineer_and_tower() -> [Unit; 2] {
+    fn engineer_and_building() -> Vec<Unit> {
         let mut engineer = produced(Role::Engineer);
         engineer.selected = true;
         engineer.x = MAP_MIDDLE_X - 362.0;
         engineer.destination = (engineer.x, engineer.z);
-        let mut tower = enemy_at(MAP_MIDDLE_X, engineer.z, UnitKind::Tower);
-        tower.id = 7;
-        [engineer, tower]
+        let mut building = produced(Role::Windtrap);
+        (building.x, building.owner, building.id) = (MAP_MIDDLE_X, 1, 7);
+        building.destination = (building.x, building.z);
+        vec![engineer, building]
+    }
+
+    /// Lets these go on for 10 seconds, engineers going into buildings as they reach them.
+    fn advance_with_engineers(units: &mut Vec<Unit>) {
+        let teams = Relations::of_teams(&TWO_SIDES);
+        for _ in 0..200 {
+            advance(units, open_ground(), &teams, 0.05);
+            enter_buildings(units, &teams);
+        }
     }
 
     #[test]
-    fn an_engineer_that_reaches_an_enemy_building_takes_it_over_in_its_own_color() {
-        let mut units = engineer_and_tower();
+    fn an_engineer_that_reaches_an_enemy_building_goes_into_it_and_takes_it_in_its_colour() {
+        let mut units = engineer_and_building();
+        let (color, health) = (units[0].color, units[1].health);
         order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
-        for _ in 0..200 {
-            advance(
-                &mut units,
-                open_ground(),
-                &Relations::of_teams(&TWO_SIDES),
-                0.05,
-            );
-        }
-        assert_eq!(units[1].owner, 0);
-        assert_eq!(units[1].color, units[0].color);
-        assert_eq!(units[0].target, None, "its job is done");
-        assert!(!units[0].is_moving());
-        assert_eq!(units[1].health, UnitKind::Tower.max_health(), "unharmed");
+        advance_with_engineers(&mut units);
+        assert_eq!(units.len(), 1, "the engineer went in");
+        assert_eq!((units[0].owner, units[0].color), (0, color));
+        assert_eq!(units[0].health, health, "unharmed");
     }
 
     #[test]
     fn a_dead_engineer_captures_nothing_and_only_engineers_capture() {
-        let mut units = engineer_and_tower();
+        let mut units = engineer_and_building();
         order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
         units[0].alive = false;
-        for _ in 0..200 {
-            advance(
-                &mut units,
-                open_ground(),
-                &Relations::of_teams(&TWO_SIDES),
-                0.05,
-            );
-        }
+        advance_with_engineers(&mut units);
         assert_eq!(units[1].owner, 1);
 
-        let mut units = engineer_and_tower();
+        let mut units = engineer_and_building();
         units[0].role = Role::AtInfantry;
         units[0].weapon = WeaponKind::Bullet;
         order_attack(&mut units, 1, &Relations::of_teams(&TWO_SIDES));
-        for _ in 0..200 {
-            advance(
-                &mut units,
-                open_ground(),
-                &Relations::of_teams(&TWO_SIDES),
-                0.05,
-            );
-        }
+        advance_with_engineers(&mut units);
         assert_eq!(units[1].owner, 1);
     }
 

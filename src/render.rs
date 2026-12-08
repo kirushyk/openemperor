@@ -1327,7 +1327,9 @@ fn canvas_of(game: &Game) -> Canvas {
         CursorLook::Undeploy => canvas.undeploy_cursor(game.mouse, s, game.screen_elapsed()),
         CursorLook::Land => canvas.land_cursor(game.mouse, s, game.screen_elapsed()),
         CursorLook::March => canvas.march_cursor(game.mouse, s, game.screen_elapsed()),
-        CursorLook::Board => canvas.board_cursor(game.mouse, s, game.screen_elapsed()),
+        CursorLook::Board | CursorLook::Capture => {
+            canvas.board_cursor(game.mouse, s, game.screen_elapsed())
+        }
         CursorLook::Sell | CursorLook::Repair => {
             canvas.sell_cursor(game.mouse, s, game.screen_elapsed())
         }

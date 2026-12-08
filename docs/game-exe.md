@@ -52,7 +52,7 @@ finding the local address.
 | ai.ini keys and sections | `0x1e588c` | `0x74b` | Packed names, `MinPercentDevastatorExplodesHealth` … `BuildingConstructionRatios` | Not read (TASK-158) |
 | AI script chunks and keywords | `0x1e8778`, `0x1e8b08` | `0x322`, `0x12b` | Packed names: `everything` … `frequency`; `DEFINES` … `ENDDESCRIPTION` | Not read (TASK-159) |
 | Animation names | `0x1edb58` | `0x807` | `0x1e` each: `Stationary`, `Idle 0` … `Refinery Pad 2` | Read from the models; the unplayed ones are in [not-implemented.md](not-implemented.md) |
-| Cursor names | `0x1f4898` | `0x2d4` | Packed: `PLACEBUILDING` … `POINTER`; models `cursors\CU_%s_H0.XBF` at `0x1f4b6c` | 14 used (`src/render/original.rs`) |
+| Cursor names | `0x1f4898` | `0x2d4` | Packed: `PLACEBUILDING` … `POINTER`; models `cursors\CU_%s_H0.XBF` at `0x1f4b6c` | 15 used (`src/render/original.rs`) |
 | Battlefield's spoken events | `0x1f5214` | `0x28f` | Packed: `NOSTRING`, `LoseGame` … `HarvAttack` | Most (TASK-170) |
 | Key commands | `0x1f9978` | `0x4a9` | Packed: `HarvRetreat` … `ScrollUp`; key names from `0x1fa004` | Some (TASK-162) |
 | Options | `0x1f813c` | `0xb70` | `0x6c` each: `// Game Options \\`, `PlayedIntro` … `NetworkCard` | Not kept (TASK-163) |

@@ -5316,7 +5316,7 @@ impl Game {
                     || s.can_project(u)
                     || (self.control_held && s.can_fire_on(u))
             };
-            if selected.iter().any(|s| s.can_capture(u, &self.teams)) {
+            if selected.iter().any(|s| s.can_go_into(u, &self.teams)) {
                 CursorLook::Capture
             } else if selected.iter().any(armed) {
                 CursorLook::Attack
@@ -16111,6 +16111,56 @@ mod tests {
             "the engineer went into it"
         );
         assert_eq!(game.killed.buildings, 0, "taken, not destroyed");
+    }
+
+    #[test]
+    fn an_engineer_sent_into_its_own_damaged_building_mends_it_under_the_enter_cursor() {
+        let mut game = in_setup();
+        click_widget(&mut game, Action::StartBattle);
+        game.update(LOADING_SECONDS);
+        with_bases(&mut game);
+        let engineer = select_new(&mut game, 3);
+        let engineer_id = game.units[engineer].id;
+        let own = game
+            .units
+            .iter()
+            .position(|u| {
+                u.owner == 0 && u.kind == UnitKind::Building && u.role.can_be_engineered(u.house)
+            })
+            .unwrap();
+        let id = game.units[own].id;
+        let (x, z) = beside((game.units[engineer].x, game.units[engineer].z), -226.3);
+        (
+            game.units[own].x,
+            game.units[own].z,
+            game.units[own].destination,
+        ) = (x, z, (x, z));
+        let unit = game.units[own];
+        let (px, py) = game
+            .view()
+            .project(unit.x, unit.pick_height(), unit.z)
+            .unwrap();
+        game.handle(Event::MouseMove(px, py));
+        assert_ne!(
+            game.cursor_look(),
+            CursorLook::Capture,
+            "not while unharmed"
+        );
+        game.units[own].health = unit.max_health() / 2.0;
+        assert_eq!(game.cursor_look(), CursorLook::Capture);
+        click_at(&mut game, px, py);
+        for _ in 0..400 {
+            game.update(0.05);
+            if game.units.iter().all(|u| u.id != engineer_id) {
+                break;
+            }
+        }
+        assert!(
+            game.units.iter().all(|u| u.id != engineer_id),
+            "the engineer went into it"
+        );
+        let mended = game.units.iter().find(|u| u.id == id).unwrap();
+        assert_eq!(mended.health, mended.max_health());
     }
 
     #[test]

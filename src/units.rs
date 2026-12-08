@@ -5419,7 +5419,8 @@ impl Unit {
             && (self.can_fix(other, teams)
                 || self.can_lift(other, teams)
                 || self.can_steal(other, teams)
-                || self.can_bomb(other, teams))
+                || self.can_bomb(other, teams)
+                || self.can_mend(other))
     }
 
     /// Whether it could go up to this enemy and blow itself up beside it: a saboteur or an
@@ -5461,6 +5462,24 @@ impl Unit {
             && other.kind.is_building()
             && other.role.can_be_engineered(other.house)
             && are_enemies(teams, self.owner, other.owner)
+    }
+
+    /// Whether it could go into this damaged building of its own side and mend it fully, as
+    /// GAME.EXE's engineer does at one of its own (0x568b45).
+    pub fn can_mend(&self, other: &Unit) -> bool {
+        self.role == Role::Engineer
+            && !self.is_replica()
+            && self.alive
+            && other.alive
+            && other.kind.is_building()
+            && other.role.can_be_engineered(other.house)
+            && other.owner == self.owner
+            && other.health < other.max_health()
+    }
+
+    /// Whether it would go into this building: to take it over, or to mend it.
+    pub fn can_go_into(&self, other: &Unit, teams: &Relations) -> bool {
+        self.can_capture(other, teams) || self.can_mend(other)
     }
 
     /// Whether its weapon can be turned on another unit of its own accord: an enemy's.
@@ -8075,8 +8094,8 @@ pub fn board_apcs(units: &mut Vec<Unit>) {
 }
 
 /// Engineers that have reached the building they were sent at go into it and are gone from
-/// the battlefield, and it is their side's, as GAME.EXE's engineer does (0x568b45). Those
-/// that went in.
+/// the battlefield, as GAME.EXE's engineer does (0x568b45): one of their own side's is at
+/// its full health, an enemy's is their side's. Those that went in.
 pub fn enter_buildings(units: &mut Vec<Unit>, teams: &Relations) -> Vec<u32> {
     let mut entered = Vec::new();
     for i in 0..units.len() {
@@ -8091,7 +8110,12 @@ pub fn enter_buildings(units: &mut Vec<Unit>, teams: &Relations) -> Vec<u32> {
         let away = other
             .nearest_blocking((engineer.x, engineer.z))
             .map_or(f32::INFINITY, |(_, away)| away);
-        if !engineer.can_capture(&other, teams) || away > engineer.radius() + CAPTURE_MARGIN {
+        if !engineer.can_go_into(&other, teams) || away > engineer.radius() + CAPTURE_MARGIN {
+            continue;
+        }
+        entered.push(engineer.id);
+        if engineer.can_mend(&other) {
+            units[building].health = other.max_health();
             continue;
         }
         let taken = &mut units[building];
@@ -8101,7 +8125,6 @@ pub fn enter_buildings(units: &mut Vec<Unit>, teams: &Relations) -> Vec<u32> {
         taken.gathering = None;
         taken.making = None;
         taken.queue = [None; QUEUE_ROOM];
-        entered.push(engineer.id);
     }
     if !entered.is_empty() {
         units.retain(|u| !entered.contains(&u.id));
@@ -8285,7 +8308,7 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
                     _ => {
                         units[i].can_attack_when_told(u, teams)
                             || units[i].can_tend(u, teams)
-                            || units[i].can_capture(u, teams)
+                            || units[i].can_go_into(u, teams)
                     }
                 };
                 let Some(other_index) = units.iter().position(|u| u.alive && u.id == id && fit(u))
@@ -8294,7 +8317,7 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
                     continue;
                 };
                 let other = units[other_index];
-                if matches!(target, Target::Unit(_)) && units[i].can_capture(&other, teams) {
+                if matches!(target, Target::Unit(_)) && units[i].can_go_into(&other, teams) {
                     // Up to its nearest side, a way being found to that much better than
                     // to its middle: `enter_buildings` hands it over once it is there.
                     units[i].destination = other
@@ -8458,7 +8481,7 @@ fn steering(units: &[Unit], index: usize, teams: &Relations) -> (f32, f32) {
     for (other_index, other) in units.iter().enumerate() {
         let other_layer = (other.altitude > 0.0) != (unit.altitude > 0.0);
         let building_to_capture =
-            unit.target == Some(Target::Unit(other.id)) && unit.can_capture(other, teams);
+            unit.target == Some(Target::Unit(other.id)) && unit.can_go_into(other, teams);
         if other_index == index
             || !other.alive
             || other_layer
@@ -13089,6 +13112,24 @@ mod tests {
         assert_eq!(units.len(), 1, "the engineer went in");
         assert_eq!((units[0].owner, units[0].color), (0, color));
         assert_eq!(units[0].health, health, "unharmed");
+    }
+
+    #[test]
+    fn an_engineer_sent_into_its_own_damaged_building_mends_it_fully_and_is_gone() {
+        let teams = Relations::of_teams(&TWO_SIDES);
+        let mut units = engineer_and_building();
+        units[1].owner = 0;
+        assert!(
+            !units[0].can_go_into(&units[1], &teams),
+            "not when unharmed"
+        );
+        units[1].health = units[1].max_health() / 3.0;
+        assert!(units[0].can_mend(&units[1]) && !units[0].can_capture(&units[1], &teams));
+        order_attack(&mut units, 1, &teams);
+        advance_with_engineers(&mut units);
+        assert_eq!(units.len(), 1, "the engineer went in");
+        assert_eq!(units[0].owner, 0);
+        assert_eq!(units[0].health, units[0].max_health());
     }
 
     #[test]

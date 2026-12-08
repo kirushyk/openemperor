@@ -4269,6 +4269,8 @@ pub struct Unit {
     pub facing: Facing,
     /// How far along an MCV is with deploying.
     pub deployment: Deployment,
+    /// Where a yard sent somewhere goes once it has folded up into an MCV.
+    pub packing_for: Option<(f32, f32)>,
     /// How far a NIAB tank is with going through its portal.
     pub teleport: Teleport,
     /// How its shield is, for the kinds with one.
@@ -5204,6 +5206,11 @@ impl Unit {
         self.alive && self.deployment == Deployment::Drilling && self.yard_assembled() >= TOUCHES_AT
     }
 
+    /// Whether an MCV's yard is putting itself together or folding up, when it is told nothing.
+    pub fn yard_is_changing(&self) -> bool {
+        matches!(self.deployment, Deployment::Drilling | Deployment::Packing)
+    }
+
     /// How far an MCV's yard has put itself together, from 0 to 1, deploying or packing up.
     pub fn yard_assembled(&self) -> f32 {
         let left = (self.constructing / YARD_ASSEMBLES).clamp(0.0, 1.0);
@@ -5908,6 +5915,7 @@ impl Unit {
             constructing: 0.0,
             facing: Facing::default(),
             deployment: Deployment::Idle,
+            packing_for: None,
             teleport: Teleport::Ready,
             shield: Shield::default(),
             replica: None,
@@ -6150,6 +6158,7 @@ fn place_unit(
         constructing: 0.0,
         facing: Facing::default(),
         deployment: Deployment::Idle,
+        packing_for: None,
         teleport: Teleport::Ready,
         shield: Shield::default(),
         replica: None,
@@ -7492,6 +7501,17 @@ pub fn order_land(units: &mut [Unit], pad: usize) {
 }
 
 /// Switches one Kindjal infantry between its pistol and, standing still, its cannon.
+/// Sends the selected yards that are told nothing else somewhere: each folds up into an MCV
+/// and then drives there.
+pub fn pack_up_and_go(units: &mut [Unit], to: (f32, f32)) {
+    for unit in units.iter_mut().filter(|u| {
+        u.selected && u.alive && u.role == Role::Mcv && u.deployed && !u.yard_is_changing()
+    }) {
+        start_deploying(unit);
+        unit.packing_for = Some(to);
+    }
+}
+
 /// Tells a unit to deploy or pack up: an MCV turns and takes its time about deploying, and
 /// its yard about packing up; a projector turns first, and all else is done at once.
 pub fn start_deploying(unit: &mut Unit) {
@@ -9584,6 +9604,11 @@ fn go_on_deploying(unit: &mut Unit, dt: f32) {
         Deployment::Packing if unit.constructing <= 0.0 => {
             unit.deployment = Deployment::Idle;
             switch_deployed(unit);
+            // Sent somewhere, it sets off now.
+            if let Some(to) = unit.packing_for.take() {
+                unit.destination = to;
+            }
+            return;
         }
         Deployment::Drilling | Deployment::Packing => {}
     }
@@ -11919,7 +11944,7 @@ crate::save::saved! {
     enum Projection { Appearing(a), Steady, Fading(a) }
     enum Target { Unit(a), Forced(a), Place(a, b), Rescue(a), RunOver(a) }
     enum Wound { Shot, BlownUp, Burnt, Gassed, RunOver, Eaten }
-    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, second_tube, tube_pitch, making, queue, gathering, salvo_fired, recoil, stride, bank, lean, wound, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, revealed, attacked_by, seen_moving, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
+    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, second_tube, tube_pitch, making, queue, gathering, salvo_fired, recoil, stride, bank, lean, wound, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, revealed, attacked_by, seen_moving, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
     struct Passenger { role, id, health, experience, house }
     enum Lift { Fetch { harvester, to }, Deliver { then_leaves }, Leave }
     enum Harvest { Idle, Seeking, Collecting, Returning, ToPad(a), Turning(a), Backing(a), Dumping(a) }

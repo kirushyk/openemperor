@@ -516,6 +516,8 @@ pub enum CursorLook {
     Repair,
     /// A scene of the mission's script is playing, and the player waits: an hourglass.
     Wait,
+    /// What is selected can be told nothing now: a yard putting itself together or folding up.
+    CantMove,
 }
 
 /// What the next click on the map does instead of what it usually would.
@@ -3842,6 +3844,13 @@ impl Game {
         self.units.iter().filter(|u| u.selected).collect()
     }
 
+    /// Whether all that is selected is a yard putting itself together or folding up, which
+    /// takes no orders meanwhile.
+    fn selection_is_held(&self) -> bool {
+        let selected = self.selected_units();
+        !selected.is_empty() && selected.iter().all(|u| u.yard_is_changing())
+    }
+
     fn can_order_attack_here(&self) -> bool {
         self.cursor_on_battlefield()
             && !self.aiming_strike
@@ -5322,6 +5331,12 @@ impl Game {
             Some(ClickMode::March) if self.would_go_here() => return CursorLook::March,
             _ => {}
         }
+        if self.selection_is_held()
+            && self.can_order_attack_here()
+            && self.unit_under_cursor().is_none()
+        {
+            return CursorLook::CantMove;
+        }
         match self.forced_order_under_cursor() {
             Some(AttackOrder::Place(_)) => CursorLook::Attack,
             Some(AttackOrder::Unit(unit)) => look_at(&self.units[unit]),
@@ -5512,7 +5527,10 @@ impl Game {
         let terrain = battlefield::terrain(self.battle_map);
         self.unit_under_cursor().filter(|&unit| {
             let unit = &self.units[unit];
-            unit.selected && unit.role.can_deploy() && units::can_deploy_here(unit, terrain)
+            unit.selected
+                && unit.role.can_deploy()
+                && !unit.yard_is_changing()
+                && units::can_deploy_here(unit, terrain)
         })
     }
 
@@ -5579,11 +5597,12 @@ impl Game {
     }
 
     /// Whether a click here would send somewhere any of what is selected: whatever can move, a
-    /// NIAB tank with its portal open and ready, or a building that makes units, whose
-    /// gathering point it would be.
+    /// NIAB tank with its portal open and ready, a yard, which packs up and drives there, or a
+    /// building that makes units, whose gathering point it would be.
     fn would_go_here(&self) -> bool {
         let goes = |u: &&Unit| {
             (u.deployed && u.role == Role::GuNiabTank && u.teleport == units::Teleport::Ready)
+                || (u.deployed && u.role == Role::Mcv && !u.yard_is_changing())
                 || !u.deployed
                     && match u.kind {
                         UnitKind::Tower => false,
@@ -5696,6 +5715,8 @@ impl Game {
             for (unit, chosen) in self.units.iter_mut().zip(chosen) {
                 unit.selected = chosen || (adding && unit.selected);
             }
+        } else if self.selection_is_held() && self.unit_under_cursor().is_none() {
+            // A yard putting itself together or folding up is told nothing meanwhile.
         } else if let Some(order) = self.forced_order_under_cursor() {
             match order {
                 AttackOrder::Unit(unit) => {
@@ -5758,6 +5779,7 @@ impl Game {
                 units::keep_hold(&mut self.units);
             }
             units::set_gathering(&mut self.units, target);
+            units::pack_up_and_go(&mut self.units, target);
             self.answer(Said::Moving);
         }
         if self.click_mode == Some(ClickMode::March) {
@@ -11646,6 +11668,67 @@ mod tests {
                 .iter()
                 .all(|row| crate::font::text_width(&row.text) * px <= width)
         );
+    }
+
+    #[test]
+    fn a_yard_folding_up_takes_no_orders_under_the_cant_move_cursor() {
+        let mut game = in_battle();
+        let yard = game
+            .units
+            .iter()
+            .position(|u| u.owner == 0 && u.role == Role::Mcv && u.deployed)
+            .unwrap();
+        for (i, unit) in game.units.iter_mut().enumerate() {
+            unit.selected = i == yard;
+        }
+        units::start_deploying(&mut game.units[yard]);
+        let (x, y) = clear_spot_in(&mut game);
+        game.handle(Event::MouseMove(x, y));
+        assert_eq!(game.cursor_look(), CursorLook::CantMove);
+        click_at(&mut game, x, y);
+        let id = game.units[yard].id;
+        let at = (game.units[yard].x, game.units[yard].z);
+        for _ in 0..200 {
+            game.update(0.05);
+        }
+        let mcv = game.units.iter().find(|u| u.id == id).unwrap();
+        assert!(!mcv.deployed, "folded up");
+        assert_eq!((mcv.x, mcv.z), at, "and went nowhere it was told meanwhile");
+        assert_ne!(game.cursor_look(), CursorLook::CantMove, "orders again");
+    }
+
+    #[test]
+    fn a_yard_sent_somewhere_packs_up_and_drives_there() {
+        let mut game = in_battle();
+        let yard = game
+            .units
+            .iter()
+            .position(|u| u.owner == 0 && u.role == Role::Mcv && u.deployed)
+            .unwrap();
+        for (i, unit) in game.units.iter_mut().enumerate() {
+            unit.selected = i == yard;
+        }
+        let id = game.units[yard].id;
+        let (x, y) = clear_spot_in(&mut game);
+        game.handle(Event::MouseMove(x, y));
+        assert_eq!(game.cursor_look(), CursorLook::Move);
+        let to = game.land_under_cursor().unwrap();
+        click_at(&mut game, x, y);
+        assert!(game.units[yard].yard_is_changing(), "folding up first");
+        let far = |game: &Game| {
+            let mcv = game.units.iter().find(|u| u.id == id).unwrap();
+            (mcv.x - to.0).hypot(mcv.z - to.1)
+        };
+        let start = far(&game);
+        for _ in 0..(units::YARD_ASSEMBLES / 0.05) as usize + 2 {
+            game.update(0.05);
+        }
+        let mcv = game.units.iter().find(|u| u.id == id).unwrap();
+        assert!(!mcv.deployed && mcv.is_moving(), "then off as an MCV");
+        for _ in 0..600 {
+            game.update(0.05);
+        }
+        assert!(far(&game) < start / 4.0, "{} of {start}", far(&game));
     }
 
     #[test]

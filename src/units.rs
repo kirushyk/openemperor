@@ -7754,6 +7754,7 @@ fn find_slots(
                     })
         };
         if terrain.can_go(going, spot.0, spot.1)
+            && terrain.joins(going, target, spot)
             && is_free(spot)
             && slots
                 .iter()

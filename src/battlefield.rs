@@ -27,6 +27,17 @@ pub const MAP_MIDDLE: (f32, f32) = (
 /// is found the same way on all of them.
 pub const MOST_CELLS: usize = 256;
 pub const GRID_POINTS: usize = (MOST_CELLS + 1) * (MOST_CELLS + 1);
+/// The steps a route takes from one grid point to the next: straight, then diagonal.
+const STEPS: [(i32, i32); 8] = [
+    (1, 0),
+    (-1, 0),
+    (0, 1),
+    (0, -1),
+    (1, 1),
+    (1, -1),
+    (-1, 1),
+    (-1, -1),
+];
 
 /// How long the side of a cell is, in world units: a coordinate of the original game, whose
 /// cells are 32 across and whose models, speeds and sizes are all given in those coordinates.
@@ -186,6 +197,9 @@ pub struct Terrain {
     /// Which grid points a route may go through, each way of going, worked out the first time
     /// it is needed.
     walkable: [OnceLock<Vec<bool>>; 4],
+    /// Which stretch of ground each grid point is on, each way of going, worked out the first
+    /// time it is needed.
+    regions: [OnceLock<Vec<u32>>; 4],
     /// How high its highest and lowest grid points are, worked out the first time asked.
     span: OnceLock<(f32, f32)>,
 }
@@ -473,6 +487,7 @@ impl Terrain {
             radar,
             light: DAYLIGHT,
             walkable: Default::default(),
+            regions: Default::default(),
             span: OnceLock::new(),
         })
     }
@@ -524,6 +539,7 @@ impl Terrain {
             radar: vec![SAND; width * height],
             light: DAYLIGHT,
             walkable: Default::default(),
+            regions: Default::default(),
             span: OnceLock::new(),
         };
         let (far_u, far_v) = (width.saturating_sub(BASE), height.saturating_sub(BASE));
@@ -590,6 +606,7 @@ impl Terrain {
             }
         }
         self.walkable = Default::default();
+        self.regions = Default::default();
         self
     }
 
@@ -896,7 +913,7 @@ impl Terrain {
     pub fn nearest_walkable(&self, going: Going, (x, z): (f32, f32)) -> Option<(f32, f32)> {
         const RINGS: usize = 40;
         const PER_RING: usize = 24;
-        if self.can_go(going, x, z) {
+        if self.can_set_off(going, (x, z)) {
             return Some((x, z));
         }
         (1..=RINGS).find_map(|ring| {
@@ -904,7 +921,7 @@ impl Terrain {
             (0..PER_RING).find_map(|i| {
                 let (sin, cos) = (i as f32 / PER_RING as f32 * std::f32::consts::TAU).sin_cos();
                 let spot = (x + cos * reach, z + sin * reach);
-                self.can_go(going, spot.0, spot.1).then_some(spot)
+                self.can_set_off(going, spot).then_some(spot)
             })
         })
     }
@@ -939,6 +956,89 @@ impl Terrain {
             });
         }
         self.next_on_grid(going, &grid, from, to)
+    }
+
+    /// The grid point one step this way from a point leads to, if the step can be taken: onto
+    /// an open point, cutting no corner that cannot be walked on, and on foot up no cliff.
+    fn step_on_grid(
+        &self,
+        going: Going,
+        grid_walkable: &[bool],
+        (u, v): (i32, i32),
+        (du, dv): (i32, i32),
+    ) -> Option<usize> {
+        let (last_u, last_v) = (self.width as i32, self.height as i32);
+        let (nu, nv) = (u + du, v + dv);
+        if nu < 0 || nv < 0 || nu > last_u || nv > last_v {
+            return None;
+        }
+        let walkable = |u: i32, v: i32| grid_walkable[grid_index(u as usize, v as usize)];
+        let diagonal = du != 0 && dv != 0;
+        let open = walkable(nu, nv)
+            && !(diagonal && (!walkable(nu, v) || !walkable(u, nv)))
+            && !(going == Going::OnFoot && !self.step_is_open(going, (u, v), (du, dv)));
+        open.then(|| grid_index(nu as usize, nv as usize))
+    }
+
+    /// Which stretch of ground each grid point is on, going this way: those a route can join
+    /// share a number, starting at 1; closed points have 0. Worked out the first time asked.
+    fn regions(&self, going: Going) -> &[u32] {
+        self.regions[going as usize].get_or_init(|| {
+            let grid = self.route_grid(going);
+            let mut regions = vec![0; GRID_POINTS];
+            let mut next = 0;
+            for v in 0..=self.height as i32 {
+                for u in 0..=self.width as i32 {
+                    let start = grid_index(u as usize, v as usize);
+                    if !grid[start] || regions[start] != 0 {
+                        continue;
+                    }
+                    next += 1;
+                    regions[start] = next;
+                    let mut open = vec![(u, v)];
+                    while let Some((u, v)) = open.pop() {
+                        for step in STEPS {
+                            if let Some(to) = self.step_on_grid(going, grid, (u, v), step)
+                                && regions[to] == 0
+                            {
+                                regions[to] = next;
+                                open.push((u + step.0, v + step.1));
+                            }
+                        }
+                    }
+                }
+            }
+            regions
+        })
+    }
+
+    /// Whether what goes this way at one place could get to another over the ground: some
+    /// corner of the square each is in is on the same stretch. What flies always could.
+    pub fn joins(&self, going: Going, from: (f32, f32), to: (f32, f32)) -> bool {
+        if going == Going::Flying {
+            return true;
+        }
+        self.stretches(going, from)
+            .any(|a| self.stretches(going, to).any(|b| a == b))
+    }
+
+    /// The stretches of ground the corners of the square a place is in are on, going this way.
+    fn stretches(&self, going: Going, (x, z): (f32, f32)) -> impl Iterator<Item = u32> + '_ {
+        let regions = self.regions(going);
+        let (u, v) = world_to_grid(x, z);
+        let (u, v) = (u.floor().max(0.0) as usize, v.floor().max(0.0) as usize);
+        [(u, v), (u + 1, v), (u, v + 1), (u + 1, v + 1)]
+            .into_iter()
+            .filter(|&(u, v)| u <= self.width && v <= self.height)
+            .map(move |(u, v)| regions[grid_index(u, v)])
+            .filter(|&region| region != 0)
+    }
+
+    /// Whether what goes this way can stand at a place and set off from it along a route: not
+    /// on a lone square no step leads off, as the top of a crate.
+    fn can_set_off(&self, going: Going, (x, z): (f32, f32)) -> bool {
+        self.can_go(going, x, z)
+            && (going == Going::Flying || self.stretches(going, (x, z)).next().is_some())
     }
 
     fn next_on_grid(
@@ -996,31 +1096,11 @@ impl Terrain {
                 break;
             }
             let (u, v) = grid(index);
-            for (du, dv) in [
-                (1, 0),
-                (-1, 0),
-                (0, 1),
-                (0, -1),
-                (1, 1),
-                (1, -1),
-                (-1, 1),
-                (-1, -1),
-            ] {
-                let (nu, nv) = (u + du, v + dv);
-                if nu < 0 || nv < 0 || nu > last_u || nv > last_v {
+            for (du, dv) in STEPS {
+                let Some(next) = self.step_on_grid(going, grid_walkable, (u, v), (du, dv)) else {
                     continue;
-                }
-                let next = grid_index(nu as usize, nv as usize);
-                // No cutting a corner that cannot be walked on.
+                };
                 let diagonal = du != 0 && dv != 0;
-                if !walkable(next)
-                    || diagonal
-                        && (!walkable(grid_index(nu as usize, v as usize))
-                            || !walkable(grid_index(u as usize, nv as usize)))
-                    || going == Going::OnFoot && !self.step_is_open(going, (u, v), (du, dv))
-                {
-                    continue;
-                }
                 let step = if diagonal { DIAGONAL } else { STRAIGHT };
                 let reached = cost[index] + step;
                 if reached < cost[next] {
@@ -2106,6 +2186,26 @@ mod tests {
         );
         let walled = terrain.with_ground(Ground::Cliff, (20, 30), (1, 10));
         assert_eq!(walled.next_on_route(Going::OnFoot, from, to), None);
+    }
+
+    #[test]
+    fn a_lone_square_walled_round_joins_no_ground_and_nobody_is_put_on_it() {
+        // A crate's top: one open square with cliff all round, in a wall across the map.
+        let terrain = Terrain::blank(40, 40)
+            .with_ground(Ground::Cliff, (19, 0), (3, 40))
+            .with_ground(Ground::Rock, (20, 20), (1, 1));
+        let middle = |u: f32, v: f32| ((u + 0.5) * CELL_SIDE, (v + 0.5) * CELL_SIDE);
+        let (west, east, top) = (middle(5.0, 5.0), middle(30.0, 5.0), middle(20.0, 20.0));
+        assert!(terrain.joins(Going::OnFoot, west, middle(10.0, 30.0)));
+        assert!(
+            !terrain.joins(Going::OnFoot, west, east),
+            "the wall between"
+        );
+        assert!(terrain.can_go(Going::OnFoot, top.0, top.1));
+        assert!(!terrain.joins(Going::OnFoot, top, west));
+        let off = terrain.nearest_walkable(Going::OnFoot, top).unwrap();
+        assert!(off != top && terrain.joins(Going::OnFoot, off, off));
+        assert!(terrain.joins(Going::Flying, west, east));
     }
 
     #[test]

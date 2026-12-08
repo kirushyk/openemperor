@@ -4319,7 +4319,7 @@ pub struct Unit {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Passenger {
     pub role: Role,
-    id: u32,
+    pub id: u32,
     health: f32,
     experience: u32,
     house: Faction,
@@ -5445,6 +5445,11 @@ impl Unit {
             && !other.is_setting_up_or_packing()
             && other.theft.is_none()
             && are_enemies(teams, self.owner, other.owner)
+    }
+
+    /// The APC it is on its way to get into, if any.
+    pub fn boarding(&self) -> Option<u32> {
+        self.boarding
     }
 
     /// Whether it could take this building over.

@@ -6,7 +6,10 @@
 //! vehicles hold the ways up onto its rock, its repair vehicles wait by its refineries and its
 //! army, and an MCV to spare waits in its base. It starts from nothing but its MCV: it deploys
 //! that where it stands and builds its base around it, one building at a time, paying for
-//! each bit by bit as it goes up, its later towers at the edge of its rock.
+//! each bit by bit as it goes up, its later towers at the edge of its rock. Its engineers
+//! go for enemy buildings they can take, and now and then several of its APCs carry them
+//! there together. GAME.EXE's own computer makes no engineers (`ai.ini` gives `Special`, its
+//! engineers and the like, a share of 0); ours does, as asked.
 
 use std::collections::BTreeSet;
 
@@ -14,6 +17,13 @@ use crate::battlefield::{Ground, Terrain, grid_to_world, next_random, world_to_g
 use crate::game::{Faction, OpponentKind};
 use crate::units::{self, BuildTerms, Facing, Plot, Relations, Role, Unit, UnitKind};
 use crate::weapons::WeaponKind;
+
+/// How many empty APCs at home an engineers' raid takes at the least, and the chance each
+/// second that one sets off once there are those and engineers enough to fill them.
+const ENGINEER_RAID_APCS: usize = 2;
+const ENGINEER_RAID_CHANCE: f32 = 0.02;
+/// How near the building it is after an APC on an engineers' raid lets them out.
+const ENGINEER_RAID_DROP: f32 = 271.5;
 
 /// Seconds between one look at the battle and the next.
 const THINK_SECONDS: f32 = 1.0;
@@ -98,6 +108,9 @@ pub struct Strategy {
     /// The tech level it is at, which what it builds and upgrades waits for, as each side's
     /// does in GAME.EXE.
     pub tech: u32,
+    /// Ids of its APCs on an engineers' raid: filling up, or carrying them to an enemy's
+    /// building to take over.
+    pub raids: Vec<u32>,
 }
 
 impl Strategy {
@@ -119,6 +132,7 @@ impl Strategy {
             random: owner as u32 * 2 + 1,
             terms: BuildTerms::NORMAL,
             tech: u32::MAX,
+            raids: Vec::new(),
         }
     }
 
@@ -313,7 +327,7 @@ impl Strategy {
     /// other orders, a script's.
     pub fn think(
         &mut self,
-        units: &mut [Unit],
+        units: &mut Vec<Unit>,
         terrain: &Terrain,
         teams: &Relations,
         held: &[u32],
@@ -344,9 +358,18 @@ impl Strategy {
                 && u.weapon.is_armed()
                 && u.has_rockets()
         };
+        self.go_on_raids(units, terrain, teams);
         let mut home: Vec<usize> = (0..units.len())
-            .filter(|&i| soldier(&units[i]) && !self.attackers.contains(&units[i].id))
+            .filter(|&i| {
+                soldier(&units[i])
+                    && !self.attackers.contains(&units[i].id)
+                    && !self.raids.contains(&units[i].id)
+                    && units[i].boarding().is_none()
+            })
             .collect();
+        if self.first_attack_in <= 0.0 {
+            self.start_raid(units, &home);
+        }
 
         // Those at home go after enemies that come too near, unless they are too fast to catch.
         for &i in &home {
@@ -401,6 +424,88 @@ impl Strategy {
             if self.attackers.contains(&units[i].id) && soldier(&units[i]) {
                 self.press_on(units, i, terrain, teams);
             }
+        }
+    }
+
+    /// Now and then, with empty APCs and engineers enough to fill them all waiting at home,
+    /// puts the engineers aboard for a raid.
+    fn start_raid(&mut self, units: &mut [Unit], home: &[usize]) {
+        let apcs: Vec<u32> = home
+            .iter()
+            .map(|&i| units[i])
+            .filter(|u| u.role.carries_infantry() && u.passengers.iter().all(Option::is_none))
+            .map(|u| u.id)
+            .collect();
+        let engineers: Vec<u32> = home
+            .iter()
+            .map(|&i| units[i])
+            .filter(|u| u.role == Role::Engineer && u.target.is_none())
+            .map(|u| u.id)
+            .collect();
+        if apcs.len() < ENGINEER_RAID_APCS
+            || engineers.len() < apcs.len()
+            || next_random(&mut self.random) >= ENGINEER_RAID_CHANCE
+        {
+            return;
+        }
+        for (n, &engineer) in engineers
+            .iter()
+            .enumerate()
+            .take(apcs.len() * units::APC_ROOM)
+        {
+            units::put_aboard(units, engineer, apcs[n % apcs.len()]);
+        }
+        self.raids.extend(apcs);
+    }
+
+    /// Takes its APCs on an engineers' raid on their way: once all bound for one are aboard,
+    /// to the nearest enemy building an engineer can take, where it lets them out to take it
+    /// and joins the attack itself; and one that has nobody aboard or coming, straight there.
+    fn go_on_raids(&mut self, units: &mut Vec<Unit>, terrain: &Terrain, teams: &Relations) {
+        let raids = std::mem::take(&mut self.raids);
+        for id in raids {
+            let Some(apc) = units.iter().position(|u| u.alive && u.id == id) else {
+                continue;
+            };
+            if units.iter().any(|u| u.alive && u.boarding() == Some(id)) {
+                // Waiting for them to get in.
+                units[apc].destination = (units[apc].x, units[apc].z);
+                self.raids.push(id);
+                continue;
+            }
+            let aboard: Vec<u32> = units[apc]
+                .passengers
+                .iter()
+                .flatten()
+                .map(|p| p.id)
+                .collect();
+            let carrier = units[apc];
+            let mut engineer = carrier;
+            engineer.role = Role::Engineer;
+            let quarry = nearest(units, (carrier.x, carrier.z), |u| {
+                engineer.can_capture(u, teams) && !u.hidden_from(self.owner, teams)
+            });
+            let Some(quarry) = quarry.filter(|_| !aboard.is_empty()) else {
+                units::unload(units, terrain, apc);
+                self.attackers.push(id);
+                self.attackers.extend(aboard);
+                continue;
+            };
+            let at = (units[quarry].x, units[quarry].z);
+            if (at.0 - carrier.x).hypot(at.1 - carrier.z) > ENGINEER_RAID_DROP {
+                if !carrier.is_moving() {
+                    units::send_to_spot(units, apc, at, terrain);
+                }
+                self.raids.push(id);
+                continue;
+            }
+            units::unload(units, terrain, apc);
+            let building = units[quarry].id;
+            for unit in units.iter_mut().filter(|u| aboard.contains(&u.id)) {
+                unit.go_after(building);
+            }
+            self.attackers.push(id);
+            self.attackers.extend(aboard);
         }
     }
 
@@ -538,6 +643,20 @@ impl Strategy {
             Some(units::Target::Unit(id)) => units.iter().find(|u| u.alive && u.id == id).copied(),
             _ => None,
         };
+        // An engineer goes to take over the nearest building it can, fighting nobody.
+        if unit.role == Role::Engineer {
+            if current.is_some_and(|u| unit.can_capture(&u, teams)) {
+                return;
+            }
+            let quarry = nearest(units, (unit.x, unit.z), |u| {
+                unit.can_capture(u, teams) && !u.hidden_from(self.owner, teams)
+            });
+            if let Some(quarry) = quarry {
+                let id = units[quarry].id;
+                units[i].go_after(id);
+                return;
+            }
+        }
         if current.is_some_and(|u| !u.kind.is_building()) {
             return;
         }
@@ -735,7 +854,7 @@ fn nearest(units: &[Unit], (x, z): (f32, f32), fit: impl Fn(&Unit) -> bool) -> O
 
 // What of this goes into a saved game: see `crate::save`.
 crate::save::saved! {
-    struct Strategy { owner, wave_size, growth, attackers, think_in, first_attack_in, building, random, terms, tech }
+    struct Strategy { owner, wave_size, growth, attackers, think_in, first_attack_in, building, random, terms, tech, raids }
 }
 
 #[cfg(test)]
@@ -759,7 +878,7 @@ mod tests {
         [base, tank, enemy]
     }
 
-    fn think_for(strategy: &mut Strategy, units: &mut [Unit], seconds: usize) {
+    fn think_for(strategy: &mut Strategy, units: &mut Vec<Unit>, seconds: usize) {
         let terrain = crate::battlefield::terrain(0);
         for _ in 0..seconds {
             strategy.think(
@@ -774,7 +893,7 @@ mod tests {
 
     #[test]
     fn a_kobra_deploys_sometimes_with_an_enemy_in_reach_and_packs_up_when_there_is_none() {
-        let mut units = or_kobra_at(WeaponKind::Siege.range() - 45.25);
+        let mut units = or_kobra_at(WeaponKind::Siege.range() - 45.25).to_vec();
         let mut strategy = Strategy::new(1, OpponentKind::Competent);
         think_for(&mut strategy, &mut units, 60);
         assert!(units[1].deployed, "it sets up");
@@ -787,7 +906,7 @@ mod tests {
     #[test]
     fn those_at_home_go_after_an_intruder_they_can_catch_and_let_a_faster_one_go() {
         for (intruder, chased) in [(Role::HkDevastator, true), (Role::AtTrike, false)] {
-            let mut units = or_kobra_at(452.5);
+            let mut units = or_kobra_at(452.5).to_vec();
             units[1].role = Role::AtMongoose;
             units[2].kind = UnitKind::Vehicle;
             units[2].role = intruder;
@@ -803,7 +922,7 @@ mod tests {
 
     #[test]
     fn what_a_script_holds_to_its_orders_is_neither_rallied_nor_sent_after_intruders() {
-        let mut units = or_kobra_at(452.5);
+        let mut units = or_kobra_at(452.5).to_vec();
         units[1].role = Role::AtMongoose;
         units[1].x += 2000.0;
         units[2].x += 2000.0;
@@ -953,6 +1072,44 @@ mod tests {
     }
 
     #[test]
+    fn now_and_then_apcs_full_of_engineers_raid_an_enemy_building_and_take_it() {
+        let teams = Relations::of_teams(&TEAMS);
+        let terrain = crate::battlefield::terrain(0);
+        let [base, _, mut windtrap] = or_kobra_at(2500.0);
+        (windtrap.kind, windtrap.role, windtrap.owner) = (UnitKind::Building, Role::Windtrap, 0);
+        let mut units = vec![base, windtrap];
+        let mut strategy = Strategy::new(1, OpponentKind::Defensive);
+        strategy.first_attack_in = 0.0;
+        let rally = strategy.rally(&units, &teams).unwrap();
+        let mut at_rally = |id: u32, kind: UnitKind, role: Role, weapon: WeaponKind| {
+            let mut unit = Unit::for_test(rally.0 + id as f32 * 20.0, rally.1, kind);
+            (unit.id, unit.owner, unit.role, unit.weapon) = (id, 1, role, weapon);
+            unit.destination = (unit.x, unit.z);
+            units.push(unit);
+        };
+        at_rally(10, UnitKind::Vehicle, Role::AtApc, WeaponKind::Bullet);
+        at_rally(11, UnitKind::Vehicle, Role::AtApc, WeaponKind::Bullet);
+        for id in 20..26 {
+            at_rally(id, UnitKind::Infantry, Role::Engineer, WeaponKind::Pistol);
+        }
+        let mut raided = false;
+        for _ in 0..900 {
+            strategy.think(&mut units, terrain, &teams, &[], THINK_SECONDS);
+            raided |= !strategy.raids.is_empty();
+            for _ in 0..20 {
+                units::advance(&mut units, terrain, &teams, THINK_SECONDS / 20.0);
+                units::board_apcs(&mut units);
+                units::enter_buildings(&mut units, &teams);
+            }
+            if units[1].owner == 1 {
+                break;
+            }
+        }
+        assert!(raided, "they went by APC");
+        assert_eq!(units[1].owner, 1, "and took the windtrap");
+    }
+
+    #[test]
     fn a_computer_side_builds_and_upgrades_only_what_its_tech_level_has_brought() {
         // A yard with a windtrap, barracks and refinery up: next, its factory.
         let base = [Role::Mcv, Role::Windtrap, Role::Barracks, Role::Refinery];
@@ -1033,7 +1190,7 @@ mod tests {
 
     #[test]
     fn a_kobra_with_nobody_in_reach_stays_on_its_tracks() {
-        let mut units = or_kobra_at(WeaponKind::Siege.range() + 45.25);
+        let mut units = or_kobra_at(WeaponKind::Siege.range() + 45.25).to_vec();
         let mut strategy = Strategy::new(1, OpponentKind::Competent);
         think_for(&mut strategy, &mut units, 60);
         assert!(!units[1].deployed);
@@ -1041,7 +1198,7 @@ mod tests {
 
     #[test]
     fn a_deployed_kobra_takes_no_marching_orders() {
-        let mut units = or_kobra_at(WeaponKind::Siege.range() - 45.25);
+        let mut units = or_kobra_at(WeaponKind::Siege.range() - 45.25).to_vec();
         units::switch_deployed(&mut units[1]);
         let stays = units[1].destination;
         let mut strategy = Strategy::new(1, OpponentKind::Competent);

@@ -416,7 +416,7 @@ const OPPONENT_ECONOMY: [(Role, usize); 3] = [
 const OPPONENT_MCVS: usize = 2;
 /// What opponents build, one at random whenever they get to. They leave out what only helps
 /// others, since they have no plan for it yet.
-const OPPONENT_BUILDS: [Role; 28] = [
+const OPPONENT_BUILDS: [Role; 29] = [
     Role::AtInfantry,
     Role::AtSniper,
     Role::AtKindjal,
@@ -426,6 +426,7 @@ const OPPONENT_BUILDS: [Role; 28] = [
     Role::OrChemical,
     Role::OrMortar,
     Role::OrSaboteur,
+    Role::Engineer,
     Role::AtTrike,
     Role::AtMongoose,
     Role::AtMinotaurus,
@@ -20833,9 +20834,11 @@ mod tests {
             0,
             "not while a frigate is coming"
         );
-        // Kept standing against the enemy's attacks while the frigate comes.
+        // Kept standing against the enemy's attacks while the frigate comes, and its engineers.
         let run = |game: &mut Game, seconds: f32| {
             for _ in 0..(seconds * 10.0).round() as usize {
+                game.units
+                    .retain(|u| u.owner == 0 || u.role != Role::Engineer);
                 game.update(0.1);
                 for starport in game.units.iter_mut().filter(|u| u.role == Role::Starport) {
                     starport.health = starport.max_health();

@@ -3878,7 +3878,10 @@ impl Game {
                     || (s.can_project(u) && units::are_enemies(&self.teams, s.owner, u.owner))
             })
         };
-        let (chosen, distance) = self.unit_near_cursor(able)?;
+        // What is nobody's is fired at only with Control held, as GAME.EXE's side 15, neutral
+        // to all, is (0x4ba100). A sandworm is everyone's enemy.
+        let is_offered = |u: &Unit| u.owner != units::NEUTRAL || u.role == Role::SurfaceWorm;
+        let (chosen, distance) = self.unit_near_cursor(|u| is_offered(u) && able(u))?;
         let own = self.unit_near_cursor(Unit::is_selectable);
         own.is_none_or(|(own_unit, own_distance)| own_unit == chosen || distance < own_distance)
             .then_some(chosen)
@@ -16917,6 +16920,38 @@ mod tests {
                 })
             })
             .expect("somewhere to build")
+    }
+
+    #[test]
+    fn what_is_nobodys_is_attacked_only_with_control_held() {
+        for prop in [units::Prop::HungFigure, units::Prop::Barrel] {
+            let mut game = in_battle();
+            let (x, y) = clear_spot_on_screen();
+            let spot = game.view().ground_at(x, y).unwrap();
+            let terrain = battlefield::terrain(game.battle_map);
+            let side = (units::NEUTRAL, TeamColor::Yellow);
+            let thing = units::new_building(terrain, spot, Role::Prop(prop), side, 7_000);
+            game.units.push(thing);
+            select_first_group(&mut game);
+            let (x, y) = game
+                .view()
+                .project(thing.x, thing.pick_height(), thing.z)
+                .unwrap();
+            let is_after_it = |u: &Unit| {
+                u.target
+                    .is_some_and(|target| target == units::Target::Unit(thing.id))
+            };
+
+            game.handle(Event::MouseMove(x, y));
+            assert!(!game.cursor_means_attack(), "{prop:?}, plainly");
+            click_at(&mut game, x, y);
+            assert!(!game.units.iter().any(is_after_it), "{prop:?}, plainly");
+
+            game.handle(Event::Control(true));
+            assert!(game.cursor_means_attack(), "{prop:?}, with Control");
+            click_at(&mut game, x, y);
+            assert!(game.units.iter().any(is_after_it), "{prop:?}, with Control");
+        }
     }
 
     #[test]

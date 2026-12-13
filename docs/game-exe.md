@@ -65,7 +65,7 @@ finding the local address.
 | Jump | Table | Cases | What it switches on | Mapped |
 | --- | --- | --- | --- | --- |
 | `0xf0025` | `0xf4a00` | 178 | Mission-script function number | Each case, in [tok-format.md](tok-format.md) and TASK-140 to TASK-149's subtasks |
-| `0x127040` | `0x128ea4` | 265 (keys 47–311) | Rules.txt keyword, in `CWorldAttrib::GameObjectAttributes`: its key number less 47; the bullet and warhead keys go to the default, being read by `BulletAttributes` | Case per key, not yet what each stores |
+| `0x127040` | `0x128ea4` | 265 (keys 47–311) | Rules.txt keyword, in `CWorldAttrib::GameObjectAttributes`: its key number less 47 (numbered from `0x20f73c`, see below); the bullet and warhead keys go to the default, being read by `BulletAttributes` | Case per key, not yet what each stores |
 | `0x129387` | `0x129bb4` | 89 | Rules.txt keyword, in `CWorldAttrib::GeneralAttributes` | No |
 | `0x1277ff` | `0x1292c8`, by the bytes at `0x1292e0` | 6 | A letter of an `Occupy` row, `B` to `s`, either case (read from `0x1277b4` to `0x1279bf`) | Yes: see below |
 | `0xc55f1` | `0xc6cc4` | 51 | An order in the order queue (`ProcessOrder, Invalid Order: %d`): every command a player or the AI gives, superweapons among them | No |
@@ -180,16 +180,40 @@ the planes (`0x485bxx`, `0x434xxx`) is not traced yet.
 
 ## Who a starport offers
 
-The rules' keys are a table of 349 names, 200 bytes each, from `0x20e3b4`; a key's number is
-its place there, and `GameObjectAttributes` switches on it less 47 (`0x127040`). `Starportable`
-is key 154: its case (`0x127dbd`) keeps it in byte `+0x389` of the kind's attributes, and
-`House` (key 148, `0x127e3f`) in byte `+0x381`. The defaults set before a kind's section is
-read (`0x125965`) make `Starportable` true, so every kind is starportable unless its rules say
-otherwise: the house's starport has to choose among them by more than that. The one reader of
-`+0x389` is a getter at `0x41520` in the units' virtual tables (slot `0x34`); the starport's
-entries for each kind and side are filled at `0x13d79e`, and the checks of what a side may
-make or order, the house byte among them, are at `0x13cb80` and `0x13d840`. Not yet traced
-through: which of those the starport's offers go by.
+The rules' keys are a table of 349 names, 200 bytes each, from `0x20e3b4`, but the parsers
+number them from the 26th, `0x20f73c` (`0x126fcd`): a key's number is its place in the whole
+table less 25. `GameObjectAttributes` switches on that number less 47 (`0x127040`), so its
+first case is `Health`, the table's 73rd name. (An earlier reading here left out the 25 and so
+named the wrong fields.) `Starportable` is number 129: its case (`0x12732b`) keeps it in byte
+`+0x3c4` of the kind's attributes, read in the starport's code at `0x13beb4`, `0x13bf21` and
+`0x13c712`. Others: `Dockable` `+0x381`, `Selectable` `+0x386`, `Projectable` `+0x387`,
+`CanDie` `+0x388`, `CanBeDeviated` `+0x389`, `CanBeEngineered` `+0x38b`. The starport's entries
+for each kind and side are filled at `0x13d79e`, and the checks of what a side may make or
+order are at `0x13cb80` and `0x13d840`. Not yet traced through: which of those the starport's
+offers go by.
+
+## What the cursor does over a thing
+
+The battlefield's hover code (`0xbb0e0` to `0xbba09`) finds what the cursor is on, puts up its
+name (`0xbd640`) and chooses what a click would do (`0xb9cd0`), kept at `+0x198`; `0xbd0d0`
+turns that into a cursor, kept at `0x812df0` in memory.
+
+- **Picking.** Every node of a thing's model is named `~` and its handle in hex (`0xfafc0`), and
+  the ray's nearest node so named is the thing (`0x1771f0`). Nothing is left out by its kind.
+- **Modifiers.** Shift, Ctrl and Alt are bits 1, 2 and 4 (`0xd7892`), read at `0x812e1c` in
+  memory: add to the selection, force an attack, force a move.
+- **Attacking.** `0xba100`: with Ctrl, the attack is offered on anything the selected units'
+  weapons can hit; without it only if `0x197750` says the player's side and the thing's are
+  enemies (a relation of 1; 2 is neutral, and 3 reads as 0). No rules key has a part in it.
+- **Whose things are.** `0xe658a` makes side 14 an enemy of all and side 15, the scripts'
+  `GetNeutralSide` (`0x68710`), neutral to all. A map's things go to the player, an enemy or
+  side 14 by their owner figure 0, 1 or 3, and to side 15 by any other (`0xe65c1`). So the
+  gallows, barrels, trees, wrecks, houses and a map's frigates of side 15 need Ctrl.
+- **Names.** The name is the kind's entry in `ObjectTips` of the disc's string tables
+  (`0x146430`); a kind with none shows nothing. The gallows ("Gallows") and the three houses'
+  frigates have entries. Of the rules' kinds only these have none: `GPSFXLavasmoke`,
+  `GPSFXLavasmokeNL`, `GPSFXGreensmoke`, `GPSFXGreensmokeNL`, `INGUCyclopseHouse`, `CubScout`,
+  `INYakHauder`, `GUWormCatcher`, `FakeHarvester`, `SmallWorm`, `SurfaceWorm`, `BigWorm`.
 
 ## How pictures are blended
 

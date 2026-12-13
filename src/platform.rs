@@ -1,6 +1,7 @@
 //! Safe wrapper over the C shim. Mirrors `shim/oe_shim.h`; the same code serves every OS.
 
-use std::ffi::CString;
+use std::ffi::{CString, c_char, c_void};
+use std::ptr::NonNull;
 
 /// A corner of a triangle, its color already multiplied by its alpha. The backends blend it
 /// over what is there by adding its color to what its alpha leaves showing. One with a picture
@@ -435,6 +436,141 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn oe_tls_listen(fingerprint: *mut u8, port: *mut u16) -> *mut c_void;
+    fn oe_tls_accept(listener: *mut c_void) -> *mut c_void;
+    fn oe_tls_stop(listener: *mut c_void);
+    fn oe_tls_connect(host: *const c_char, port: u16, fingerprint: *const u8) -> *mut c_void;
+    fn oe_tls_state(link: *mut c_void) -> i32;
+    fn oe_tls_send(link: *mut c_void, bytes: *const u8, length: u32);
+    fn oe_tls_receive(link: *mut c_void, into: *mut u8, most: u32) -> u32;
+    fn oe_tls_close(link: *mut c_void);
+}
+
+/// No link can be made on the other systems yet: no listener starts and no one connects, so
+/// the rest of these are never reached.
+#[cfg(not(target_os = "macos"))]
+mod no_tls {
+    use std::ffi::{c_char, c_void};
+    pub unsafe fn oe_tls_listen(_: *mut u8, _: *mut u16) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn oe_tls_accept(_: *mut c_void) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn oe_tls_stop(_: *mut c_void) {}
+    pub unsafe fn oe_tls_connect(_: *const c_char, _: u16, _: *const u8) -> *mut c_void {
+        std::ptr::null_mut()
+    }
+    pub unsafe fn oe_tls_state(_: *mut c_void) -> i32 {
+        -1
+    }
+    pub unsafe fn oe_tls_send(_: *mut c_void, _: *const u8, _: u32) {}
+    pub unsafe fn oe_tls_receive(_: *mut c_void, _: *mut u8, _: u32) -> u32 {
+        0
+    }
+    pub unsafe fn oe_tls_close(_: *mut c_void) {}
+}
+#[cfg(not(target_os = "macos"))]
+use no_tls::*;
+
+/// The SHA-256 of the certificate a listener shows, which tells it from any other.
+pub type Fingerprint = [u8; 32];
+
+/// Takes in links from other copies of the game, encrypted with TLS by the system's library.
+#[derive(Debug)]
+pub struct TlsListener {
+    raw: NonNull<c_void>,
+    pub fingerprint: Fingerprint,
+    pub port: u16,
+}
+
+impl TlsListener {
+    /// Listens on a port the system picks, under a certificate made for it alone.
+    pub fn open() -> Option<Self> {
+        let (mut fingerprint, mut port) = ([0; 32], 0);
+        // SAFETY: both point at room for what is written into them.
+        let raw = unsafe { oe_tls_listen(fingerprint.as_mut_ptr(), &mut port) };
+        NonNull::new(raw).map(|raw| TlsListener {
+            raw,
+            fingerprint,
+            port,
+        })
+    }
+
+    /// The next link that has come in, if one has.
+    pub fn accept(&self) -> Option<TlsLink> {
+        // SAFETY: the listener lives until it is dropped.
+        NonNull::new(unsafe { oe_tls_accept(self.raw.as_ptr()) }).map(TlsLink)
+    }
+}
+
+impl Drop for TlsListener {
+    fn drop(&mut self) {
+        // SAFETY: the listener was made by `oe_tls_listen` and is not used again.
+        unsafe { oe_tls_stop(self.raw.as_ptr()) };
+    }
+}
+
+/// How far a link has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TlsState {
+    Opening,
+    Open,
+    Over,
+}
+
+/// One end of an encrypted link between two copies of the game. Nothing it does waits.
+#[derive(Debug)]
+pub struct TlsLink(NonNull<c_void>);
+
+impl TlsLink {
+    /// Begins a link to the listener with this fingerprint, and to no other.
+    pub fn connect(host: &str, port: u16, fingerprint: &Fingerprint) -> Option<Self> {
+        let host = CString::new(host).ok()?;
+        // SAFETY: the host is a C string and the fingerprint 32 bytes, both copied.
+        let raw = unsafe { oe_tls_connect(host.as_ptr(), port, fingerprint.as_ptr()) };
+        NonNull::new(raw).map(TlsLink)
+    }
+
+    pub fn state(&self) -> TlsState {
+        // SAFETY: the link lives until it is dropped, here and below.
+        match unsafe { oe_tls_state(self.0.as_ptr()) } {
+            0 => TlsState::Opening,
+            1 => TlsState::Open,
+            _ => TlsState::Over,
+        }
+    }
+
+    /// Sends these bytes, once the link is open if it is not yet.
+    pub fn send(&self, bytes: &[u8]) {
+        // SAFETY: the bytes are copied before it returns.
+        unsafe { oe_tls_send(self.0.as_ptr(), bytes.as_ptr(), bytes.len() as u32) };
+    }
+
+    /// Adds what has come in since last asked to `into`.
+    pub fn receive(&self, into: &mut Vec<u8>) {
+        let mut piece = [0; 4096];
+        loop {
+            // SAFETY: the piece has room for as many bytes as it is said to.
+            let taken =
+                unsafe { oe_tls_receive(self.0.as_ptr(), piece.as_mut_ptr(), piece.len() as u32) };
+            if taken == 0 {
+                return;
+            }
+            into.extend_from_slice(&piece[..taken as usize]);
+        }
+    }
+}
+
+impl Drop for TlsLink {
+    fn drop(&mut self) {
+        // SAFETY: the link is not used again.
+        unsafe { oe_tls_close(self.0.as_ptr()) };
+    }
+}
+
 /// The letters of the characters `' '` to `'~'` in the system's monospace font, as
 /// `system_mono_letters` draws them.
 pub struct MonoLetters {
@@ -804,6 +940,63 @@ impl Drop for Platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Waits for something the network brings, as the game does a frame at a time.
+    fn wait_for(mut done: impl FnMut() -> bool) -> bool {
+        (0..500).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            done()
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_encrypted_link_carries_bytes_both_ways_and_only_to_the_listener_meant() {
+        let host = TlsListener::open().unwrap();
+        let guest = TlsLink::connect("127.0.0.1", host.port, &host.fingerprint).unwrap();
+        // Sent before it is open, it goes once it is.
+        guest.send(b"hello");
+        let mut accepted = None;
+        assert!(wait_for(|| {
+            accepted = host.accept();
+            accepted.is_some()
+        }));
+        let accepted = accepted.unwrap();
+        let mut heard = Vec::new();
+        assert!(wait_for(|| {
+            accepted.receive(&mut heard);
+            heard == b"hello"
+        }));
+        // More than is taken in at once comes whole and in order.
+        let long: Vec<u8> = (0..3_000_000_u32).map(|n| (n % 251) as u8).collect();
+        accepted.send(&long);
+        let mut heard = Vec::new();
+        assert!(wait_for(|| {
+            guest.receive(&mut heard);
+            heard.len() >= long.len()
+        }));
+        assert!(heard == long);
+        assert_eq!(
+            (guest.state(), accepted.state()),
+            (TlsState::Open, TlsState::Open)
+        );
+        drop(accepted);
+        assert!(wait_for(|| guest.state() == TlsState::Over));
+
+        let mut other = host.fingerprint;
+        other[0] ^= 1;
+        let stranger = TlsLink::connect("127.0.0.1", host.port, &other).unwrap();
+        assert!(wait_for(|| stranger.state() == TlsState::Over));
+        // Nor does a listener take in who does not speak TLS.
+        let plain = std::net::TcpStream::connect(("127.0.0.1", host.port)).unwrap();
+        std::io::Write::write_all(&mut &plain, b"GET / HTTP/1.0\r\n\r\n").unwrap();
+        let mut came = Vec::new();
+        assert!(wait_for(|| {
+            came.extend(host.accept());
+            came.last()
+                .is_some_and(|link| link.state() == TlsState::Over)
+        }));
+    }
 
     #[test]
     fn a_flattened_frame_places_the_world_under_the_rest() {

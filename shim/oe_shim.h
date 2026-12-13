@@ -219,4 +219,24 @@ void oe_shutdown(void);
 int32_t oe_mono_letters(int32_t cell_w, int32_t cell_h, uint8_t *coverage, int32_t *line,
                         int32_t *capital, float *left, float *advance);
 
+/* Links between two copies of the game, encrypted by the system's own library: TLS 1.3 over
+ * TCP. None of these waits for the network but oe_tls_listen, a moment. macOS only so far. */
+
+/* Listens on a port of the system's choosing, put into `port`, under a certificate made for
+ * it, whose SHA-256 goes into `fingerprint`. NULL if it cannot. */
+void *oe_tls_listen(uint8_t fingerprint[32], uint16_t *port);
+/* The next link that has come in since last asked, still to be opened, or NULL. */
+void *oe_tls_accept(void *listener);
+void oe_tls_stop(void *listener);
+/* Begins a link to a listener whose certificate has this fingerprint, and no other. */
+void *oe_tls_connect(const char *host, uint16_t port, const uint8_t fingerprint[32]);
+/* 0 while a link is being opened, 1 while it is open, -1 once it is over. */
+int32_t oe_tls_state(void *link);
+/* Sends bytes, once the link is open if it is not yet. */
+void oe_tls_send(void *link, const uint8_t *bytes, uint32_t length);
+/* Takes up to `most` of the bytes that have come in, and says how many. */
+uint32_t oe_tls_receive(void *link, uint8_t *into, uint32_t most);
+/* Ends a link, what was sent on it going out first, and lets go of it. */
+void oe_tls_close(void *link);
+
 #endif

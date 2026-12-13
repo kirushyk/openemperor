@@ -33,29 +33,27 @@ fn main() {
 
 fn build_macos(out: &Path) {
     embed_shaders(out);
-    let obj = out.join("macos_metal.o");
     let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
         "aarch64" => "arm64",
         _ => "x86_64",
     };
-    run(Command::new("clang")
-        .args([
-            "-c",
-            "shim/macos_metal.m",
-            "-fobjc-arc",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-        ])
-        .args(["-arch", arch, "-mmacosx-version-min=11.0", "-Ishim", "-I"])
-        .arg(out)
-        .arg("-o")
-        .arg(&obj));
+    let objects = ["macos_metal", "macos_tls"].map(|name| {
+        let obj = out.join(format!("{name}.o"));
+        run(Command::new("clang")
+            .arg("-c")
+            .arg(format!("shim/{name}.m"))
+            .args(["-fobjc-arc", "-O2", "-Wall", "-Wextra"])
+            .args(["-arch", arch, "-mmacosx-version-min=12.0", "-Ishim", "-I"])
+            .arg(out)
+            .arg("-o")
+            .arg(&obj));
+        obj
+    });
     let movie = out.join("movie_ffmpeg.o");
     let ffmpeg = ffmpeg_flags();
     run(Command::new("clang")
         .args(["-c", "shim/movie_ffmpeg.c", "-O2", "-Wall", "-Wextra"])
-        .args(["-arch", arch, "-mmacosx-version-min=11.0", "-Ishim"])
+        .args(["-arch", arch, "-mmacosx-version-min=12.0", "-Ishim"])
         .args(ffmpeg.iter().filter(|flag| flag.starts_with("-I")))
         .arg("-o")
         .arg(&movie));
@@ -69,7 +67,7 @@ fn build_macos(out: &Path) {
     run(Command::new("ar")
         .arg("crs")
         .arg(out.join("liboeshim.a"))
-        .arg(&obj)
+        .args(&objects)
         .arg(&movie));
     for framework in [
         "Cocoa",
@@ -78,6 +76,8 @@ fn build_macos(out: &Path) {
         "CoreGraphics",
         "CoreText",
         "AudioToolbox",
+        "Network",
+        "Security",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }

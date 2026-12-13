@@ -274,6 +274,8 @@ pub const SOMEONE_SIDE: i32 = -1;
 const NEAR_TO_POINT: f32 = 5.0;
 /// How near a building of a side's base a thing must stand to be near it, in squares.
 const NEAR_TO_BASE: f32 = 7.0;
+/// What `GET_SECOND_PLAYER_SIDE` is while two play a campaign together.
+pub const SECOND_SIDE: i32 = 14;
 /// What `GET_NEUTRAL_SIDE` is: the last of sixteen.
 pub const NEUTRAL_SIDE: i32 = 15;
 
@@ -499,6 +501,10 @@ pub trait Battle {
     fn sell(&mut self, _thing: Option<u32>) {}
     /// Destroys everything of a side, or of every side.
     fn nuke(&mut self, _side: Option<i32>) {}
+    /// Whether two play it together, the second having the side `SECOND_SIDE`.
+    fn has_second_player(&self) -> bool {
+        false
+    }
     /// Sets the share, in hundredths, of what a side's reinforcements are worth from now on.
     fn set_reinforcements(&mut self, _side: i32, _share: i32) {}
     /// Brings a new thing of a side's into an APC.
@@ -752,7 +758,9 @@ impl Script {
                         let drawn = (battle.random() & i32::MAX as u32) as i32;
                         Value::Number(drawn.checked_rem(number(0)).unwrap_or(0))
                     }
-                    Piece::Function(MULTIPLAYER) => Value::Number(0),
+                    Piece::Function(MULTIPLAYER) => {
+                        Value::Number(i32::from(battle.has_second_player()))
+                    }
                     Piece::Function(GET_UNUSED_BASE_POINT) => place(battle.enemy_base()),
                     Piece::Function(GET_SIDE_BASE_POINT) => place(battle.base(number(0))),
                     Piece::Function(GET_ENTRANCE_POINT) => {
@@ -775,6 +783,9 @@ impl Script {
                         place(entrance(battle, at(0).place(), Farthest))
                     }
                     Piece::Function(GET_SCRIPT_POINT) => place(battle.script_point(number(0))),
+                    Piece::Function(GET_SECOND_PLAYER_SIDE) if battle.has_second_player() => {
+                        Value::Number(SECOND_SIDE)
+                    }
                     Piece::Function(GET_PLAYER_SIDE | GET_SECOND_PLAYER_SIDE) => Value::Number(0),
                     Piece::Function(CREATE_SIDE) => Value::Number(battle.new_side()),
                     Piece::Function(NEW_OBJECT) => match kind(1) {

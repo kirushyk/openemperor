@@ -653,6 +653,29 @@ pub enum Order {
     Retreat,
 }
 
+/// What is done between a campaign's battles that bears on it: for two who play it together
+/// the same, in the same order. Each names what it is about, to be let go if the other was
+/// quicker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    /// Picks a territory of the map.
+    Pick(usize),
+    /// Goes to the briefing of a battle, back from it, and into the battle.
+    Brief(Mission),
+    Back,
+    Accept(Mission),
+    /// Lets this territory under attack go.
+    GiveUp(usize),
+    TakeSide(Side),
+}
+
+/// Who owns the second player's things in a campaign two play together, after the first and
+/// their enemy.
+const SECOND_PLAYER: usize = 2;
+/// How far from the first player's start the second's is, across the map: our own, clear of
+/// the first's starting units.
+const SECOND_START_APART: f32 = 320.0;
+
 /// What a person has under way that `Game` keeps for the one being seen to: their building and
 /// wall, their starport's market and frigate, and their units' routes.
 #[derive(Clone, Debug)]
@@ -1299,6 +1322,7 @@ pub enum Action {
     PickGame(usize),
     JoinGame,
     HostGame,
+    HostCampaign,
     /// A row of the load and save screen's list, by its place among those shown.
     SavedGame(usize),
     /// Scrolls that list a row up, or down.
@@ -2264,6 +2288,44 @@ const ENEMY_BASE_POINT: &str = battlefield::PRIMARY_BASE;
 /// What the rules' name of a construction yard ends with: an MCV dug in.
 const CONSTRUCTION_YARD: &str = "ConYard";
 
+/// Has a camera do what a mission's script asks of it, and stay on what it is to follow.
+fn film(camera: &mut Camera, following: &mut Option<u32>, shot: mission::Shot) {
+    let seconds = |updates: i32| updates as f32 / SCRIPT_UPDATES_PER_SECOND;
+    match shot {
+        mission::Shot::Keep => camera.keep(),
+        mission::Shot::LookAt((x, z)) => camera.look_at(x, z),
+        mission::Shot::GlideTo(to, updates) => camera.glide_to(to, seconds(updates)),
+        mission::Shot::ScrollTo(to, updates) => camera.scroll_to(to, seconds(updates)),
+        mission::Shot::ZoomTo(percent, updates) => {
+            camera.zoom_to(percent as f32 / 100.0, seconds(updates))
+        }
+        mission::Shot::Circle(degrees, way) => {
+            let way = if way == 2 { -1.0 } else { 1.0 };
+            let per_second = degrees as f32 * SCRIPT_UPDATES_PER_SECOND;
+            camera.circle(way * per_second.to_radians());
+        }
+        mission::Shot::StopCircling => camera.circle(0.0),
+        mission::Shot::GlideBack(updates) => camera.glide_back(seconds(updates)),
+        mission::Shot::Follow(thing) => *following = Some(thing),
+        mission::Shot::StopFollowing => *following = None,
+    }
+}
+
+/// Whether a script's side is one a person plays, whose things are told by their owner.
+fn is_players(side: i32) -> bool {
+    matches!(side, 0 | mission::SECOND_SIDE)
+}
+
+/// The side that stands for everyone who plays, for that of either.
+fn all_players(side: i32) -> i32 {
+    if is_players(side) { 0 } else { side }
+}
+
+/// Where the second of two players starts, beside the first.
+fn beside((x, z): (f32, f32)) -> (f32, f32) {
+    (x - SECOND_START_APART, z)
+}
+
 /// A battle as its mission's script sees it: its sides are 0 for the player, then each one it
 /// makes, all of them the player's enemy.
 impl mission::Battle for Game {
@@ -2285,7 +2347,14 @@ impl mission::Battle for Game {
         self.script_sides
     }
 
+    fn has_second_player(&self) -> bool {
+        self.is_for_two()
+    }
+
     fn base(&self, side: i32) -> (f32, f32) {
+        if side == mission::SECOND_SIDE {
+            return beside(self.base(0));
+        }
         if side == 0
             && let Some(start) = self.side_starts[0]
         {
@@ -2578,6 +2647,13 @@ impl mission::Battle for Game {
 
     fn beaten(&self, side: i32) -> bool {
         self.side_owner(side).is_some_and(|(owner, _)| {
+            if side == 0 && self.is_for_two() {
+                return self
+                    .teams
+                    .people()
+                    .iter()
+                    .all(|&owner| self.is_defeated(owner));
+            }
             !self.units.iter().any(|u| {
                 u.alive && u.owner == owner && u.role.counts_for_losing() && !u.is_replica()
             })
@@ -2585,29 +2661,32 @@ impl mission::Battle for Game {
     }
 
     fn set_reinforcements(&mut self, side: i32, share: i32) {
-        let owner = self.side_owner(side).map(|(owner, _)| owner);
-        if let Some(reinforcements) = owner.and_then(|o| self.reinforcements.get_mut(o)) {
-            reinforcements.share = share;
+        for owner in self.owners_of_side(side) {
+            if let Some(reinforcements) = self.reinforcements.get_mut(owner) {
+                reinforcements.share = share;
+            }
         }
     }
 
     fn pay(&mut self, side: i32, money: i32) {
-        if let Some(held) = self.money_of(side) {
-            *held += money;
+        for owner in self.owners_of_side(side) {
+            if let Some(held) = self.money.get_mut(owner) {
+                *held += money;
+            }
         }
     }
 
     fn cash(&self, side: i32) -> i32 {
-        let owner = self.side_owner(side).map(|(owner, _)| owner);
-        owner
-            .and_then(|owner| self.money.get(owner))
-            .copied()
-            .unwrap_or(0)
+        let owners = self.owners_of_side(side);
+        let held = owners.iter().filter_map(|&owner| self.money.get(owner));
+        held.copied().max().unwrap_or(0)
     }
 
     fn set_cash(&mut self, side: i32, money: i32) {
-        if let Some(held) = self.money_of(side) {
-            *held = money;
+        for owner in self.owners_of_side(side) {
+            if let Some(held) = self.money.get_mut(owner) {
+                *held = money;
+            }
         }
     }
 
@@ -2796,31 +2875,15 @@ impl mission::Battle for Game {
     }
 
     fn camera(&mut self, lens: mission::Lens, shot: mission::Shot) {
-        let seconds = |updates: i32| updates as f32 / SCRIPT_UPDATES_PER_SECOND;
-        let (camera, following) = match lens {
-            mission::Lens::Main => (&mut self.camera, &mut self.following),
+        match lens {
+            mission::Lens::Main => {
+                film(&mut self.camera, &mut self.following, shot);
+                film(&mut self.script_camera, &mut None, shot);
+            }
             mission::Lens::Pip => {
                 let pip = self.open_pip();
-                (&mut pip.camera, &mut pip.following)
+                film(&mut pip.camera, &mut pip.following, shot);
             }
-        };
-        match shot {
-            mission::Shot::Keep => camera.keep(),
-            mission::Shot::LookAt((x, z)) => camera.look_at(x, z),
-            mission::Shot::GlideTo(to, updates) => camera.glide_to(to, seconds(updates)),
-            mission::Shot::ScrollTo(to, updates) => camera.scroll_to(to, seconds(updates)),
-            mission::Shot::ZoomTo(percent, updates) => {
-                camera.zoom_to(percent as f32 / 100.0, seconds(updates))
-            }
-            mission::Shot::Circle(degrees, way) => {
-                let way = if way == 2 { -1.0 } else { 1.0 };
-                let per_second = degrees as f32 * SCRIPT_UPDATES_PER_SECOND;
-                camera.circle(way * per_second.to_radians());
-            }
-            mission::Shot::StopCircling => camera.circle(0.0),
-            mission::Shot::GlideBack(updates) => camera.glide_back(seconds(updates)),
-            mission::Shot::Follow(thing) => *following = Some(thing),
-            mission::Shot::StopFollowing => *following = None,
         }
     }
 
@@ -2831,6 +2894,11 @@ impl mission::Battle for Game {
                 Some(pip) => &pip.camera,
                 None => return false,
             },
+        };
+        // What one of two players does with theirs is not the script's to go by.
+        let camera = match lens {
+            mission::Lens::Main if self.is_for_two() => &self.script_camera,
+            _ => camera,
         };
         match doing {
             mission::Doing::Panning => camera.is_panning(),
@@ -2920,7 +2988,7 @@ impl mission::Battle for Game {
     }
 
     fn sees(&self, seen: i32, by: i32) -> bool {
-        self.in_sight_of(by, |u| self.script_side(u) == Some(seen))
+        self.in_sight_of(by, |u| self.script_side(u) == Some(all_players(seen)))
     }
 
     /// A construction yard is an MCV dug in, and an MCV one that is not, as in `count`.
@@ -3002,8 +3070,13 @@ impl mission::Battle for Game {
     }
 
     fn relate(&mut self, a: i32, b: i32, stance: units::Stance) {
-        if let (Some((a, _)), Some((b, _))) = (self.side_owner(a), self.side_owner(b)) {
-            self.teams.set(a, b, stance);
+        for a in self.owners_of_side(a) {
+            for b in self.owners_of_side(b) {
+                // The two who play stay allies.
+                if !(self.teams.is_played(a) && self.teams.is_played(b)) {
+                    self.teams.set(a, b, stance);
+                }
+            }
         }
     }
 }
@@ -3099,7 +3172,7 @@ impl Game {
             unit.selected = false;
         }
         self.script_side_of.retain(|(id, _)| !handed.contains(id));
-        if to != 0 {
+        if !is_players(to) {
             self.script_side_of
                 .extend(handed.iter().map(|&id| (id, to)));
         }
@@ -3109,7 +3182,7 @@ impl Game {
     fn in_sight_of(&self, by: i32, seen: impl Fn(&Unit) -> bool) -> bool {
         let alive = self.units.iter().filter(|u| u.alive);
         let seen: Vec<&Unit> = alive.clone().filter(|u| seen(u)).collect();
-        let mut lookers = alive.filter(|u| self.script_side(u) == Some(by));
+        let mut lookers = alive.filter(|u| self.script_side(u) == Some(all_players(by)));
         lookers.any(|looking| {
             seen.iter()
                 .any(|u| (u.x - looking.x).hypot(u.z - looking.z) <= looking.sight())
@@ -3195,7 +3268,7 @@ impl Game {
     /// player's own for the player's, and for anyone's what is no script side's nor nobody's.
     fn is_counted_for(&self, unit: &Unit, side: i32) -> bool {
         match side {
-            0 => self.teams.is_played(unit.owner),
+            0 | mission::SECOND_SIDE => self.is_of_side(unit, side),
             _ => {
                 self.script_side_of.contains(&(unit.id, side))
                     || side == mission::SOMEONE_SIDE
@@ -3209,6 +3282,8 @@ impl Game {
     fn is_of_side(&self, unit: &Unit, side: i32) -> bool {
         if side == 0 {
             self.teams.is_played(unit.owner)
+        } else if side == mission::SECOND_SIDE && self.is_for_two() {
+            unit.owner == SECOND_PLAYER
         } else {
             self.script_side_of.contains(&(unit.id, side))
         }
@@ -3266,7 +3341,8 @@ impl Game {
     /// A side is in the colour the script painted it, else its owner's.
     fn side_owner(&self, side: i32) -> Option<(usize, TeamColor)> {
         let owner = match side {
-            0 => 0,
+            0 => *self.teams.people().first()?,
+            mission::SECOND_SIDE if self.is_for_two() => SECOND_PLAYER,
             mission::SOMEONE_SIDE => 1,
             mission::NEUTRAL_SIDE => units::NEUTRAL,
             _ => *self.script_owners.get(usize::try_from(side - 1).ok()?)?,
@@ -3280,10 +3356,17 @@ impl Game {
         Some((owner, color))
     }
 
-    /// The money of a script's side's owner.
-    fn money_of(&mut self, side: i32) -> Option<&mut i32> {
-        let (owner, _) = self.side_owner(side)?;
-        self.money.get_mut(owner)
+    /// Everyone whose things are a script's side's: the player's side is both players' where
+    /// two play together.
+    fn owners_of_side(&self, side: i32) -> Vec<usize> {
+        match side {
+            0 => self.teams.people().to_vec(),
+            _ => self
+                .side_owner(side)
+                .map(|(owner, _)| owner)
+                .into_iter()
+                .collect(),
+        }
     }
 
     /// The script's side a thing is on, if the script put it down.
@@ -3291,7 +3374,7 @@ impl Game {
         self.script_side_of
             .iter()
             .find(|&&(id, _)| id == unit.id)
-            .map(|&(_, side)| side)
+            .map(|&(_, side)| all_players(side))
             .or(self.teams.is_played(unit.owner).then_some(0))
     }
 }
@@ -3390,6 +3473,12 @@ pub struct Game {
     /// Seconds not played yet of a battle with others, and the steps left of its turn.
     turn_seconds: f32,
     turn_steps: u32,
+    /// What has been done between the campaign's battles that this copy has not come to yet;
+    /// what stood as the last battle was decided; and the camera as its script alone moves
+    /// it, which is the same for both who play.
+    steps: std::collections::VecDeque<Step>,
+    standing: Option<Vec<campaign::Kept>>,
+    script_camera: Camera,
     /// Whether the disc's files that bear on a battle are read. One with others waits for it.
     pub files_read: bool,
     /// What the people other than `player` have under way, by their owners.
@@ -3507,7 +3596,7 @@ pub struct Game {
     home: (f32, f32),
     /// Where the player's side and the enemy's start a battle for a territory, as GAME.EXE
     /// places them; none in other battles, whose sides start on the map's places for bases.
-    side_starts: [Option<(f32, f32)>; 2],
+    side_starts: [Option<(f32, f32)>; 3],
     /// Each side's reinforcements in a battle for a territory, by owner; none in other battles.
     reinforcements: Vec<Reinforcements>,
     /// Each opponent's plan for its base and its army, in owner order from 1.
@@ -3647,6 +3736,9 @@ impl Game {
             lobby_notice: None,
             turn_seconds: 0.0,
             turn_steps: 0,
+            steps: Default::default(),
+            standing: None,
+            script_camera: Camera::centered_on((0.0, 0.0)),
             files_read: true,
             seats: Vec::new(),
             outcome: None,
@@ -3705,7 +3797,7 @@ impl Game {
             wall_plan: std::collections::VecDeque::new(),
             placing_press: None,
             home: (0.0, 0.0),
-            side_starts: [None; 2],
+            side_starts: [None; 3],
             reinforcements: Vec::new(),
             strategies: Vec::new(),
             combat: Combat::default(),
@@ -4546,8 +4638,13 @@ impl Game {
             .iter()
             .copied()
             .min_by(|a, b| distance(a).total_cmp(&distance(b)));
-        let (at, home) = if owner == 0 {
-            (start, self.home)
+        let (at, home) = if self.teams.is_played(owner) {
+            let home = if owner == self.player {
+                self.home
+            } else {
+                start
+            };
+            (start, if self.is_for_two() { start } else { home })
         } else {
             (nearest.unwrap_or(start), start)
         };
@@ -6049,6 +6146,7 @@ impl Game {
         };
         match (self.battle_kind, owner) {
             (_, 0) => player,
+            (BattleKind::Campaign, SECOND_PLAYER) if self.is_for_two() => player,
             (BattleKind::Skirmish, _) => self.skirmish.opponents[owner - 1].faction,
             (BattleKind::Campaign, _) => campaign_enemy().unwrap_or(player.next()),
             _ => player.next(),
@@ -6068,7 +6166,7 @@ impl Game {
         let mut strategy = Strategy::new(owner, kind);
         strategy.tech = self.tech();
         // The computer builds by the difficulty the player picked for a skirmish.
-        if self.battle_kind == BattleKind::Skirmish {
+        if self.battle_kind == BattleKind::Skirmish || self.is_for_two() {
             strategy.terms = units::BuildTerms::for_computer(self.skirmish.difficulty);
         }
         strategy
@@ -6090,7 +6188,7 @@ impl Game {
             // Each side in its house's colour.
             let color = house_color(self.faction.unwrap_or(Faction::Atreides));
             let enemy_color = house_color(self.faction_of(1));
-            return vec![
+            let mut rows = vec![
                 StatsRow {
                     name: setup.commander.clone(),
                     faction: self.faction,
@@ -6106,6 +6204,16 @@ impl Game {
                     money: self.money[1],
                 },
             ];
+            if self.is_for_two() {
+                rows.push(StatsRow {
+                    name: self.commanders[1].clone(),
+                    faction: self.faction,
+                    color,
+                    allies: [Ally::None; 2],
+                    money: self.money[SECOND_PLAYER],
+                });
+            }
+            return rows;
         }
         let mut rows = vec![StatsRow {
             name: setup.commander.clone(),
@@ -6259,7 +6367,9 @@ impl Game {
                 .iter()
                 .filter(|u| u.role.counts_for_losing() && !u.is_replica())
         };
-        let player_left = standing().any(|u| u.owner == self.player);
+        // Two allies win and lose together.
+        let player_left = standing()
+            .any(|u| u.owner == self.player || self.is_for_two() && self.teams.is_played(u.owner));
         let enemies_left =
             standing().any(|u| units::are_enemies(&self.teams, self.player, u.owner));
         if !player_left {
@@ -6277,7 +6387,7 @@ impl Game {
         self.outcome = Some(outcome);
         // The side that has won cheers: the player's on a victory, their enemies' on a defeat.
         // Among several who play, the battle may go on for the others, and nobody does.
-        if self.teams.people().len() == 1 {
+        if self.teams.people().len() == 1 || self.is_for_two() {
             let (teams, player) = (&self.teams, self.player);
             units::cheer(&mut self.units, |owner| {
                 let enemy = units::are_enemies(teams, player, owner);
@@ -6324,7 +6434,9 @@ impl Game {
     }
 
     fn show_battle_stats(&mut self) {
-        self.leave_session();
+        if self.battle_kind == BattleKind::Skirmish {
+            self.leave_session();
+        }
         self.in_battle = false;
         self.stats_open = false;
         self.set_screen(Screen::BattleStats);
@@ -6344,14 +6456,19 @@ impl Game {
             BattleKind::Campaign => {
                 let won = self.outcome == Some(Outcome::Victory);
                 let phase = self.campaign.as_ref().map(|campaign| campaign.phase);
-                let standing = self.standing_buildings();
+                let standing = self.standing.take();
+                let standing = standing.unwrap_or_else(|| self.standing_buildings());
+                self.briefing = None;
                 if let (Some(campaign), Some(mission)) = (&mut self.campaign, self.mission.take()) {
                     campaign.keep(mission, standing);
                     campaign.finish(mission, won);
                 }
                 self.picked = None;
                 // A chapter opening is saved, as the original saves it.
-                if self.campaign.as_ref().map(|campaign| campaign.phase) != phase {
+                // Two who play it together keep no saved games of it.
+                if self.session.is_none()
+                    && self.campaign.as_ref().map(|campaign| campaign.phase) != phase
+                {
                     self.autosave();
                 }
                 self.interlude = match (&self.campaign, phase) {
@@ -6571,7 +6688,9 @@ impl Game {
         self.start_battle(map, Some(house), BattleKind::Campaign);
         // The first mission's script gives the player what they start with, 10 000 credits.
         if mission == Mission::Start {
-            self.money[self.player] = 0;
+            for &owner in self.teams.people() {
+                self.money[owner] = 0;
+            }
             if let Some(lines) = campaign::start_script(house) {
                 self.start_script(lines);
             }
@@ -6590,13 +6709,16 @@ impl Game {
             if let Some(enemy) = enemy {
                 let terrain = battlefield::terrain(self.battle_map);
                 let near = kept.first().map(|kept| kept.at);
-                self.side_starts = [terrain.player_start(from), terrain.computer_start(near)];
-                self.add_starting_forces(tech, [house, enemy]);
+                let start = terrain.player_start(from);
+                self.side_starts = [start, terrain.computer_start(near), start.map(beside)];
+                self.add_starting_forces(tech, &[house, enemy, house]);
                 let tech = (tech + 1).min(MOST_TECH);
                 let from = reinforced_from.unwrap_or_default();
-                self.reinforcements = [house, enemy]
+                let from = [&from[0], &from[1], &from[0]];
+                self.reinforcements = [house, enemy, house]
                     .iter()
-                    .zip(&from)
+                    .zip(from)
+                    .take(self.money.len())
                     .map(|(&h, from)| Reinforcements::new(h, tech, from, &mut self.opponent_random))
                     .collect();
             }
@@ -6611,10 +6733,10 @@ impl Game {
     /// AddStartingUnitsToWorld): the player an MCV; and each units of its house up to its tech
     /// level, one above the campaign's, worth the rules' `UnitValueAttacker` for the player
     /// and `UnitValueDefender` for the enemy, put down a little apart.
-    fn add_starting_forces(&mut self, tech: u32, houses: [Faction; 2]) {
+    fn add_starting_forces(&mut self, tech: u32, houses: &[Faction]) {
         let terrain = battlefield::terrain(self.battle_map);
-        for (owner, house) in houses.into_iter().enumerate() {
-            let player = owner == 0;
+        for (owner, &house) in houses.iter().enumerate().take(self.money.len()) {
+            let player = self.teams.is_played(owner);
             let color = self
                 .stats_rows()
                 .get(owner)
@@ -6711,12 +6833,42 @@ impl Game {
         let mut script = Script::new(lines);
         script.run(self);
         self.script = Some(script);
+        self.give_second_player_mcv();
         units::join_walls(&mut self.units);
         if let Some(&Unit { x, z, .. }) = self.units.iter().find(|u| u.owner == self.player) {
             self.home = (x, z);
             self.camera.look_at(x, z);
         }
         self.update_fog();
+    }
+
+    /// The second of two players has an MCV at a start of their own unless something of theirs
+    /// is there already, as the original gives them one (0x47e9e0).
+    fn give_second_player_mcv(&mut self) {
+        if !self.is_for_two() || self.units.iter().any(|u| u.owner == SECOND_PLAYER) {
+            return;
+        }
+        let Some((owner, color)) = self.side_owner(mission::SECOND_SIDE) else {
+            return;
+        };
+        let thing = (Role::Mcv, self.faction_of(owner));
+        // Where a map is too narrow beside the first player, by them.
+        for side in [mission::SECOND_SIDE, 0] {
+            let at = mission::Battle::base(self, side);
+            let placed = units::put(
+                &mut self.units,
+                battlefield::terrain(self.battle_map),
+                at,
+                thing,
+                (owner, color),
+                (false, None, units::Anchor::Nearest),
+                self.next_unit_id,
+            );
+            if placed.is_some() {
+                self.next_unit_id += 1;
+                return;
+            }
+        }
     }
 
     /// Puts down what the battle's map has standing on it from the start, of what we know: its
@@ -6977,7 +7129,7 @@ impl Game {
         self.battle_map = map;
         self.faction = faction;
         self.battle_kind = kind;
-        self.side_starts = [None; 2];
+        self.side_starts = [None; 3];
         self.reinforcements.clear();
         self.outcome = None;
         self.outcome_elapsed = 0.0;
@@ -6985,9 +7137,16 @@ impl Game {
         self.lost = Casualties::default();
         self.camera = Camera::centered_on(battlefield::terrain(map).extent());
         self.scene_playing = false;
+        self.script_camera = self.camera;
         self.camera.open();
         self.in_battle = true;
         self.pausable = self.session.is_none();
+        if self.session.is_none()
+            && let Some(own) = self.own_setup.take()
+        {
+            // Gone on alone from a game joined, it is this player's own again.
+            self.skirmish = own;
+        }
         self.commanders = match &self.session {
             Some(session) => session
                 .room
@@ -6997,7 +7156,14 @@ impl Game {
                 .collect(),
             None => Vec::new(),
         };
-        self.here = self.session.as_ref().map_or(0, |session| session.me);
+        self.here = self
+            .session
+            .as_ref()
+            .map_or(0, |session| self.owner_of_member(session.me));
+        if let Some(session) = &mut self.session {
+            session.load_battle();
+        }
+        self.standing = None;
         self.player = self.here;
         (self.turn_seconds, self.turn_steps) = (0.0, 0);
         self.key_paused = false;
@@ -7008,7 +7174,7 @@ impl Game {
         self.money = if skirmish {
             vec![self.skirmish.money; 1 + self.skirmish.ai_players as usize]
         } else {
-            vec![DEFAULT_BATTLE_MONEY; 2]
+            vec![DEFAULT_BATTLE_MONEY; 1 + self.commanders.len().max(1)]
         };
         self.refineries_served.clear();
         self.short_of_harvesters = vec![HARVESTER_REPLACEMENT_SECONDS; self.money.len()];
@@ -7018,8 +7184,13 @@ impl Game {
         self.chat.clear();
         let colors: Vec<TeamColor> = self.stats_rows().iter().map(|row| row.color).collect();
         self.teams = units::Relations::of_teams(&(0..colors.len()).collect::<Vec<_>>());
+        let people = 0..self.commanders.len().max(1);
         self.teams
-            .set_people((0..self.commanders.len().max(1)).collect());
+            .set_people(people.map(|member| self.owner_of_member(member)).collect());
+        if self.is_for_two() {
+            self.teams.set(0, SECOND_PLAYER, units::Stance::Friend);
+            self.teams.set(SECOND_PLAYER, 0, units::Stance::Friend);
+        }
         self.reported_defeated = vec![false; colors.len()];
         self.units = units::spawn(battlefield::terrain(map), &colors, &mut self.start_random);
         if let Some(&Unit { x, z, .. }) = self.units.iter().find(|u| u.owner == self.player) {
@@ -7678,6 +7849,9 @@ impl Game {
         let Some(session) = &self.session else {
             return true;
         };
+        if !self.setup_shows(action) {
+            return false;
+        }
         let member = match action {
             Action::CycleOpponentKind(slot)
             | Action::CycleOpponentFaction(slot)
@@ -7689,6 +7863,24 @@ impl Game {
         } else {
             matches!(action, Action::StartBattle | Action::Back) || member == Some(session.me)
         }
+    }
+
+    /// Whether the setup has this widget: for a campaign it has only what one has.
+    pub fn setup_shows(&self, action: Action) -> bool {
+        !self.sets_up_campaign()
+            || matches!(
+                action,
+                Action::NameField
+                    | Action::CycleFaction
+                    | Action::SetDifficulty(_)
+                    | Action::StartBattle
+                    | Action::Back
+            )
+    }
+
+    /// Whether what is set up is a campaign for two.
+    pub fn sets_up_campaign(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.room.is_campaign)
     }
 
     /// Who plays an opponent's side in a game set up with others, if a person does.
@@ -7705,7 +7897,9 @@ impl Game {
     pub fn sliders(&self) -> Vec<Slider> {
         match self.screen {
             Screen::Options => sliders(self.tab, self.width, self.height),
-            Screen::SkirmishSetup => setup_sliders(self.width, self.height),
+            Screen::SkirmishSetup if !self.sets_up_campaign() => {
+                setup_sliders(self.width, self.height)
+            }
             _ => Vec::new(),
         }
     }
@@ -7714,7 +7908,9 @@ impl Game {
     pub fn checkboxes(&self) -> Vec<Button> {
         match self.screen {
             Screen::Options => checkboxes(self.tab, self.width, self.height),
-            Screen::SkirmishSetup => setup_checkboxes(self.width, self.height),
+            Screen::SkirmishSetup if !self.sets_up_campaign() => {
+                setup_checkboxes(self.width, self.height)
+            }
             _ => Vec::new(),
         }
     }
@@ -7844,6 +8040,10 @@ impl Game {
             self.open_lobby(None);
             return;
         }
+        if self.screen == Screen::Briefing {
+            self.take_step(Step::Back);
+            return;
+        }
         if self.screen == Screen::Lobby {
             self.leave_session();
             self.search = None;
@@ -7881,11 +8081,12 @@ impl Game {
         sum_of(&save::bytes_of(&(maps, system, self.cut_buildings.clone())))
     }
 
-    fn host_game(&mut self) {
+    /// Opens a game for others to join: a skirmish, or the campaign for one to play along.
+    fn host_game(&mut self, is_campaign: bool) {
         let (speed, data) = (self.settings.game_speed, self.data_sum());
         // The room of one left before closes, if it was still open.
         self.leave_session();
-        self.session = Session::host(self.skirmish.clone(), speed, data);
+        self.session = Session::host(self.skirmish.clone(), is_campaign, speed, data);
         if self.session.is_some() {
             self.search = None;
             self.set_screen(Screen::SkirmishSetup);
@@ -7910,9 +8111,11 @@ impl Game {
 
     /// Is in a game with others no more. One it hosts goes on for the guests, if it has begun.
     fn leave_session(&mut self) {
+        self.steps.clear();
         if let Some(mut session) = self.session.take()
             && session.is_host()
             && session.is_playing()
+            && !session.room.is_campaign
         {
             session.retire();
             self.relay = Some(session);
@@ -7932,7 +8135,7 @@ impl Game {
         };
         if session.is_host() {
             if session.start(seed) {
-                self.start_battle(self.skirmish.map, None, BattleKind::Skirmish);
+                self.start_shared_game();
             }
         } else if let Some(member) = session.room.members.get(session.me) {
             session.accept(!member.accepted);
@@ -7960,6 +8163,7 @@ impl Game {
         for news in session.service() {
             self.hear_news(news);
         }
+        self.follow_steps();
     }
 
     fn hear_news(&mut self, news: News) {
@@ -7980,9 +8184,14 @@ impl Game {
             }
             News::Started(seed) => {
                 self.start_random = seed;
-                self.start_battle(self.skirmish.map, None, BattleKind::Skirmish);
+                self.start_shared_game();
             }
+            News::Step(step) => self.steps.push_back(step),
             News::OutOfStep => self.end_session("The games are out of step".to_string()),
+            News::Over(why) if self.sets_up_campaign() && self.has_started_together() => {
+                self.go_on_alone();
+                self.post_chat(why);
+            }
             News::Over(why) => {
                 let others_left = self
                     .teams
@@ -8002,16 +8211,124 @@ impl Game {
         }
     }
 
+    fn has_started_together(&self) -> bool {
+        self.session.as_ref().is_some_and(Session::has_started)
+    }
+
+    /// Goes into the game all have accepted: its battle, or the campaign from its start.
+    fn start_shared_game(&mut self) {
+        if self.sets_up_campaign() {
+            self.campaign = None;
+            self.set_screen(Screen::Opening(self.skirmish.faction));
+        } else {
+            self.start_battle(self.skirmish.map, None, BattleKind::Skirmish);
+        }
+    }
+
+    /// The other who played the campaign is gone: what they had is this player's, and the
+    /// campaign goes on alone.
+    fn go_on_alone(&mut self) {
+        self.session = None;
+        self.steps.clear();
+        if !self.in_battle || self.outcome.is_some() {
+            return;
+        }
+        self.pausable = true;
+        self.seats.clear();
+        let gone: Vec<usize> = self.teams.people().to_vec();
+        self.teams.set_people(vec![self.here]);
+        for owner in gone.into_iter().filter(|&owner| owner != self.here) {
+            self.money[self.here] += std::mem::take(&mut self.money[owner]);
+            for unit in self.units.iter_mut().filter(|u| u.owner == owner) {
+                unit.owner = self.here;
+            }
+            if let Some(reinforcements) = self.reinforcements.get_mut(owner) {
+                reinforcements.streams.clear();
+            }
+        }
+    }
+
+    /// Whether two play this campaign's battle together, or did as it began.
+    fn is_for_two(&self) -> bool {
+        self.battle_kind == BattleKind::Campaign && self.commanders.len() > 1
+    }
+
+    /// Who owns the things of a member of the game under way.
+    fn owner_of_member(&self, member: usize) -> usize {
+        match member {
+            1 if self.is_for_two() => SECOND_PLAYER,
+            _ => member,
+        }
+    }
+
+    /// Does something between the campaign's battles, together with who plays it along.
+    fn take_step(&mut self, step: Step) {
+        match &mut self.session {
+            Some(session) => {
+                self.steps.extend(session.step(step));
+                self.follow_steps();
+            }
+            None => self.do_step(step),
+        }
+    }
+
+    /// Does what either of the two has done, once this copy is where it is done: past the
+    /// last battle's count and movies.
+    fn follow_steps(&mut self) {
+        while matches!(
+            self.screen,
+            Screen::CampaignMap | Screen::Briefing | Screen::NewUnits
+        ) && let Some(step) = self.steps.pop_front()
+        {
+            self.do_step(step);
+        }
+    }
+
+    fn do_step(&mut self, step: Step) {
+        let Some(campaign) = &mut self.campaign else {
+            return;
+        };
+        let next = campaign.next();
+        match step {
+            Step::Pick(at) if next == Next::Pick => self.picked = Some(at),
+            Step::Brief(mission) if self.briefing.is_none() => {
+                let defended = match next {
+                    Next::Defend(at, by) => Some(Mission::Defend(at, by)),
+                    _ => None,
+                };
+                if defended.or_else(|| self.next_battle()) == Some(mission) {
+                    self.brief(mission);
+                }
+            }
+            Step::Back if self.briefing.is_some() => {
+                self.briefing = None;
+                self.set_screen(Screen::CampaignMap);
+            }
+            Step::Accept(mission) if self.briefing == Some(mission) => self.fight(mission),
+            Step::GiveUp(at) if matches!(next, Next::Defend(of, _) if of == at) => {
+                campaign.give_up();
+            }
+            Step::TakeSide(side) => campaign.take_side(side),
+            _ => {}
+        }
+    }
+
     /// The game with others is over before its time: back to the lobby, which says why.
     fn end_session(&mut self, why: String) {
         self.in_battle = false;
         self.stats_open = false;
+        self.campaign = None;
         self.leave_session();
         self.open_lobby(Some(why));
     }
 
     /// Takes everything of a side off the battlefield, whose player plays no more.
     fn lose_side(&mut self, owner: usize) {
+        // Beaten already, nobody comes out of what it had.
+        if !std::mem::replace(&mut self.reported_defeated[owner], true) {
+            let name = self.stats_rows()[owner].name.clone();
+            self.post_chat(format!("{name} defeated"));
+        }
         for unit in self.units.iter_mut().filter(|u| u.owner == owner) {
             unit.alive = false;
         }
@@ -8046,8 +8363,9 @@ impl Game {
                     return;
                 };
                 for (member, orders) in turn.orders {
+                    let owner = self.owner_of_member(member);
                     for order in orders {
-                        self.obey(member, order);
+                        self.obey(owner, order);
                     }
                 }
                 for member in turn.gone {
@@ -8058,6 +8376,16 @@ impl Game {
             self.turn_steps -= 1;
             self.turn_seconds = (self.turn_seconds - STEP_SECONDS).max(0.0);
             self.run_battle(STEP_SECONDS * pace);
+            self.script_camera.play(STEP_SECONDS);
+            self.play_pip(STEP_SECONDS);
+            // A campaign goes on from how its battle stood as it was decided, for both.
+            if self.is_for_two() && self.outcome.is_some() {
+                self.standing = Some(self.standing_buildings());
+                if let Some(session) = &mut self.session {
+                    session.finish_battle();
+                }
+                return;
+            }
         }
     }
 
@@ -8380,10 +8708,11 @@ impl Game {
                 }
             }
             Order::Retreat => {
-                if self.teams.people().len() > 1 {
+                let is_for_two = self.is_for_two();
+                if self.teams.people().len() > 1 && !is_for_two {
                     self.lose_side(self.player);
                 }
-                if !self.is_here() {
+                if !self.is_here() && !is_for_two {
                     return;
                 }
                 self.outcome = Some(Outcome::Defeat);
@@ -8539,7 +8868,10 @@ impl Game {
         self.service_network();
         if self.is_shared() {
             self.run_turns(dt);
-        } else if self.in_battle && !self.is_paused() && self.session.is_none() {
+        } else if self.in_battle
+            && !self.is_paused()
+            && (self.session.is_none() || self.outcome.is_some())
+        {
             self.run_battle(dt * self.settings.battle_pace());
         }
         match self.screen {
@@ -8553,7 +8885,8 @@ impl Game {
                         if self.files_read {
                             session.loaded();
                         }
-                        session.is_playing()
+                        // It may have been decided in its first turn.
+                        session.is_playing() || self.outcome.is_some()
                     }
                     None => true,
                 };
@@ -8589,7 +8922,9 @@ impl Game {
                 self.camera.ease_zoom(dt);
                 self.camera.play(dt);
                 self.follow_with_camera();
-                self.play_pip(dt);
+                if !self.is_shared() {
+                    self.play_pip(dt);
+                }
                 // A scene a mission's script plays is watched, not scrolled away from.
                 if self.following.is_none()
                     && !self.scene_playing
@@ -9052,37 +9387,32 @@ impl Game {
                 }
             }
             Action::Territory(at) => {
-                if self.campaign.as_ref().map(Campaign::next) == Some(Next::Pick) {
-                    self.picked = Some(at);
-                }
+                self.take_step(Step::Pick(at));
             }
             Action::CampaignAttack => {
                 if let Some(mission) = self.next_battle() {
-                    self.brief(mission);
+                    self.take_step(Step::Brief(mission));
                 }
             }
             Action::CampaignMenu => {
+                self.leave_session();
                 self.campaign = None;
                 self.set_screen(Screen::MainMenu);
             }
             Action::Defend => {
                 if let Some(Next::Defend(at, by)) = self.question() {
-                    self.brief(Mission::Defend(at, by));
+                    self.take_step(Step::Brief(Mission::Defend(at, by)));
                 }
             }
             Action::GiveUp => {
-                if let Some(campaign) = &mut self.campaign {
-                    campaign.give_up();
+                if let Some(Next::Defend(at, _)) = self.question() {
+                    self.take_step(Step::GiveUp(at));
                 }
             }
-            Action::TakeSide(side) => {
-                if let Some(campaign) = &mut self.campaign {
-                    campaign.take_side(side);
-                }
-            }
+            Action::TakeSide(side) => self.take_step(Step::TakeSide(side)),
             Action::AcceptBriefing => {
                 if let Some(mission) = self.briefing {
-                    self.fight(mission);
+                    self.take_step(Step::Accept(mission));
                 }
             }
             Action::ShowNewUnits => self.show_new_units(),
@@ -9090,7 +9420,8 @@ impl Game {
             Action::SkirmishBattle => self.set_screen(Screen::SkirmishSetup),
             Action::StartBattle if self.session.is_some() => self.start_or_accept(),
             Action::Multiplayer => self.open_lobby(None),
-            Action::HostGame => self.host_game(),
+            Action::HostGame => self.host_game(false),
+            Action::HostCampaign => self.host_game(true),
             Action::JoinGame => self.join_game(),
             Action::PickGame(row) => {
                 if let Some(found) = self.games_found().get(row) {
@@ -9465,6 +9796,7 @@ fn lobby_buttons(width: f32, height: f32) -> Vec<Button> {
             let (action, label) = match button.action {
                 Action::ReadSave => (Action::JoinGame, "Join"),
                 Action::WriteSave => (Action::HostGame, "Host"),
+                Action::DeleteSave => (Action::HostCampaign, "Host Co-op"),
                 Action::SavedGame(row) => (Action::PickGame(row), ""),
                 Action::Back => (Action::Back, button.label),
                 _ => return None,
@@ -9681,7 +10013,7 @@ battle_state! {
     ],
     not: [
         seats, session, relay, own_setup, search, picked_game, lobby_notice, turn_seconds,
-        turn_steps, files_read, screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
+        turn_steps, steps, standing, script_camera, files_read, screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
         cut_buildings, console, name_focused, dropdown_open, map_folder, map_scroll, color_open, focused,
         key_paused, stats_open, minimap_dragging, pip, ui_sounds, reply, last_pick, placing_press, wall_start,
         aiming_strike, click_mode, speeches, last_said, selection_anchor, press_point,
@@ -9945,6 +10277,7 @@ impl Game {
 
 // What of this goes into a saved game: see `crate::save`.
 crate::save::saved! {
+    enum Step { Pick(at), Brief(mission), Back, Accept(mission), GiveUp(at), TakeSide(side) }
     enum Order {
         Go { units, to, marching, holding },
         Attack(units, at),
@@ -11823,9 +12156,9 @@ mod tests {
         let mut game = Game::new(1280.0, 800.0);
         assert!(game.play_mission("ORP3D30TL"));
         let (player, enemy) = ((900.0, 3000.0), (3000.0, 900.0));
-        game.side_starts = [Some(player), Some(enemy)];
+        game.side_starts = [Some(player), Some(enemy), None];
         game.units.clear();
-        game.add_starting_forces(1, [Faction::Ordos, Faction::Harkonnen]);
+        game.add_starting_forces(1, &[Faction::Ordos, Faction::Harkonnen]);
         let near = |(x, z): (f32, f32), u: &Unit| (u.x - x).hypot(u.z - z) < 600.0;
         let mcv = game.units.iter().find(|u| u.role == Role::Mcv).unwrap();
         assert!(near(player, mcv), "the MCV at the player's start");
@@ -11893,7 +12226,7 @@ mod tests {
         let mut game = Game::new(1280.0, 800.0);
         assert!(game.play_mission("ORP3D30TL"));
         assert_eq!(game.reinforcements.len(), 2, "each side has its own");
-        game.side_starts = [Some((900.0, 3000.0)), Some((3000.0, 900.0))];
+        game.side_starts = [Some((900.0, 3000.0)), Some((3000.0, 900.0)), None];
         game.reinforcements = [Faction::Ordos, Faction::Harkonnen]
             .map(|house| Reinforcements::new(house, 3, &[13], &mut 5))
             .to_vec();
@@ -22449,6 +22782,10 @@ mod tests {
 
     /// The first hosts a game under this name, and the rest find and join it, all by the menus.
     fn games_joined(host: &str, guests: usize) -> Vec<Game> {
+        games_joined_by(Action::HostGame, host, guests)
+    }
+
+    fn games_joined_by(action: Action, host: &str, guests: usize) -> Vec<Game> {
         let mut games: Vec<Game> = (0..=guests)
             .map(|n| {
                 let mut game = Game::new(W, H).with_start_seed(40 + n as u32);
@@ -22461,7 +22798,7 @@ mod tests {
                 game
             })
             .collect();
-        click(&mut games[0], Action::HostGame);
+        click(&mut games[0], action);
         assert_eq!(games[0].screen, Screen::SkirmishSetup);
         for n in 1..games.len() {
             let row = |game: &Game| {
@@ -22684,5 +23021,187 @@ mod tests {
         assert!(play_on(&mut games, |games| {
             games[0].outcome == Some(Outcome::Victory)
         }));
+    }
+
+    #[test]
+    fn two_play_a_campaign_together_through_its_battles_and_its_map() {
+        let mut games = games_joined_by(Action::HostCampaign, "Campaigning", 1);
+        for game in &games {
+            assert!(game.sets_up_campaign());
+            render_all(game);
+        }
+        click_widget(&mut games[0], Action::CycleFaction);
+        click_widget(&mut games[0], Action::SetDifficulty(Difficulty::Hard));
+        assert!(play_on(&mut games, |games| games[1].skirmish == games[0].skirmish));
+        let house = games[0].skirmish.faction;
+        start_together(&mut games);
+
+        // Each has a side of their own of the one house, allied, against the same enemy.
+        for (game, owner) in games.iter().zip([0, SECOND_PLAYER]) {
+            assert_eq!(
+                (game.player, game.teams.people()),
+                (owner, &[0, SECOND_PLAYER][..])
+            );
+            assert_eq!(
+                (game.faction_of(0), game.faction_of(SECOND_PLAYER)),
+                (house, house)
+            );
+            assert!(units::are_friends(&game.teams, 0, SECOND_PLAYER));
+            assert!(units::are_enemies(&game.teams, owner, 1));
+            let theirs = |u: &&Unit| u.owner == owner && u.role == Role::Mcv;
+            assert!(game.units.iter().any(|u| theirs(&u)));
+            let row = &game.stats_rows()[SECOND_PLAYER];
+            assert_eq!(row.name, "Guest 1");
+        }
+        for game in &mut games {
+            let own = game.units.iter().find(|u| u.owner == game.player).unwrap();
+            let (id, to) = (own.id, (own.x + 200.0, own.z + 100.0));
+            game.order(Order::Go {
+                units: vec![id],
+                to,
+                marching: false,
+                holding: false,
+            });
+        }
+        play_turns(&mut games, 150);
+        assert!(is_alike(&games));
+
+        // What a script asks of the player's side it asks of both, and the second is its own.
+        let game = &mut games[0];
+        let paid = game.money.clone();
+        mission::Battle::pay(game, 0, 500);
+        assert_eq!(game.money[0], paid[0] + 500);
+        assert_eq!(game.money[SECOND_PLAYER], paid[SECOND_PLAYER] + 500);
+        mission::Battle::pay(game, 0, -500);
+        assert!(mission::Battle::has_second_player(game));
+        let (owner, _) = game.side_owner(mission::SECOND_SIDE).unwrap();
+        assert_eq!(owner, SECOND_PLAYER);
+
+        // Won for both at once, the campaign goes on alike.
+        for game in &mut games {
+            game.lose_side(1);
+        }
+        assert!(play_on(&mut games, |games| {
+            games.iter().all(|game| game.screen == Screen::BattleStats)
+        }));
+        let won = |game: &Game| game.outcome == Some(Outcome::Victory);
+        assert!(games.iter().all(won));
+        // The quicker one waits on the map for the other.
+        click(&mut games[0], Action::LeaveBattleStats);
+        for _ in 0..8 {
+            games[0].handle(Event::KeyDown(Key::Enter));
+        }
+        assert_eq!(games[0].screen, Screen::CampaignMap);
+        let target = games[0].campaign.as_ref().unwrap().targets()[0];
+        games[0].activate(Action::Territory(target));
+        games[0].activate(Action::CampaignAttack);
+        assert!(play_on(&mut games, |games| games[0].briefing.is_some()));
+        assert_eq!(games[1].screen, Screen::BattleStats);
+        click(&mut games[1], Action::LeaveBattleStats);
+        for _ in 0..8 {
+            games[1].handle(Event::KeyDown(Key::Enter));
+        }
+        assert!(play_on(&mut games, |games| games[1].briefing == games[0].briefing));
+        assert_eq!(games[0].campaign, games[1].campaign);
+        // Either may accept it, and both go in.
+        games[1].activate(Action::AcceptBriefing);
+        assert!(play_on(&mut games, |games| {
+            games.iter().all(|game| game.screen == Screen::InGame)
+        }));
+        play_turns(&mut games, 60);
+        assert!(is_alike(&games));
+
+        // With one gone, the other has what they had and goes on alone.
+        games.remove(0);
+        assert!(play_on(&mut games, |games| games[0].session.is_none()));
+        let game = &mut games[0];
+        assert!(!game.units.iter().any(|u| u.owner == 0));
+        assert_eq!(game.side_owner(0).unwrap().0, SECOND_PLAYER);
+        let before = game.battle_time();
+        game.update(0.1);
+        assert!(game.battle_time() > before);
+    }
+
+    /// Has the discs' own maps, missions and models play, whose battles have far more going on
+    /// than the tests' blank sand. Alone in its process, as they are for all in it:
+    /// `cargo test --release of_the_disc -- --ignored`.
+    #[test]
+    #[ignore = "needs the first disc and a process of its own"]
+    fn battles_of_the_disc_stay_in_step() {
+        let disc = std::path::Path::new("/Volumes/EMPEROR1");
+        maps::load(disc, false);
+        campaign::load(disc);
+        crate::render::load_original_models(disc);
+        while !crate::render::original_is_read() {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        units::fire_from(crate::render::original_muzzles);
+        crate::weapons::launch_from(crate::render::original_launch_point);
+        crate::weapons::give_off_particles_with(crate::render::original_model_particles());
+
+        let mut games = games_joined("Disc Skirmish", 1);
+        let setup = &mut games[0].skirmish;
+        setup.map = maps::list()
+            .iter()
+            .position(|map| map.players >= 4)
+            .unwrap();
+        setup.ai_players = 3;
+        setup.units = 20;
+        (setup.crates, setup.living_world, setup.prebuilt_base) = (true, true, true);
+        assert!(play_on(&mut games, |games| games[1].skirmish == games[0].skirmish));
+        start_together(&mut games);
+        for minute in 0..5 {
+            play_turns(&mut games, 900);
+            assert!(is_alike(&games), "minute {minute}");
+        }
+
+        // All of them, or those from the one named in the environment on.
+        let from = std::env::var("FROM_MISSION").unwrap_or_default();
+        let names = campaign::mission_names().into_iter();
+        for name in names.skip_while(|&name| !from.is_empty() && name != from) {
+            let Some((house, phase, mission)) = campaign::named_mission(name) else {
+                continue;
+            };
+            let mut games = games_joined_by(Action::HostCampaign, "Disc Campaign", 1);
+            while games[0].skirmish.faction != house {
+                click_widget(&mut games[0], Action::CycleFaction);
+            }
+            for guest in &mut games[1..] {
+                click_widget(guest, Action::StartBattle);
+            }
+            assert!(play_on(&mut games, |games| {
+                games[0].session.as_ref().unwrap().room.is_ready()
+            }));
+            click_widget(&mut games[0], Action::StartBattle);
+            assert!(play_on(&mut games, |games| {
+                games.iter().all(Game::has_started_together)
+            }));
+            for game in &mut games {
+                game.campaign = Some(Campaign::at(house, phase, mission, 1));
+                game.fight(mission);
+            }
+            assert!(play_on(&mut games, |games| {
+                games.iter().all(|game| game.screen == Screen::InGame)
+            }));
+            let mine = |game: &Game, owner| game.units.iter().filter(|u| u.owner == owner).count();
+            let started = [mine(&games[0], 0), mine(&games[0], SECOND_PLAYER)];
+            // Until the minute is over or the battle is.
+            let over = |game: &Game| game.outcome.is_some() || game.session.is_none();
+            assert!(play_on(&mut games, |games| {
+                games
+                    .iter()
+                    .all(|game| over(game) || game.battle_time() > 60.0)
+            }));
+            let notice = games[1].lobby_notice.as_deref();
+            println!("{name}: {started:?} {:?} {notice:?}", games[0].outcome);
+            assert!(
+                games.iter().all(|game| game.session.is_some()),
+                "{name}: {notice:?}"
+            );
+        }
+    }
+
+    fn render_all(game: &Game) {
+        crate::render::build_frame(game);
     }
 }

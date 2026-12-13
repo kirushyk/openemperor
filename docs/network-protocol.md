@@ -177,4 +177,21 @@ dropped.
 is out goes on passing on the guests' orders for as long as the program runs. If it is gone
 altogether, a single guest plays on alone, and several go back to the lobby.
 
+**The co-op campaign** is hosted from the same lobby (`Room::is_campaign`), the host choosing the
+house and the difficulty, which is the computer's as in a skirmish. Both go through the movies,
+the count after a battle and the new units at their own pace. What bears on the campaign is a
+`Step` of `game.rs`: picking a territory, going to a briefing, back, or into the battle, giving a
+territory up, taking a side. It goes to all in the host's order, and waits where a copy is still
+behind, so either player may do each. Each step names what it is about, so that one that comes
+second does nothing.
+
+In its battles the second player owns the things of owner 2, after the first and the enemy, of
+the same house and allied. `F2` is true, `F15` gives side 14, and what a script asks of or gives to
+side 0 it does of or to both; what it puts down for side 0 is the first player's. The second has an
+MCV beside the first player's start, 320 units across the map, where we do not know the
+original's place; and in a battle for a territory starting units and reinforcements as the first.
+Both win and lose together, and a retreat is a defeat for both. Scripts that wait for the camera go
+by one that only scripts move. When one is gone, what they had is the other's, who goes on alone.
+No saved games are kept of a campaign for two.
+
 There is no chat, no joining by an address, and no link on Linux or Windows yet.

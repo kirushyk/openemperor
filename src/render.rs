@@ -8,8 +8,8 @@ use crate::game::{
     self, Action, Ally, BuildTab, Button, CONFIRM_MESSAGE, ConsoleLine, CursorLook, Entry, Faction,
     Game, OPPONENT_SLOTS, Outcome, PlaceSquare, STATS_ROW_STEP, STATS_ROW_TOP, Screen, TeamColor,
     buttons, checkbox_size, color_slots, map_items, minimap_rect, modal_rect, opponent_row,
-    opponent_widgets, options_panel, players_note, setup_checkboxes, setup_widgets, small_text_px,
-    stats_rect, ui_scale,
+    opponent_widgets, options_panel, players_note, setup_widgets, small_text_px, stats_rect,
+    ui_scale,
 };
 use crate::hud;
 use crate::planet;
@@ -5637,10 +5637,15 @@ fn draw_skirmish_setup(canvas: &mut Canvas, game: &Game) {
         let code = format!("Game {}", session.code());
         canvas.text_centered(&code, game.width / 2.0, 1040.0 * s, px, QUIET);
     }
-    draw_minimap(canvas, game);
-    draw_opponents(canvas, game);
+    if game.sets_up_campaign() {
+        draw_ally_in_campaign(canvas, game);
+    } else {
+        draw_minimap(canvas, game);
+        draw_opponents(canvas, game);
+    }
 
-    for b in setup_widgets(game.width, game.height) {
+    let widgets = setup_widgets(game.width, game.height);
+    for b in widgets.into_iter().filter(|b| game.setup_shows(b.action)) {
         let lit = game.hovered() == Some(b.action);
         let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
         let edge = if lit { GOLD } else { BORDER };
@@ -5747,7 +5752,24 @@ fn draw_skirmish_setup(canvas: &mut Canvas, game: &Game) {
     }
 
     draw_sliders(canvas, game);
-    draw_checkboxes(canvas, game, setup_checkboxes(game.width, game.height));
+    draw_checkboxes(canvas, game, game.checkboxes());
+}
+
+/// Who plays the campaign along with the host, once somebody has come, and whether they are
+/// content.
+fn draw_ally_in_campaign(canvas: &mut Canvas, game: &Game) {
+    let s = ui_scale(game.height);
+    let px = small_text_px(game.height);
+    let (x, y, w, h) = opponent_row(0, game.width, game.height);
+    let middle = x + w / 2.0;
+    canvas.text_centered("Co-op Campaign", middle, y - 24.0 * s, px, TEXT);
+    canvas.bordered_rect((x, y, w, h), border_px(game.height), BORDER, BUTTON);
+    let (text, color) = match game.member_in_slot(0) {
+        Some(ally) if ally.accepted => (format!("{} is ready", ally.name), GOLD),
+        Some(ally) => (ally.name.clone(), TEXT),
+        None => ("Waiting for an ally".to_string(), QUIET),
+    };
+    canvas.text_centered(&text, middle, y + h / 2.0, px, color);
 }
 
 /// A mini-house's logo from the disc, or without it its shape, `r` across from its middle, or

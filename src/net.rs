@@ -11,7 +11,7 @@ use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use crate::game::{
-    Ally, COMMANDER_NAME_MAX, Faction, OPPONENT_SLOTS, Order, SkirmishConfig, TeamColor,
+    Ally, COMMANDER_NAME_MAX, Faction, OPPONENT_SLOTS, Order, SkirmishConfig, Step, TeamColor,
 };
 use crate::platform::{Fingerprint, TlsLink, TlsListener, TlsState};
 use crate::save::{bytes_of, value_of};
@@ -42,6 +42,8 @@ const SUMMED_EVERY: u32 = 8;
 const LONGEST: usize = 1 << 20;
 /// As much of a map's name as is listed.
 const LONGEST_MAP_NAME: usize = 40;
+/// What is said when the other who played a campaign together is gone.
+const ALLY_GONE: &str = "Your ally has left";
 /// How many links may wait to say who they are, and how long.
 const MOST_STRANGERS: usize = 8;
 const STRANGE_FOR: Duration = Duration::from_secs(10);
@@ -169,6 +171,8 @@ pub struct Room {
     /// The battle: the host plays its player's side, and the guests those of the first
     /// opponents, the computer those after.
     pub setup: SkirmishConfig,
+    /// Whether the campaign of the host's house is played together in place of a battle.
+    pub is_campaign: bool,
     /// The step of the Game Speed slider it is played at, the host's.
     pub speed: i32,
 }
@@ -176,6 +180,9 @@ pub struct Room {
 impl Room {
     /// How many can be in it.
     pub fn most(&self) -> usize {
+        if self.is_campaign {
+            return 2;
+        }
         crate::maps::list()
             .get(self.setup.map)
             .map_or(0, |map| map.players)
@@ -280,8 +287,8 @@ enum Message {
     Start {
         seed: u32,
     },
-    /// A guest has the battle loaded; and once all have, it begins.
-    Ready,
+    /// A guest has the battle of this number loaded; and once all have, it begins.
+    Ready(u32),
     Go,
     /// A guest's orders for a turn, with a sum of its battle as it was `DELAY` turns before.
     Orders {
@@ -292,6 +299,8 @@ enum Message {
     Turn(u32, Turn),
     /// The battles are not alike any more.
     OutOfStep,
+    /// What one does between a campaign's battles; and what all do then, in the host's order.
+    Step(Step),
     Ping,
 }
 
@@ -390,7 +399,8 @@ struct Guest {
     wire: Wire,
     /// Their place among the members. It does not change once the game has started.
     member: usize,
-    ready: bool,
+    /// The last battle they have loaded.
+    loaded: u32,
 }
 
 #[derive(Debug)]
@@ -418,6 +428,8 @@ enum Side {
 #[derive(Debug)]
 enum Phase {
     SettingUp,
+    /// The game has started, and no battle is loaded or fought.
+    Between,
     /// The battle is being loaded, by this copy too until `ready`.
     Loading {
         ready: bool,
@@ -432,6 +444,8 @@ pub enum News {
     Room,
     /// The game starts, its chances drawn from this seed.
     Started(u32),
+    /// What all do now between a campaign's battles.
+    Step(Step),
     /// The battles are not alike any more.
     OutOfStep,
     /// There is no game any more: why.
@@ -446,6 +460,8 @@ pub struct Session {
     pub me: usize,
     side: Side,
     phase: Phase,
+    /// How many battles have been gone into.
+    battle: u32,
     /// A sum of what the game is played with, which all must have alike.
     data: u64,
     /// What the game's host is told from anyone posing as it by.
@@ -471,7 +487,7 @@ fn clean_name(name: &str) -> String {
 
 impl Session {
     /// Opens a game for others to join.
-    pub fn host(setup: SkirmishConfig, speed: i32, data: u64) -> Option<Self> {
+    pub fn host(setup: SkirmishConfig, is_campaign: bool, speed: i32, data: u64) -> Option<Self> {
         let listener = TlsListener::open()?;
         let fingerprint = listener.fingerprint;
         let host = Member {
@@ -482,6 +498,7 @@ impl Session {
             room: Room {
                 members: vec![host],
                 setup,
+                is_campaign,
                 speed,
             },
             me: 0,
@@ -496,6 +513,7 @@ impl Session {
                 retired: false,
             }),
             phase: Phase::SettingUp,
+            battle: 0,
             data,
             fingerprint,
         })
@@ -515,11 +533,13 @@ impl Session {
             room: Room {
                 members: Vec::new(),
                 setup,
+                is_campaign: false,
                 speed: 0,
             },
             me: 0,
             side: Side::Guest(wire),
             phase: Phase::SettingUp,
+            battle: 0,
             data,
             fingerprint: found.notice.fingerprint,
         })
@@ -586,8 +606,38 @@ impl Session {
         (host.listener, host.beacon) = (None, None);
         host.strangers.clear();
         host.tell(&Message::Start { seed });
-        self.phase = Phase::Loading { ready: false };
+        self.phase = Phase::Between;
         true
+    }
+
+    /// A battle is gone into, and waits for all to have loaded it.
+    pub fn load_battle(&mut self) {
+        self.battle += 1;
+        self.phase = Phase::Loading { ready: false };
+        if let Side::Host(host) = &mut self.side {
+            host.gathered.clear();
+            host.putting = DELAY;
+        }
+    }
+
+    /// The battle has come to its end, the same for all, and more may follow.
+    pub fn finish_battle(&mut self) {
+        self.phase = Phase::Between;
+    }
+
+    /// Does something between a campaign's battles: what to do now, if this is the host's. A
+    /// guest's comes back from the host, after what others did before it.
+    pub fn step(&mut self, step: Step) -> Option<Step> {
+        match &mut self.side {
+            Side::Host(host) => {
+                host.tell(&Message::Step(step));
+                Some(step)
+            }
+            Side::Guest(wire) => {
+                wire.send(&Message::Step(step));
+                None
+            }
+        }
     }
 
     /// The battle is loaded here.
@@ -596,7 +646,7 @@ impl Session {
             && !std::mem::replace(ready, true)
             && let Side::Guest(wire) = &mut self.side
         {
-            wire.send(&Message::Ready);
+            wire.send(&Message::Ready(self.battle));
         }
     }
 
@@ -703,9 +753,12 @@ impl Session {
                 beacon.service(&Notice {
                     version: VERSION,
                     name: room.members[0].name.clone(),
-                    map: crate::maps::list()
-                        .get(room.setup.map)
-                        .map_or_else(String::new, |map| map.name.clone()),
+                    map: match crate::maps::list().get(room.setup.map) {
+                        _ if room.is_campaign => {
+                            format!("{} campaign", room.setup.faction.label())
+                        }
+                        map => map.map_or_else(String::new, |map| map.name.clone()),
+                    },
                     players: room.members.len(),
                     most: room.most(),
                     port: listener.port,
@@ -734,7 +787,7 @@ impl Session {
                     host.guests.push(Guest {
                         wire: stranger,
                         member: room.members.len() - 1,
-                        ready: false,
+                        loaded: 0,
                     });
                     continue;
                 }
@@ -755,12 +808,17 @@ impl Session {
                     Message::Wish(_) | Message::Accept(_) if !setting_up => {}
                     Message::Wish(wish) => room.grant(member, &wish),
                     Message::Accept(accepted) => room.members[member].accepted = accepted,
-                    Message::Ready => guest.ready = true,
+                    Message::Ready(battle) => guest.loaded = battle,
+                    // Of the battle before, done here already.
+                    Message::Orders { .. } if guest.loaded != self.battle => {}
                     Message::Orders { turn, orders, sum }
                         if (host.putting..host.putting + FURTHEST).contains(&turn) =>
                     {
                         let gathered = host.gathered.entry(turn).or_default();
                         gathered.insert(member, (orders, sum));
+                    }
+                    Message::Step(step) if room.is_campaign && !setting_up => {
+                        news.push(News::Step(step));
                     }
                     _ => is_there = false,
                 }
@@ -782,8 +840,19 @@ impl Session {
             }
         }
 
+        for step in &news {
+            if let News::Step(step) = step {
+                host.tell(&Message::Step(*step));
+            }
+        }
+        // A campaign is for two: without the other there is no game together any more.
+        if room.is_campaign && !setting_up && host.guests.is_empty() {
+            news.push(News::Over(ALLY_GONE.to_string()));
+            return news;
+        }
+
         if matches!(self.phase, Phase::Loading { ready: true })
-            && host.guests.iter().all(|guest| guest.ready)
+            && host.guests.iter().all(|guest| guest.loaded == self.battle)
         {
             host.tell(&Message::Go);
             self.phase = Phase::Playing(Lockstep::new());
@@ -828,7 +897,7 @@ impl Session {
                 (Message::Start { seed }, Phase::SettingUp)
                     if self.me < self.room.members.len() =>
                 {
-                    self.phase = Phase::Loading { ready: false };
+                    self.phase = Phase::Between;
                     news.push(News::Started(seed));
                 }
                 (Message::Go, Phase::Loading { ready: true }) => {
@@ -837,12 +906,16 @@ impl Session {
                 (Message::Turn(number, turn), Phase::Playing(lockstep)) => {
                     lockstep.turns.insert(number, turn);
                 }
+                // Of the battle before, done here already.
+                (Message::Turn(..), _) => {}
                 (Message::OutOfStep, _) => news.push(News::OutOfStep),
+                (Message::Step(step), _) if self.room.is_campaign => news.push(News::Step(step)),
                 _ => is_there = false,
             }
         }
         if !is_there {
             let why = match self.is_in() {
+                true if self.room.is_campaign && self.has_started() => ALLY_GONE,
                 true => "The connection to the host has been lost",
                 false => "Cannot connect to the host",
             };
@@ -898,7 +971,7 @@ impl Host {
 crate::save::saved! {
     struct Notice { version, name, map, players, most, port, fingerprint }
     struct Member { name, accepted }
-    struct Room { members, setup, speed }
+    struct Room { members, setup, is_campaign, speed }
     struct Wish { faction, allies, color }
     struct Turn { orders, gone }
     enum Message {
@@ -908,11 +981,12 @@ crate::save::saved! {
         Accept(accepted),
         Room { room, you },
         Start { seed },
-        Ready,
+        Ready(battle),
         Go,
         Orders { turn, orders, sum },
         Turn(number, turn),
         OutOfStep,
+        Step(step),
         Ping,
     }
 }

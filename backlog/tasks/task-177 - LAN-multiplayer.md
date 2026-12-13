@@ -1,10 +1,10 @@
 ---
 id: TASK-177
 title: LAN multiplayer
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-23T14:33:00Z'
-updated_date: '2026-12-13T11:32:00Z'
+updated_date: '2026-12-13T12:03:00Z'
 labels: []
 dependencies: []
 ordinal: 177000
@@ -138,3 +138,9 @@ The original's networking functions, by the names its messages give (GAME.EXE fi
 - UpdateHandshake: 0x10937c, 0x275: UpdateHandshake() : Got unexpected msg from uuid %s\n
 - WinsockInterfaceClass: 0x198200, 0x40: WinsockInterfaceClass::WriteTo discarded as unknown UUID for player
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+src/net.rs: discovery over UDP, TLS 1.3 by Network.framework (shim/macos_tls.m), a room set up together, lockstep of orders passed on by the host, with sums that tell when battles differ. Lobby and room screens in game.rs/render.rs. docs/network-protocol.md has the original's protocol and ours.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -258,9 +258,6 @@ pub const REFINERY_PAD_TURNS: [f32; 3] = [-0.942_477_8, 0.0, 0.942_477_8];
 /// The order a refinery comes by its pads: the middle one it is built with, then those its
 /// model slides out as its first and its second upgrade, the right one and the left one.
 const REFINERY_PAD_ORDER: [usize; 3] = [1, 2, 0];
-/// How far each way a refinery's side pad reaches on the ground: across it, and along it
-/// from the building out.
-pub const REFINERY_PAD_HALF: (f32, f32) = (13.71, 47.6);
 /// Seconds one that goes invisible only standing still takes to, once it stops: the rules'
 /// `StealthDelay` of 30 updates.
 const STEALTH_DELAY: f32 = 1.2;
@@ -274,16 +271,6 @@ const BACKING_SPEED: f32 = 45.25;
 const ON_PAD: f32 = 0.9051;
 /// How far out in front of a refinery a full harvester waits when all of its pads are taken.
 const REFINERY_WAITS: f32 = 294.2;
-/// The rules' name of the flare a script puts down to mark a place, and how high above its
-/// foot its model marks where its smoke comes out.
-const BEACON: &str = "BeaconFlare";
-const BEACON_SMOKE_UP: f32 = 27.89;
-/// Where a refinery's exhaust stacks stand, as (across, ahead) before it is turned, and how
-/// high they end.
-pub const REFINERY_STACKS: [(f32, f32); 2] = [(-1.9, -2.0), (1.9, -2.0)];
-pub const REFINERY_STACK_TOP: f32 = 4.0;
-/// How high the deck of our own drawing of a landing pad is, in its units.
-pub const PAD_TOP: f32 = 1.1;
 /// How high a landing pad's deck stands, where a machine on it sits: its `RoofHeight` in the
 /// rules, where the original's models of it have their decks.
 pub fn pad_top() -> f32 {
@@ -302,9 +289,6 @@ const PAD_LANDING: [(Faction, (f32, f32)); 2] = [
 /// ornithopter and gunship, which the original adds to the ground, or to a pad's
 /// `RoofHeight`, to set one down (0x441a1a, 0x569385).
 pub const AIRCRAFT_HEIGHT_OFFSET: f32 = 8.0;
-/// How far a landing pad's deck reaches each way from its middle, across and ahead: it is
-/// longer from front to back, as the original's two squares by three.
-pub const PAD_DECK: (f32, f32) = (0.68, 1.0);
 /// How long a landing pad takes to load one rocket, in seconds: the rules' `RearmRate` of 50
 /// updates, every which GAME.EXE gives each weapon of what stands on it a shot back.
 const RELOAD_SECONDS: f32 = 50.0 / UPDATES_PER_SECOND;
@@ -1606,17 +1590,6 @@ pub const PORTAL_IN_SECONDS: f32 = 16.0 / UPDATES_PER_SECOND;
 pub const PORTAL_OUT_SECONDS: f32 = 26.0 / UPDATES_PER_SECOND;
 const TELEPORT_SLEEP_SECONDS: f32 = 93.0 / UPDATES_PER_SECOND;
 
-/// How an MCV's drill stands.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DrillPose {
-    /// How far its nose is tipped down from level, in radians.
-    pub tilt: f32,
-    /// How far it has been driven along its length, from 0 to 1.
-    pub plunge: f32,
-    /// How far it has turned about its length, in radians.
-    pub spin: f32,
-}
-
 /// The rules' `Occupy` rows of the buildings whose squares are not all solid, by the rules'
 /// names, front row first, each from the square at the least x when the building faces +z. Only
 /// a `b` square keeps what is on the ground off it: `n` is open ground, `d` and `p` the decks
@@ -1695,28 +1668,6 @@ pub struct Plot {
 }
 
 impl Plot {
-    /// How far along a line between two grid points it first comes to these squares, as a
-    /// share of the line; `None` if it never does, or starts inside them.
-    pub fn entered_by(self, from: (f32, f32), to: (f32, f32)) -> Option<f32> {
-        let (low_u, high_u) = (self.u as f32, (self.u + self.cols) as f32);
-        let (low_v, high_v) = (self.v as f32, (self.v + self.rows) as f32);
-        if (low_u..high_u).contains(&from.0) && (low_v..high_v).contains(&from.1) {
-            return None;
-        }
-        let slab = |start: f32, way: f32, low: f32, high: f32| {
-            if way.abs() < 1e-6 {
-                ((low..high).contains(&start)).then_some((0.0, 1.0))
-            } else {
-                let (a, b) = ((low - start) / way, (high - start) / way);
-                Some((a.min(b), a.max(b)))
-            }
-        };
-        let (enter_u, leave_u) = slab(from.0, to.0 - from.0, low_u, high_u)?;
-        let (enter_v, leave_v) = slab(from.1, to.1 - from.1, low_v, high_v)?;
-        let (enter, leave) = (enter_u.max(enter_v).max(0.0), leave_u.min(leave_v).min(1.0));
-        (enter <= leave).then_some(enter)
-    }
-
     /// Each of its squares, by the grid corner nearest the map's north.
     pub fn cells(self) -> impl Iterator<Item = (i32, i32)> {
         (self.v..self.v + self.rows)
@@ -3191,7 +3142,6 @@ impl Role {
             Role::OrLaserTank => [0.946, 0.585, 0.6],
             Role::OrKobra => [1.77, 0.5808, 0.8],
             Role::OrApc => [1.058, 0.5366, 0.78],
-            // Drawn with another's model, without the disc's.
             Role::AtApc | Role::IxInfiltrator => [1.128, 0.5, 0.6],
             Role::HkInkVine | Role::GuMaker => [0.9416, 0.46, 0.524],
             Role::HkMissile => [0.886, 0.439, 0.53],
@@ -3574,9 +3524,6 @@ pub const WALKER_PLASMA_TIP: (f32, f32, f32) = (1.45, 2.05, 0.82);
 pub const WALKER_ROCKET_AHEAD: f32 = 0.05;
 pub const WALKER_ROCKET_UP: f32 = 2.82;
 pub const WALKER_ROCKET_SIDES: [f32; 3] = [-0.24, 0.0, 0.24];
-/// Where a factory's exhaust pipe stands on it, as (ahead, to the side), and how high it ends.
-pub const FACTORY_PIPE: [f32; 2] = [0.6, -0.4];
-pub const FACTORY_PIPE_TOP: f32 = 1.5;
 /// Where a missile tank's rockets lie from its middle, in the order they are fired: the left
 /// rack's three, then the right rack's.
 pub const ROCKET_SIDES: [f32; 6] = [-0.21, -0.14, -0.07, 0.07, 0.14, 0.21];
@@ -3598,26 +3545,15 @@ pub const PLATFORM_SHARE_OF_PITCH: f32 = 0.4;
 /// construction models' Construct runs, 70 frames at 25 a second.
 #[cfg(test)]
 pub const CONSTRUCTION_SECONDS: f32 = 70.0 / 25.0;
-/// Where the nozzle of a carryall's right jet is, as [along, up, across] on its model: at the
-/// back of the jet on the end of the middle wing. The left one is across from it.
-pub const CARRYALL_JET_NOZZLE: [f32; 3] = [-0.2, 0.12, 0.4];
 /// The way an MCV faces to deploy, and a projector: along +z, to the map's left-bottom edge.
 const MCV_DEPLOY_HEADING: f32 = FRAC_PI_2;
 /// How long a construction yard takes to put itself together out of an MCV, and to fold back
 /// into one: its `_HC` model's Construct and Deconstruct, 192 frames each at 25 a second.
 pub const YARD_ASSEMBLES: f32 = 192.0 / 25.0;
-/// Where an MCV's drill is hinged, as [along, up].
-pub const MCV_DRILL_PIVOT: [f32; 2] = [1.0, 0.6];
-/// How far through its construction the scaffolding and cranes are up and work starts, and
-/// how far when work is over and they start to come down.
-pub const CONSTRUCTION_UP: f32 = 0.25;
-pub const CONSTRUCTION_DOWN: f32 = 0.75;
 /// How many empty squares may lie between a new building and the nearest of its owner's: the
 /// rules' `MaxBuildingPlacementTileDist` of 6 squares from one of its squares to one of theirs,
 /// either way across (0x595c90).
 pub const BUILD_REACH: i32 = 5;
-/// How many places on a building going up are being welded at once.
-pub const WELD_POINTS: usize = 4;
 
 /// Where a Kobra's cannon tip is, as [along, up], on its tracks and raised when deployed.
 pub const OR_KOBRA_TIP: [f32; 2] = [1.05, 0.5];
@@ -5131,81 +5067,6 @@ impl Unit {
         1.0 - (self.constructing / takes).clamp(0.0, 1.0)
     }
 
-    /// How much of its height is up, from 0 to 1: it only grows once the scaffolding and
-    /// cranes are up, and is whole before they come down.
-    pub fn raised(&self) -> f32 {
-        // An MCV deploys whole, inside its scaffolding.
-        if self.role == Role::Mcv {
-            return 1.0;
-        }
-        let work = CONSTRUCTION_DOWN - CONSTRUCTION_UP;
-        let t = ((self.construction_done() - CONSTRUCTION_UP) / work).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    }
-
-    /// Where a building going up is being welded, climbing as it rises.
-    pub fn weld_points(&self) -> [Point; WELD_POINTS] {
-        let (cols, rows) = self.role.plot_size(self.house);
-        let reach = cols.min(rows) as f32 * CELL_SIDE * 0.42;
-        let rise = self.raised() * self.role.building_top(self.house);
-        std::array::from_fn(|i| {
-            let (sin, cos) = (self.id as f32 * 2.4 + i as f32 * TAU / 4.0).sin_cos();
-            let height = 4.525 + (0.25 + 0.2 * i as f32) * rise;
-            (self.x + reach * cos, self.y + height, self.z + reach * sin)
-        })
-    }
-
-    /// Where vapor streams off it, leaning with it into its turns: the ends of an advanced
-    /// carryall's wings, and the nozzles of a carryall's jets at the ends of its middle wings.
-    pub fn wing_tips(&self) -> [Point; 2] {
-        let [ahead, up, out] = match self.role {
-            Role::Carryall => CARRYALL_JET_NOZZLE,
-            _ => [0.0, 0.1, 0.5],
-        };
-        let [stretch_ahead, stretch_up, stretch_out] = self.stretch();
-        let (ahead, up) = (ahead * stretch_ahead, up * stretch_up);
-        let (sin, cos) = self.heading.sin_cos();
-        let (bank_sin, bank_cos) = self.bank.sin_cos();
-        let height = self.y + self.altitude + up;
-        [-1.0, 1.0].map(|side| {
-            let out = side * out * stretch_out;
-            (
-                self.x + cos * ahead - sin * out * bank_cos,
-                height - out * bank_sin,
-                self.z + sin * ahead + cos * out * bank_cos,
-            )
-        })
-    }
-
-    /// How an MCV's drill stands: level until it deploys, then tipped down to 45 degrees and
-    /// bored in, turning all the while.
-    pub fn drill_pose(&self) -> DrillPose {
-        const TILTED_BY: f32 = 0.4;
-        const TURNS: f32 = 5.0;
-        let smooth = |t: f32| {
-            let t = t.clamp(0.0, 1.0);
-            t * t * (3.0 - 2.0 * t)
-        };
-        let done = if self.deployed {
-            1.0
-        } else if self.deployment == Deployment::Drilling {
-            self.yard_assembled()
-        } else {
-            0.0
-        };
-        DrillPose {
-            tilt: smooth(done / TILTED_BY) * FRAC_PI_4,
-            plunge: smooth((done - TILTED_BY) / (1.0 - TILTED_BY)),
-            spin: done * TURNS * TAU,
-        }
-    }
-
-    /// Whether an MCV's drill is biting into the ground now.
-    pub fn drill_is_biting(&self) -> bool {
-        const TOUCHES_AT: f32 = 0.2;
-        self.alive && self.deployment == Deployment::Drilling && self.yard_assembled() >= TOUCHES_AT
-    }
-
     /// Whether an MCV's yard is putting itself together or folding up, when it is told nothing.
     pub fn yard_is_changing(&self) -> bool {
         matches!(self.deployment, Deployment::Drilling | Deployment::Packing)
@@ -5220,13 +5081,6 @@ impl Unit {
             _ if self.deployed => 1.0,
             _ => 0.0,
         }
-    }
-
-    /// Where an MCV's drill goes into the ground.
-    pub fn drill_bite(&self) -> Point {
-        let [along, up] = MCV_DRILL_PIVOT;
-        let (x, _, z) = self.on_body((along + up, 0.0, 0.0));
-        (x, self.y + 2.263, z)
     }
 
     /// The grid squares it takes up, if it is a building.
@@ -5672,13 +5526,6 @@ impl Unit {
         }
     }
 
-    /// Where the smoke comes out of a factory's exhaust pipe, wherever it was turned.
-    pub fn exhaust_tip(&self) -> (f32, f32, f32) {
-        let [x, z] = FACTORY_PIPE;
-        let (x, z) = self.on_plot((x, z));
-        (x, self.y + FACTORY_PIPE_TOP * self.stretch()[1], z)
-    }
-
     /// How many times its model is stretched along its own three axes.
     pub fn stretch(&self) -> [f32; 3] {
         if self.role == Role::Mcv && self.deployed {
@@ -5694,16 +5541,6 @@ impl Unit {
             return std::array::from_fn(|i| wanted[i] / made[i]);
         }
         self.role.stretch(self.house)
-    }
-
-    /// Where a point of a building lies, given as (across, ahead) of its middle with its front
-    /// ahead in its model as made, before it was stretched and turned the way it faces.
-    fn on_plot(&self, (across, ahead): (f32, f32)) -> (f32, f32) {
-        let [stretch_across, _, stretch_ahead] = self.stretch();
-        let (x, z) = self
-            .facing
-            .turned((across * stretch_across, ahead * stretch_ahead));
-        (self.x + x, self.z + z)
     }
 
     /// Where a harvester stands on each of a refinery's pads, amid the pad's lights.
@@ -5769,20 +5606,6 @@ impl Unit {
     /// Which way is out along each of a refinery's pads, away from it.
     pub fn refinery_pad_ways(&self) -> [(f32, f32); 3] {
         std::array::from_fn(|pad| self.facing.turned(refinery_pad(self.house, pad).1))
-    }
-
-    /// Where a beacon flare gives off its smoke: its model's `#smoke` mark, atop its post.
-    pub fn flare_top(&self) -> Option<Point> {
-        let beacon = matches!(self.role, Role::Extra(extra) if extra.rules_name() == BEACON);
-        beacon.then_some((self.x, self.y + BEACON_SMOKE_UP, self.z))
-    }
-
-    /// Where the smoke comes out of a refinery's exhaust stacks.
-    pub fn stack_tops(&self) -> [Point; 2] {
-        REFINERY_STACKS.map(|stack| {
-            let (x, z) = self.on_plot(stack);
-            (x, self.y + REFINERY_STACK_TOP * self.stretch()[1], z)
-        })
     }
 
     /// Whether a harvester stands on the sand eating it, its scoop down.
@@ -14722,21 +14545,6 @@ mod tests {
     }
 
     #[test]
-    fn a_building_goes_up_only_between_the_frames_rising_and_coming_down() {
-        let mut barracks = Unit::for_test(MAP_MIDDLE_X, 2715.0, UnitKind::Building);
-        let at = |done: f32| {
-            let mut unit = barracks;
-            unit.constructing = CONSTRUCTION_SECONDS * (1.0 - done);
-            unit.raised()
-        };
-        assert_eq!(at(0.2), 0.0, "frames first");
-        assert!(at(0.5) > 0.0 && at(0.5) < 1.0, "then it grows");
-        assert_eq!(at(0.8), 1.0, "and stands whole as they come down");
-        barracks.constructing = 0.0;
-        assert_eq!(barracks.raised(), 1.0);
-    }
-
-    #[test]
     fn a_buildings_plan_is_its_occupy_rows_less_their_open_ground() {
         let house = Faction::Atreides;
         let plot = Role::Refinery.plot_at(house, (MAP_MIDDLE_X, 2715.0));
@@ -15997,6 +15805,8 @@ mod tests {
 
     #[test]
     fn a_tank_and_a_soldier_go_around_a_landing_pad_on_its_tower() {
+        /// How far its shaft reaches from its middle.
+        const SHAFT: f32 = 1.0;
         let terrain = open_map();
         for kind in [UnitKind::Vehicle, UnitKind::Infantry] {
             let [_, mut pad] = machine_and_pad(Role::AtOrni);
@@ -16009,7 +15819,7 @@ mod tests {
                 advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.05);
                 let unit = units[1];
                 let from_shaft = (unit.x - MAP_MIDDLE_X).hypot(unit.z - 2263.0);
-                assert!(from_shaft > PAD_DECK.1, "around it: {unit:?}");
+                assert!(from_shaft > SHAFT, "around it: {unit:?}");
                 assert_eq!(unit.y, terrain.height_at(unit.x, unit.z), "on the ground");
             }
             assert_eq!(
@@ -16405,7 +16215,6 @@ mod tests {
         }
         assert_eq!(units[0].heading, MCV_DEPLOY_HEADING);
         assert!(units[0].is_under_construction(), "in its scaffolding");
-        assert_eq!(units[0].raised(), 1.0, "whole, not rising from the ground");
         let mut seconds = 0.0;
         while !units[0].deployed {
             advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.02);
@@ -16451,27 +16260,6 @@ mod tests {
         units[0].constructing = YARD_ASSEMBLES / 2.0;
         assert_eq!(units[0].yard_assembled(), 0.5);
         assert!(!units[0].can_make(Role::Windtrap));
-    }
-
-    #[test]
-    fn an_mcvs_drill_lies_level_then_tips_to_45_degrees_and_bores_in_as_it_turns() {
-        let mut mcv = unit_at(MAP_MIDDLE_X, 2263.0, UnitKind::Vehicle);
-        mcv.role = Role::Mcv;
-        let packed = mcv.drill_pose();
-        assert_eq!((packed.tilt, packed.plunge), (0.0, 0.0));
-        mcv.deployment = Deployment::Drilling;
-        mcv.constructing = CONSTRUCTION_SECONDS * 0.5;
-        let half = mcv.drill_pose();
-        assert!(
-            half.tilt > 0.7 && half.spin > 1.0 && half.plunge < 1.0,
-            "{half:?}"
-        );
-        assert!(mcv.drill_is_biting());
-        mcv.deployment = Deployment::Idle;
-        mcv.constructing = 0.0;
-        switch_deployed(&mut mcv);
-        let done = mcv.drill_pose();
-        assert_eq!((done.tilt, done.plunge), (FRAC_PI_4, 1.0));
     }
 
     #[test]
@@ -16546,20 +16334,6 @@ mod tests {
         let (x, z) = Facing::RightTop.way_out();
         let (right, down) = crate::battlefield::across_and_down(x, z);
         assert!(right > 0.5 && down < -0.5, "{x} {z}");
-    }
-
-    #[test]
-    fn a_line_comes_to_a_plot_where_it_first_meets_it_and_not_from_inside() {
-        let plot = Plot {
-            u: 4,
-            v: 0,
-            cols: 2,
-            rows: 2,
-        };
-        assert_eq!(plot.entered_by((0.0, 1.0), (8.0, 1.0)), Some(0.5));
-        assert_eq!(plot.entered_by((0.0, 5.0), (8.0, 5.0)), None, "passes by");
-        assert_eq!(plot.entered_by((0.0, 1.0), (2.0, 1.0)), None, "stops short");
-        assert_eq!(plot.entered_by((5.0, 1.0), (9.0, 1.0)), None, "from inside");
     }
 
     #[test]

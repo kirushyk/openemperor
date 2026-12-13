@@ -11,7 +11,7 @@ const DISCS: u32 = 4;
 /// What only the disc that installs the game has.
 const INSTALL: &str = "INSTALL";
 /// The first disc's bag of music, and a house disc's.
-const SHARED_MUSIC: &str = "INSTALL/DATA/MUSIC/music.bag";
+pub const SHARED_MUSIC: &str = "INSTALL/DATA/MUSIC/music.bag";
 const HOUSE_MUSIC: &str = "MUSIC.BAG";
 /// A house disc's archive of movies: its index, and the movies themselves.
 const MOVIES_INDEX: &str = "MOVIES0001.RFH";

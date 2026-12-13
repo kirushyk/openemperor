@@ -311,6 +311,10 @@ void oe_draw(const OeVertex *vertices, uint32_t count, float r, float g, float b
     IDXGISwapChain_Present(g_swapchain, 1, 0);
 }
 
+void oe_alert(const char *title, const char *message) {
+    MessageBoxA(NULL, message, title, MB_OK | MB_ICONERROR);
+}
+
 void oe_shutdown(void) {
     ClipCursor(NULL);
     if (g_swapchain) IDXGISwapChain_Release(g_swapchain);

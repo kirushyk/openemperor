@@ -17,6 +17,7 @@ use crate::archive;
 use crate::battlefield::next_random;
 use crate::game::Faction;
 use crate::maps;
+use crate::needed::{Needed, Source};
 use crate::tok::{self, Token};
 use crate::units::{Facing, Role};
 use crate::xbf;
@@ -289,11 +290,46 @@ impl Data {
 
 static DATA: OnceLock<Data> = OnceLock::new();
 
-/// Reads the campaign off the disc mounted at `disc`. Without it there is none.
-pub fn load(disc: &Path) {
-    if let Some(data) = read(disc) {
-        let _ = DATA.set(data);
-    }
+/// What the campaign needs off the disc.
+pub fn needed() -> Vec<Needed> {
+    let campaign = Source::InCabinet {
+        index: CAMPAIGN_INDEX,
+        data: CAMPAIGN_DATA,
+    };
+    let interface = Source::InCabinet {
+        index: UI_INDEX,
+        data: UI_DATA,
+    };
+    let text = Source::InCabinet {
+        index: TEXT_INDEX,
+        data: TEXT_DATA,
+    };
+    let missions = Source::InCabinet {
+        index: MISSIONS_INDEX,
+        data: MISSIONS_DATA,
+    };
+    let models = Source::InCabinet {
+        index: MODEL_INDEX,
+        data: MODEL_DATA,
+    };
+    let scripts = START_SCRIPTS.map(|(_, script)| script);
+    let tutorial = format!("{TUTORIAL_SCRIPT}.tok");
+    [CONNECTIONS, PHASE_RULES, FORCED_MISSIONS]
+        .map(|name| (campaign, name))
+        .into_iter()
+        .chain([SCENE, MOVIES, NEW_UNITS].map(|name| (interface, name)))
+        .chain(TEXTS.map(|name| (text, name)))
+        .chain(MISSION_TEXTS.map(|name| (text, name)))
+        .chain([(text, SPOKEN), (missions, MISSION_LIST), (models, RULES)])
+        .chain(scripts.map(|name| (missions, name)))
+        .chain([(missions, tutorial.as_str())])
+        .map(|(source, name)| (source, name.to_string()))
+        .collect()
+}
+
+/// Reads the campaign off the disc mounted at `disc`. Whether it could.
+pub fn load(disc: &Path) -> bool {
+    read(disc).is_some_and(|data| DATA.set(data).is_ok())
 }
 
 /// The campaign the disc has, once read. Tests have one of their own.

@@ -10,7 +10,6 @@
 //! shows as a diamond: its first corner, (0, 0), at the top.
 
 use crate::fog::Fog;
-use crate::platform::Material;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::f32::consts::{FRAC_1_SQRT_2, TAU};
@@ -691,11 +690,6 @@ impl Terrain {
             .iter()
             .filter(move |(named, _)| named.eq_ignore_ascii_case(name))
             .map(|&(_, at)| at)
-    }
-
-    /// What the ground shader makes of this map: only its pictures.
-    pub fn material(&self) -> Material {
-        Material::Pictured
     }
 
     /// The cell a world point is in, if it is on the map.

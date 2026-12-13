@@ -150,6 +150,16 @@ impl Archive {
         entry.unpack(bytes)
     }
 
+    /// Whether it has an entry of this name, any case, all of it there.
+    pub fn holds(&self, name: &str) -> bool {
+        self.entries
+            .get(&name.to_lowercase())
+            .zip(self.data.metadata().ok())
+            .is_some_and(|(entry, data)| {
+                u64::from(entry.offset) + u64::from(entry.size) <= data.len()
+            })
+    }
+
     /// The names of its entries, in lower case.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.entries.keys().map(String::as_str)
@@ -205,11 +215,11 @@ pub fn utf16(bytes: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// A cabinet of one folder of one stored block, holding the files given.
-    fn cabinet(files: &[(&str, &[u8])]) -> Vec<u8> {
+    pub fn cabinet(files: &[(&str, &[u8])]) -> Vec<u8> {
         let data: Vec<u8> = files.iter().flat_map(|(_, bytes)| bytes.to_vec()).collect();
         let mut table = Vec::new();
         let mut offset = 0;

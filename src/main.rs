@@ -4,7 +4,6 @@ mod archive;
 mod battlefield;
 mod campaign;
 mod deflate;
-#[cfg(target_os = "macos")]
 mod discs;
 mod fog;
 mod font;
@@ -15,8 +14,8 @@ mod maps;
 mod mission;
 #[cfg(target_os = "macos")]
 mod music;
+mod needed;
 mod net;
-mod planet;
 mod platform;
 mod render;
 mod save;
@@ -30,20 +29,17 @@ mod video;
 mod weapons;
 mod xbf;
 
+use std::path::Path;
+use std::thread::JoinHandle;
 use std::time::Instant;
 
-/// Where the game's first disc is looked for if none of its discs is found mounted; and on
-/// it, the intro movie, the bag of music, and the menus' track in it.
-#[cfg(target_os = "macos")]
-const DISC: &str = "/Volumes/EMPEROR1";
-#[cfg(target_os = "macos")]
+/// The intro movie on the disc that installs the game.
 const INTRO_MOVIE: &str = "INSTALL/DATA/MOVIES/LEGALS.BIK";
 /// Where the first disc keeps the movies installed with the game.
 #[cfg(target_os = "macos")]
 const MOVIES: &str = "INSTALL/DATA/MOVIES";
 /// The movie on the disc that plays when a faction is picked for the campaign, before the
 /// player is asked to play for it.
-#[cfg(target_os = "macos")]
 fn faction_movie(faction: game::Faction) -> &'static str {
     match faction {
         game::Faction::Atreides => "INSTALL/DATA/MOVIES/I00_F03E.BIK",
@@ -66,8 +62,9 @@ const USAGE: &str = "\
 Usage: openemperor [OPTIONS] [MOVIE]
 
 Plays Emperor: Battle for Dune with the original game's data, read off its discs mounted
-under /Volumes (EMPEROR1 installs it; EMPEROR2 to EMPEROR4 add each house's movies, music
-and speech).
+under /Volumes. EMPEROR1, which installs it, has to be there with all it holds: without it
+the game says what is missing and does not start. EMPEROR2 to EMPEROR4 add each house's
+movies, music and speech.
 
 Arguments:
   [MOVIE]            A movie to play in place of the disc's intro
@@ -143,10 +140,6 @@ impl Options {
 /// Prints the battles `--mission` can go into: each script's name, and what it is.
 fn list_missions() {
     let names = campaign::mission_names();
-    if names.is_empty() {
-        eprintln!("No missions found: is the game's first disc mounted?");
-        std::process::exit(1);
-    }
     // Quoted where it has spaces, as a shell wants it given.
     let shown = |name: &str| {
         if name.contains(' ') {
@@ -312,6 +305,81 @@ fn try_campaign(house: &str) -> bool {
     all_won
 }
 
+/// Everything the game cannot go on without off the disc that installs it.
+fn needed() -> Vec<needed::Needed> {
+    let movies = [
+        INTRO_MOVIE,
+        faction_movie(game::Faction::Atreides),
+        faction_movie(game::Faction::Harkonnen),
+        faction_movie(game::Faction::Ordos),
+        discs::SHARED_MUSIC,
+    ];
+    let mut needed: Vec<needed::Needed> = movies
+        .into_iter()
+        .map(|name| (needed::Source::Disc, name.to_string()))
+        .chain(maps::needed())
+        .chain(campaign::needed())
+        .chain(render::needed_originals())
+        .collect();
+    #[cfg(target_os = "macos")]
+    needed.extend(sounds::needed());
+    needed
+}
+
+/// Reads the maps and the campaign off the disc, once all the game needs is found on it.
+/// What stops the game if it is not, in words for the player.
+fn read_disc(disc: &Path, campaign_maps: bool) -> Result<(), String> {
+    let lacks = |missing: Vec<String>| match missing.is_empty() {
+        true => Ok(()),
+        false => Err(lacking(disc, &missing)),
+    };
+    lacks(needed::missing(disc, &needed()))?;
+    // Neither goes by the other, and each takes a while.
+    let (maps, campaign) = std::thread::scope(|scope| {
+        let maps = scope.spawn(|| maps::load(disc, campaign_maps));
+        let campaign = campaign::load(disc);
+        (maps.join().unwrap_or(false), campaign)
+    });
+    if !maps || !campaign {
+        return Err(UNREADABLE.to_string());
+    }
+    let mut missing = maps::missing();
+    missing.extend(needed::missing(disc, &render::needed_new_units()));
+    lacks(missing)
+}
+
+/// What the player is told of files the disc lacks: the first of them by name.
+fn lacking(disc: &Path, missing: &[String]) -> String {
+    const NAMED: usize = 10;
+    let mut message = format!(
+        "The game needs the original's data, and the disc at {} lacks:\n",
+        disc.display()
+    );
+    for name in missing.iter().take(NAMED) {
+        message += &format!("\n{name}");
+    }
+    if missing.len() > NAMED {
+        message += &format!("\nand {} more", missing.len() - NAMED);
+    }
+    message
+}
+
+/// What the player is told with no disc to read, and with one whose files make no sense.
+const NO_DISC: &str = "The game needs the original's data, and Emperor: Battle for Dune's first \
+    disc is not there. Mount the disc, or an image of it, as EMPEROR1.";
+const UNREADABLE: &str = "The game needs the original's data, and some of it on Emperor: Battle \
+    for Dune's first disc cannot be read. The disc, or its image, may be damaged.";
+
+/// Ends the game, telling why on the terminal and, if `shown`, in a window of the system's, as
+/// a game is seldom started from a terminal.
+fn refuse(message: &str, shown: bool) -> ! {
+    eprintln!("{message}");
+    if shown {
+        platform::alert(render::TITLE, message);
+    }
+    std::process::exit(1);
+}
+
 fn main() {
     let options = match Options::parse(std::env::args_os().skip(1)) {
         Ok(options) => options,
@@ -329,23 +397,18 @@ fn main() {
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(1, |since| since.subsec_nanos());
-    // The disc's maps are listed before anything asks for one, the campaign's too if asked.
     // Whichever of the game's discs are mounted: the one that installs it has what every
-    // house shares, the others a house's own music and movies.
-    #[cfg(target_os = "macos")]
+    // house shares, the others a house's own music and movies. The maps it has are listed
+    // before anything asks for one, the campaign's too if asked.
+    let windowed =
+        !options.list_missions && options.try_missions.is_none() && options.try_campaign.is_none();
     let all_discs = discs::mounted();
-    #[cfg(target_os = "macos")]
-    let disc = all_discs
-        .iter()
-        .find(|disc| discs::installs(disc))
-        .cloned()
-        .unwrap_or_else(|| std::path::PathBuf::from(DISC));
-    #[cfg(target_os = "macos")]
-    let disc = disc.as_path();
-    #[cfg(target_os = "macos")]
-    maps::load(disc, options.campaign_maps);
-    #[cfg(target_os = "macos")]
-    campaign::load(disc);
+    let Some(disc) = all_discs.iter().find(|disc| discs::installs(disc)) else {
+        refuse(NO_DISC, windowed);
+    };
+    if let Err(message) = read_disc(disc, options.campaign_maps) {
+        refuse(&message, windowed);
+    }
     if options.list_missions {
         list_missions();
         return;
@@ -391,22 +454,30 @@ fn main() {
     .into_iter()
     .filter_map(|(asked, role)| asked.then_some(role))
     .collect();
-    #[cfg(target_os = "macos")]
-    let mounted = disc.is_dir();
-    // The disc's own models, read while the menus show, take the place of ours once read.
-    #[cfg(target_os = "macos")]
-    if mounted {
-        render::load_original_models(disc);
-        units::fire_from(render::original_muzzles);
-        weapons::launch_from(render::original_launch_point);
-        weapons::give_off_particles_with(render::original_model_particles());
-        let disc = disc.to_path_buf();
+    units::fire_from(render::original_muzzles);
+    weapons::launch_from(render::original_launch_point);
+    weapons::give_off_particles_with(render::original_model_particles());
+    // All the menus show and sound, and what every battle does, is read while the intro
+    // plays; the menus open once it is.
+    let mut reading = Some({
+        let disc = disc.clone();
+        #[cfg(target_os = "macos")]
         let houses = all_discs.clone();
         std::thread::spawn(move || {
-            sounds::load(&disc);
-            sounds::load_house_dialog(&houses);
-        });
-    }
+            #[cfg(target_os = "macos")]
+            {
+                sounds::load_house_dialog(&houses);
+                if !sounds::load(&disc) {
+                    return false;
+                }
+            }
+            render::load_original_models(&disc)
+        })
+    });
+    // The map whose ground is being read, which is done while the popup of its battle shows.
+    let mut reading_land: Option<(usize, JoinHandle<bool>)> = None;
+    // Which map's ground the pictures were given to the backend with, once they have been.
+    let mut pictures_given = None;
     // Which of its lines a unit says, each time another.
     #[cfg(target_os = "macos")]
     let mut line_random = seed | 1;
@@ -417,7 +488,7 @@ fn main() {
         let path = options
             .movie
             .clone()
-            .or_else(|| (mounted && options.mission.is_none()).then(|| disc.join(INTRO_MOVIE)));
+            .or_else(|| options.mission.is_none().then(|| disc.join(INTRO_MOVIE)));
         let intro = path.as_deref().and_then(video::Movie::open);
         if let Some(movie) = &intro {
             game.start_movie();
@@ -430,13 +501,12 @@ fn main() {
         }
         // From every disc that is mounted: each house's has its own music.
         let bags = discs::music_bags(&all_discs);
-        let menu_music = mounted.then(|| music::menu_tracks(&bags));
-        let battle_music = mounted.then(|| music::battle_tracks(&bags));
+        let menu_music = music::menu_tracks(&bags);
+        let battle_music = music::battle_tracks(&bags);
         (intro, menu_music, battle_music)
     };
-    if let Some(name) = &options.mission {
-        game.play_mission(name);
-    }
+    // The mission to go straight into, once what its loading screen shows is read.
+    let mut mission = options.mission;
     // The screen a movie was last looked for on, so that each faction's plays once per pick.
     #[cfg(target_os = "macos")]
     let mut movie_screen = game.screen;
@@ -446,10 +516,6 @@ fn main() {
     // When the battle track playing now is over, if one is.
     #[cfg(target_os = "macos")]
     let mut battle_track_ends: Option<Instant> = None;
-    // Which map's ground the pictures were given to the backend with, and whether the disc's,
-    // read with its models, were among them, once they have been.
-    #[cfg(target_os = "macos")]
-    let mut pictures_given = None;
     // The battlefield's sounds of firing and dying, waiting their turn and playing.
     #[cfg(target_os = "macos")]
     let mut effects = sounds::Effects::default();
@@ -480,10 +546,38 @@ fn main() {
         }
         let now = Instant::now();
         let seconds = (now - last).as_secs_f32();
-        // A battle with others runs alike only once all have the disc's models to go by.
-        #[cfg(target_os = "macos")]
+        // What the screens to come show is read ahead of them, and they wait for it.
+        if let Some(thread) = reading.take_if(|thread| thread.is_finished())
+            && !thread.join().unwrap_or(false)
         {
-            game.files_read = !mounted || render::original_is_read();
+            drop(platform);
+            refuse(UNREADABLE, true);
+        }
+        let map = game.battle_map;
+        if reading.is_none() && pictures_given != Some(map) {
+            let (_, thread) = reading_land
+                .take_if(|(read, _)| *read == map)
+                .unwrap_or_else(|| {
+                    let thread = std::thread::spawn(move || render::load_original_land(map));
+                    (map, thread)
+                });
+            if !thread.is_finished() {
+                reading_land = Some((map, thread));
+            } else if thread.join().unwrap_or(false) {
+                platform.set_pictures(&render::pictures(map), render::PICTURE_SIDE as u32);
+                let (wash, width, height) = render::original_wash(map).unwrap_or_default();
+                platform.set_wash(wash, width as u32, height as u32);
+                pictures_given = Some(map);
+            } else {
+                drop(platform);
+                refuse(UNREADABLE, true);
+            }
+        }
+        game.files_read = pictures_given == Some(map);
+        if game.files_read
+            && let Some(name) = mission.take()
+        {
+            game.play_mission(&name);
         }
         game.update(seconds);
         last = now;
@@ -610,12 +704,10 @@ fn main() {
         // The menus' pieces of every mounted disc play one after another in the menus, and
         // only there.
         #[cfg(target_os = "macos")]
-        if let Some(tracks) = &menu_music
-            && movie.is_none()
-        {
+        if movie.is_none() {
             if game.is_in_menus() {
                 if music::next_due(menu_track_ends, now, platform.sound_playing())
-                    && let Ok(sound) = tracks.try_recv()
+                    && let Ok(sound) = menu_music.try_recv()
                 {
                     let lasts = std::time::Duration::from_secs_f32(music::seconds(&sound));
                     platform.play_sound(&sound, video::SOUND_CHANNELS, video::SOUND_RATE, false);
@@ -630,7 +722,7 @@ fn main() {
         if game.screen != movie_screen {
             movie_screen = game.screen;
             let opened = match game.screen {
-                game::Screen::Movie(faction) if mounted => {
+                game::Screen::Movie(faction) => {
                     video::Movie::open(&disc.join(faction_movie(faction)))
                 }
                 // A house's opening movie is on its own disc.
@@ -662,10 +754,10 @@ fn main() {
         }
         // In battle the disc's long tracks play one after another, and stop when it is over.
         #[cfg(target_os = "macos")]
-        if let Some(tracks) = &battle_music {
+        {
             if game.in_battle {
                 if music::next_due(battle_track_ends, now, platform.sound_playing())
-                    && let Ok(sound) = tracks.try_recv()
+                    && let Ok(sound) = battle_music.try_recv()
                 {
                     let lasts = std::time::Duration::from_secs_f32(music::seconds(&sound));
                     platform.play_sound(&sound, video::SOUND_CHANNELS, video::SOUND_RATE, false);
@@ -674,16 +766,6 @@ fn main() {
             } else if battle_track_ends.take().is_some() && menu_track_ends.is_none() {
                 platform.stop_sound();
             }
-        }
-        #[cfg(target_os = "macos")]
-        let disc_read = render::original_is_read();
-        #[cfg(target_os = "macos")]
-        if pictures_given != Some((game.battle_map, disc_read)) {
-            let pictures = render::pictures(game.battle_map);
-            platform.set_pictures(&pictures, render::PICTURE_SIDE as u32);
-            let (wash, width, height) = render::original_wash(game.battle_map).unwrap_or_default();
-            platform.set_wash(wash, width as u32, height as u32);
-            pictures_given = Some((game.battle_map, disc_read));
         }
         platform.draw(&render::build_frame(&game), render::clear_color(&game));
     }
@@ -714,5 +796,40 @@ mod tests {
         assert!(parse(&["--try-campaign"]).is_err());
         assert!(parse(&["--mission"]).is_err());
         assert!(parse(&["--nonsense"]).is_err());
+    }
+
+    #[test]
+    fn the_disc_that_installs_the_game_has_all_it_needs_and_one_that_lacks_some_is_told_so() {
+        let Some(disc) = discs::mounted()
+            .into_iter()
+            .find(|disc| discs::installs(disc))
+        else {
+            return;
+        };
+        let mut needed = needed();
+        assert!(needed.len() > 300, "{}", needed.len());
+        assert_eq!(needed::missing(&disc, &needed), [""; 0]);
+        needed.push((needed::Source::Disc, "INSTALL/DATA/NONE.BAG".to_string()));
+        let missing = needed::missing(&disc, &needed);
+        assert_eq!(missing, ["INSTALL/DATA/NONE.BAG"]);
+        assert!(lacking(&disc, &missing).ends_with("\nINSTALL/DATA/NONE.BAG"));
+    }
+
+    #[test]
+    fn many_missing_files_are_told_by_the_first_ten_and_how_many_more() {
+        let missing: Vec<String> = (1..=25).map(|n| format!("file {n}")).collect();
+        let told = lacking(Path::new("/Volumes/EMPEROR1"), &missing);
+        assert!(told.contains("/Volumes/EMPEROR1 lacks:"));
+        assert!(told.contains("\nfile 10\n") && !told.contains("file 11"));
+        assert!(told.ends_with("and 15 more"));
+    }
+
+    #[test]
+    fn a_disc_with_nothing_on_it_stops_the_game_before_anything_is_read() {
+        let disc = std::env::temp_dir().join(format!("oe-{}-empty", std::process::id()));
+        std::fs::create_dir_all(&disc).unwrap();
+        let told = read_disc(&disc, false).unwrap_err();
+        assert!(told.ends_with(needed::CABINET), "{told}");
+        std::fs::remove_dir_all(disc).unwrap();
     }
 }

@@ -17,6 +17,8 @@ enum { MATERIAL_OBJECTS = 8 };
 enum { MATERIAL_DECALS = 9 };
 /* And when it is the sea's surface. */
 enum { MATERIAL_WATER = 1 };
+/* And the ground, with the wash over its pictures. */
+enum { MATERIAL_GROUND = 0 };
 
 @interface OeWindow : NSWindow
 @end
@@ -556,7 +558,7 @@ static void encode_mirror(id<MTLCommandBuffer> commands, id<MTLBuffer> buffer,
     id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     [encoder setRenderPipelineState:g_world_pipeline];
     [encoder setDepthStencilState:g_depth_write];
-    bind_world(encoder, empty_texture(), &mirrored, 0);
+    bind_world(encoder, empty_texture(), &mirrored, MATERIAL_GROUND);
     draw_list(encoder, buffer, offsets[0], world->ground_count);
     bind_world(encoder, empty_texture(), models_lit(&mirrored, world), MATERIAL_OBJECTS);
     draw_list(encoder, buffer, offsets[1], world->objects_count);
@@ -636,7 +638,7 @@ static void encode_pip(id<MTLCommandBuffer> commands, id<MTLTexture> target, uin
                                              (NSUInteger)r[2], (NSUInteger)r[3]}];
     [encoder setRenderPipelineState:g_world_pipeline];
     [encoder setDepthStencilState:g_depth_write];
-    bind_world(encoder, empty_texture(), &sky, world->material);
+    bind_world(encoder, empty_texture(), &sky, MATERIAL_GROUND);
     draw_list(encoder, buffer, offsets[0], seen.ground_count);
     if (seen.water_count) {
         bind_world(encoder, empty_texture(), &sky, MATERIAL_WATER);
@@ -716,7 +718,7 @@ static void encode_world(id<MTLCommandBuffer> commands, id<MTLTexture> target, u
     if (has_world) {
         [encoder setRenderPipelineState:g_world_pipeline];
         [encoder setDepthStencilState:g_depth_write];
-        bind_world(encoder, empty_texture(), &sky, world->material);
+        bind_world(encoder, empty_texture(), &sky, MATERIAL_GROUND);
         draw_list(encoder, buffer, offsets[0], world->ground_count);
         if (has_water) {
             bind_world(encoder, g_mirror, &sky, MATERIAL_WATER);
@@ -1029,6 +1031,14 @@ void oe_play_effect(const float *samples, uint32_t frames, int32_t channels, int
     g_effect_volumes[pick] = volume;
     set_volume(&g_effects[pick], volume * g_effects_volume);
     g_effect_ends[pick] = now + (double)frames / rate;
+}
+
+void oe_alert(const char *title, const char *message) {
+    @autoreleasepool {
+        CFUserNotificationDisplayAlert(0, kCFUserNotificationStopAlertLevel, NULL, NULL, NULL,
+                                       (__bridge CFStringRef)@(title),
+                                       (__bridge CFStringRef)@(message), NULL, NULL, NULL, NULL);
+    }
 }
 
 void oe_shutdown(void) {

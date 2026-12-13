@@ -18,7 +18,7 @@ const VERSION: (u16, u16) = (32, 0);
 const CLOSING: &str = "CSTeminateTag";
 /// Our tag, which tells our saves from the original's, and the version of what is in it.
 pub const OURS: &str = "OpenEmperor";
-pub const OURS_VERSION: u32 = 4;
+pub const OURS_VERSION: u32 = 5;
 /// The longest name a saved game can have, and the characters a name may not have, which no
 /// file name can.
 pub const NAME_MAX: usize = 32;

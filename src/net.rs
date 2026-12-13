@@ -18,7 +18,7 @@ use crate::save::{bytes_of, value_of};
 
 /// What two copies must have alike to play together: raised whenever what is sent, or how a
 /// battle runs, changes.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The UDP ports a host listens on for who looks for games, the first that is free: several, so
 /// that several copies on one machine can host.
 const PORTS: std::ops::Range<u16> = 48927..48935;

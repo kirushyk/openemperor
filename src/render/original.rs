@@ -11,6 +11,7 @@ use crate::archive::{self, Archive};
 use crate::battlefield::{self, CELL_SIDE, Terrain, View};
 use crate::fog::Fog;
 use crate::game::{CursorLook, Faction};
+use crate::needed::{Needed, Source};
 use crate::platform::{NO_PICTURE, Vertex, WorldVertex};
 use crate::units::{
     CrateKind, DUMP_SECONDS, Debris, Deployment, EAT_SECONDS, Flight, Frigate, Gender,
@@ -422,7 +423,7 @@ const fn look(
 }
 
 #[rustfmt::skip]
-const GUN_LOOKS: [GunLook; 51] = [
+const GUN_LOOKS: [GunLook; 53] = [
     look("HKGunTurret", None, MUZZLE3, None, MG_HIT),
     look("ATPillBox", None, None, None, MG_HIT),
     look("ATRocketTurret", None, MUZZLE3, MISSILE, MISSILE_HIT),
@@ -464,6 +465,8 @@ const GUN_LOOKS: [GunLook; 51] = [
     look("ORDustScout", None, MUZZLE1, None, MG_HIT),
     look("ORAPC", None, MUZZLE3, MISSILE, None),
     look("ORKobra", None, MUZZLE2, SHELL, None),
+    look("ORADP", None, None, Some("Bullets\\ormissile.xbf"), MISSILE_HIT),
+    look("OREITS", None, None, Some("Bullets\\eitsbomb.xbf"), SHELL_HIT),
     look("ORDeviator", None, MUZZLE3, Some("Bullets\\gasrocket.xbf"), DEVIATE_HIT),
     look("TLLeech", None, None, Some("Bullets\\leechbullet.xbf"), BLOOD),
     look("TLContaminator", None, None, None, BLOOD),
@@ -718,7 +721,8 @@ const ICONS: &[(Role, Option<Faction>, &str, &str)] = {
             Role::LaWindtrap,
             Some(Harkonnen),
             "HK_UpgWTrap",
-            "grey_HK_UpgWTrap",
+            // The disc has no grey one.
+            "HK_UpgWTrap",
         ),
         (
             Role::Smelter,
@@ -1215,9 +1219,6 @@ struct Original {
     symbol_scenes: Vec<Option<frontend::Scene>>,
     /// Each of `TAB_GLOWS`, if the disc has it.
     tab_glows: Vec<Option<frontend::Scene>>,
-    /// The symbol of each of `SYMBOLS`, as flat triangles in a square from -1 to 1 across and
-    /// down: none for one the disc has not.
-    symbols: Vec<Vec<[(f32, f32); 3]>>,
     archive: Archive,
     spice: Option<Spice>,
     /// The particle systems of all the models, each once, by the numbers their emissions have.
@@ -1611,20 +1612,19 @@ impl Picture {
     }
 }
 
-/// Starts reading the models off the disc mounted at `disc`, out of the way of everything
-/// else; until they are read, and if they cannot be, ours are drawn.
-pub fn load(disc: &Path) {
-    let disc = disc.to_path_buf();
-    std::thread::spawn(move || {
-        if let Some(original) = read_shapes(&disc) {
-            let _ = ORIGINAL.set(original);
-        }
-    });
+/// Reads the models and pictures off the disc mounted at `disc`, which takes seconds: nothing
+/// is drawn until they are read. Whether they could be.
+pub fn load(disc: &Path) -> bool {
+    read_shapes(disc).is_some_and(|original| ORIGINAL.set(original).is_ok())
 }
 
-/// Whether the disc's models and pictures have been read.
-pub fn is_read() -> bool {
-    ORIGINAL.get().is_some()
+/// Reads the ground of the map of this number, once the models are read, as its pictures come
+/// after theirs. Whether it could be.
+pub fn load_land(map: usize) -> bool {
+    let (Some(original), Some(land)) = (ORIGINAL.get(), lands().get(map)) else {
+        return false;
+    };
+    land.get_or_init(|| read_land(original, map)).is_some()
 }
 
 /// The pictures the original's models are painted with, once they are read, and then those of
@@ -1657,20 +1657,19 @@ pub(super) fn wash_reach(map: usize) -> [f32; 2] {
         .map_or([0.0; 2], |wash| [reach(wash.width), reach(wash.height)])
 }
 
-/// The ground of the map of this number in the disc's list, read the first time it is needed
-/// once the models are, since its pictures come after theirs.
-fn land(map: usize) -> Option<&'static Land> {
+/// The ground of each map of the disc's list, once it is read.
+fn lands() -> &'static [OnceLock<Option<Land>>] {
     static LANDS: OnceLock<Vec<OnceLock<Option<Land>>>> = OnceLock::new();
-    let original = ORIGINAL.get()?;
-    let lands = LANDS.get_or_init(|| {
+    LANDS.get_or_init(|| {
         (0..crate::maps::list().len())
             .map(|_| OnceLock::new())
             .collect()
-    });
-    lands
-        .get(map)?
-        .get_or_init(|| read_land(original, map))
-        .as_ref()
+    })
+}
+
+/// The ground of the map of this number in the disc's list, once it is read.
+fn land(map: usize) -> Option<&'static Land> {
+    lands().get(map)?.get()?.as_ref()
 }
 
 fn read_land(original: &Original, map: usize) -> Option<Land> {
@@ -1922,10 +1921,8 @@ pub(super) fn draw_spice(
     }
 }
 
-fn read_shapes(disc: &Path) -> Option<Original> {
-    let index = archive::from_cabinet(&disc.join(CABINET), INDEX)?;
-    let archive = Archive::open(&index, &disc.join(DATA))?;
-    let mut pictures = HashMap::new();
+/// The models the game draws with, by their names in the data file.
+fn model_names() -> impl Iterator<Item = &'static str> {
     let names = MODELS.iter().map(|&(_, _, name)| name);
     let names = names.chain(CONSTRUCTION_YARDS.iter().map(|&(_, name)| name));
     let names = names.chain(WALLS.iter().flat_map(|(_, pieces)| pieces.iter().copied()));
@@ -1945,13 +1942,77 @@ fn read_shapes(disc: &Path) -> Option<Original> {
     let names = names.chain(EXTRAS.iter().map(|&(_, name)| name));
     let names = names.chain(CRATES.iter().map(|&(_, name)| name));
     let names = names.chain(DEBRIS.iter().map(|&(_, name)| name));
-    let names = names.chain(
+    names.chain(
         GUN_LOOKS
             .iter()
             .flat_map(|look| [look.muzzle, look.bullet, look.hit])
             .flatten(),
-    );
-    let mut shapes: HashMap<_, _> = names
+    )
+}
+
+/// What drawing the game needs off the disc, by its names: every model it shows, every picture
+/// and every scene of the menus.
+pub fn needed() -> Vec<Needed> {
+    const MODELS: Source = Source::OnDisc {
+        index: INDEX,
+        data: DATA,
+    };
+    const INTERFACE: Source = Source::InCabinet {
+        index: UI_INDEX,
+        data: UI_DATA,
+    };
+    let pictures = LOGOS
+        .into_iter()
+        .chain(ICONS.iter().flat_map(|&(_, _, lit, grey)| [lit, grey]))
+        .chain(
+            UPGRADE_ICONS
+                .iter()
+                .flat_map(|(_, pictures)| pictures.iter().flat_map(|&(lit, grey)| [lit, grey])),
+        )
+        .chain(
+            SUPERWEAPON_ICONS
+                .iter()
+                .flat_map(|&(_, lit, grey)| [lit, grey]),
+        )
+        .map(|name| format!("{name}.tga"))
+        .chain((0..STEALTH_FRAMES).map(|frame| format!("hackedstealth{frame}.tga")))
+        .chain([SPICE, INK, RETICULE, STAIN, FONT_PICTURE].map(str::to_string))
+        .map(|name| format!("{TEXTURES}{name}"));
+    let scenes = MENU_SCENES
+        .iter()
+        .map(|&(_, name, _, _)| name.to_string())
+        .chain([NEW_UNITS_SCENE, FONT_LIST, SIDEBAR].map(str::to_string))
+        .chain(
+            CURSORS
+                .iter()
+                .map(|(_, name)| format!("{CURSOR_FOLDER}{name}.xbf")),
+        );
+    model_names()
+        .map(str::to_string)
+        .chain(pictures)
+        .chain([HALO_SCRIPT.to_string()])
+        .map(|name| (MODELS, name))
+        .chain(scenes.map(|name| (INTERFACE, name)))
+        .collect()
+}
+
+/// The models of the units the new units screen shows, which the campaign's data lists.
+pub fn needed_new_units() -> Vec<Needed> {
+    const INTERFACE: Source = Source::InCabinet {
+        index: UI_INDEX,
+        data: UI_DATA,
+    };
+    crate::campaign::new_unit_models()
+        .into_iter()
+        .map(|file| (INTERFACE, format!("{FRONTEND}{file}")))
+        .collect()
+}
+
+fn read_shapes(disc: &Path) -> Option<Original> {
+    let index = archive::from_cabinet(&disc.join(CABINET), INDEX)?;
+    let archive = Archive::open(&index, &disc.join(DATA))?;
+    let mut pictures = HashMap::new();
+    let mut shapes: HashMap<_, _> = model_names()
         .filter_map(|name| Some((name, read_shape(&archive, name, &mut pictures)?)))
         .collect();
     let variant = |name: &str, of: &str| {
@@ -2047,7 +2108,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             layers += 1;
             Spice::new(layers - 1)
         });
-    let logos = LOGOS
+    let logos: HashMap<_, _> = LOGOS
         .iter()
         .filter_map(|&name| {
             let image = xbf::tga(&archive.read(&format!("{TEXTURES}{name}.tga"))?)?;
@@ -2056,7 +2117,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             Some((name, layers - 1))
         })
         .collect();
-    let stealth = (0..STEALTH_FRAMES)
+    let stealth: Vec<_> = (0..STEALTH_FRAMES)
         .map_while(|frame| {
             let name = format!("{TEXTURES}hackedstealth{frame}.tga");
             let image = xbf::tga(&archive.read(&name)?)?;
@@ -2090,35 +2151,24 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         layers += 1;
         Some(layers - 1)
     };
-    let icons = ICONS
+    let icons: Vec<_> = ICONS
         .iter()
-        .map(|&(_, _, lit, grey)| {
-            let lit = give(lit)?;
-            Some((lit, give(grey).unwrap_or(lit)))
-        })
+        .map(|&(_, _, lit, grey)| Some((give(lit)?, give(grey)?)))
         .collect();
-    let upgrade_icons = UPGRADE_ICONS
+    let upgrade_icons: Vec<[_; 2]> = UPGRADE_ICONS
         .iter()
-        .map(|(_, pictures)| {
-            pictures.map(|(lit, grey)| {
-                let lit = give(lit)?;
-                Some((lit, give(grey).unwrap_or(lit)))
-            })
-        })
+        .map(|(_, pictures)| pictures.map(|(lit, grey)| Some((give(lit)?, give(grey)?))))
         .collect();
-    let superweapon_icons = SUPERWEAPON_ICONS
+    let superweapon_icons: Vec<_> = SUPERWEAPON_ICONS
         .iter()
-        .map(|&(_, lit, grey)| {
-            let lit = give(lit)?;
-            Some((lit, give(grey).unwrap_or(lit)))
-        })
+        .map(|&(_, lit, grey)| Some((give(lit)?, give(grey)?)))
         .collect();
-    let symbols = read_symbols(disc).unwrap_or_default();
+    let interface = Interface::open(disc)?;
     let mut given = frontend::Given::default();
-    let menus = MENU_SCENES
+    let menus: Vec<_> = MENU_SCENES
         .iter()
         .map(|&(_, name, left_out, _)| {
-            let model = read_interface(disc, name)?;
+            let model = interface.read(name)?;
             frontend::read_without(
                 &model,
                 left_out,
@@ -2132,27 +2182,28 @@ fn read_shapes(disc: &Path) -> Option<Original> {
     let new_units = crate::campaign::new_unit_models()
         .into_iter()
         .filter_map(|file| {
-            let model = read_interface(disc, &format!("{FRONTEND}{file}"))?;
+            let model = interface.read(&format!("{FRONTEND}{file}"))?;
             let scene =
                 frontend::read_model(&model, &archive, &mut pictures, &mut layers, &mut given)?;
             Some((file.to_lowercase(), scene))
         })
         .collect();
-    let new_unit_stand = read_interface(disc, NEW_UNITS_SCENE)
+    let new_unit_stand = interface
+        .read(NEW_UNITS_SCENE)
         .and_then(|model| frontend::stand(&model, NEW_UNIT_STAND));
     let lettering = archive
         .read(&format!("{TEXTURES}{FONT_PICTURE}"))
         .and_then(|bytes| xbf::tga(&bytes))
-        .zip(read_interface(disc, FONT_LIST))
+        .zip(interface.read(FONT_LIST))
         .and_then(|(image, listed)| lettering::read(&image, &listed, &mut pictures, &mut layers));
-    let cursors = CURSORS
+    let cursors: Vec<_> = CURSORS
         .iter()
         .map(|(_, name)| {
-            let model = read_interface(disc, &format!("{CURSOR_FOLDER}{name}.xbf"))?;
+            let model = interface.read(&format!("{CURSOR_FOLDER}{name}.xbf"))?;
             frontend::read(&model, &archive, &mut pictures, &mut layers, &mut given)
         })
         .collect();
-    let sidebar = read_interface(disc, SIDEBAR);
+    let sidebar = interface.read(SIDEBAR);
     let sidebar_frame = sidebar.as_ref().and_then(|model| {
         frontend::read_parts(
             model,
@@ -2163,7 +2214,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             &mut given,
         )
     });
-    let symbol_scenes = SYMBOLS
+    let symbol_scenes: Vec<_> = SYMBOLS
         .iter()
         .map(|(_, parts)| {
             let model = sidebar.as_ref()?;
@@ -2191,14 +2242,28 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             )
         })
         .collect();
-    (!shapes.is_empty()).then_some(Original {
+    // Each was found on the disc before, so one not read is damaged.
+    let whole = model_names().all(|name| shapes.contains_key(name))
+        && logos.len() == LOGOS.len()
+        && stealth.len() == STEALTH_FRAMES
+        && [ink, stain, reticule].iter().all(Option::is_some)
+        && spice.is_some()
+        && halo.is_some()
+        && lettering.is_some()
+        && icons.iter().all(Option::is_some)
+        && upgrade_icons.iter().flatten().all(Option::is_some)
+        && superweapon_icons.iter().all(Option::is_some)
+        && menus.iter().all(Option::is_some)
+        && cursors.iter().all(Option::is_some)
+        && sidebar_frame.is_some()
+        && symbol_scenes.iter().all(Option::is_some);
+    whole.then_some(Original {
         tab_glows,
         shapes,
         damaged,
         ruins,
         fallen,
         constructing,
-        symbols,
         logos,
         stealth,
         ink,
@@ -2265,12 +2330,24 @@ pub(super) fn lettering() -> Option<&'static Lettering> {
     ORIGINAL.get()?.lettering.as_ref()
 }
 
-/// A file out of the disc's interface archive.
-fn read_interface(disc: &Path, name: &str) -> Option<Vec<u8>> {
-    let cabinet = disc.join(CABINET);
-    let index = archive::from_cabinet(&cabinet, UI_INDEX)?;
-    let data = archive::from_cabinet(&cabinet, UI_DATA)?;
-    archive::read_in(&index, &data, name)
+/// The disc's interface archive, unpacked out of the cabinet, as many files are read from it.
+struct Interface {
+    index: Vec<u8>,
+    data: Vec<u8>,
+}
+
+impl Interface {
+    fn open(disc: &Path) -> Option<Self> {
+        let cabinet = std::fs::read(disc.join(CABINET)).ok()?;
+        Some(Interface {
+            index: archive::in_cabinet(&cabinet, UI_INDEX)?,
+            data: archive::in_cabinet(&cabinet, UI_DATA)?,
+        })
+    }
+
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
+        archive::read_in(&self.index, &self.data, name)
+    }
 }
 
 /// A menu screen's scene on the disc, which the original draws its controls on.
@@ -2398,54 +2475,6 @@ pub(super) fn draw_menu_frame(
     })
 }
 
-/// The sidebar's symbols out of its model, each in the order of `SYMBOLS`. The model faces
-/// along x, its right along y and its up along z.
-fn read_symbols(disc: &Path) -> Option<Vec<Vec<[(f32, f32); 3]>>> {
-    let model = xbf::parse(&read_interface(disc, SIDEBAR)?)?;
-    fn find(object: &Object, above: &[[f32; 4]; 4], name: &str) -> Option<Vec<[[f32; 3]; 3]>> {
-        let world = times(&object.transform, above);
-        if object.name.eq_ignore_ascii_case(name) {
-            let corner = |c: usize| object.vertices.get(c).map(|v| point(&world, v.position));
-            return object
-                .faces
-                .iter()
-                .map(|face| {
-                    Some([
-                        corner(face.corners[0])?,
-                        corner(face.corners[1])?,
-                        corner(face.corners[2])?,
-                    ])
-                })
-                .collect();
-        }
-        object
-            .children
-            .iter()
-            .find_map(|child| find(child, &world, name))
-    }
-    let symbols = SYMBOLS.iter().map(|&(_, parts)| {
-        let faces: Vec<[[f32; 3]; 3]> = parts
-            .iter()
-            .filter_map(|part| model.objects.iter().find_map(|o| find(o, &IDENTITY, part)))
-            .flatten()
-            .collect();
-        let (mut low, mut high) = ([f32::MAX; 2], [f32::MIN; 2]);
-        for &[_, y, z] in faces.iter().flatten() {
-            (low, high) = (
-                [low[0].min(y), low[1].min(z)],
-                [high[0].max(y), high[1].max(z)],
-            );
-        }
-        let middle = [(low[0] + high[0]) / 2.0, (low[1] + high[1]) / 2.0];
-        let half = ((high[0] - low[0]).max(high[1] - low[1]) / 2.0).max(f32::EPSILON);
-        faces
-            .iter()
-            .map(|face| face.map(|[_, y, z]| ((y - middle[0]) / half, (middle[1] - z) / half)))
-            .collect()
-    });
-    Some(symbols.collect())
-}
-
 /// Draws one of the sidebar's symbols as the original does, glowing in its own pictures, as
 /// big as fits a square `size` wide with its middle at `at`, as bright as `tint`, and this many
 /// seconds into its own animation if it is given one: the tabs' symbols turn round on the
@@ -2486,18 +2515,6 @@ pub(super) fn draw_tab_glow(
         scene.draw_icon(vertices, at, size, 1.0);
         true
     })
-}
-
-/// A symbol of the original's sidebar: flat triangles in a square from -1 to 1 across and
-/// down, once the disc's are read.
-pub fn symbol(symbol: Symbol) -> Option<&'static [[(f32, f32); 3]]> {
-    let at = SYMBOLS.iter().position(|&(of, _)| of == symbol)?;
-    ORIGINAL
-        .get()?
-        .symbols
-        .get(at)
-        .map(Vec::as_slice)
-        .filter(|faces| !faces.is_empty())
 }
 
 /// Whether a picture's pixel is a hole: see-through, or the magenta that stands for it.
@@ -3641,7 +3658,6 @@ pub fn model_particles() -> ModelParticles {
         cues: particle_cues,
         nozzle: particle_nozzle,
         system: |number| Some(&particles(number)?.system),
-        has_systems: |unit| shape_of(unit).is_some_and(|shape| !shape.emissions.is_empty()),
         plays_construction: plays_assembly,
     }
 }
@@ -3805,13 +3821,6 @@ fn as_damaged<T>(share: f32, shapes: &[Option<T>; 2]) -> Option<&T> {
         .find_map(|(&below, shape)| shape.as_ref().filter(|_| share < below))
 }
 
-/// Whether the disc's selection halo has been read.
-pub fn has_halo() -> bool {
-    ORIGINAL
-        .get()
-        .is_some_and(|original| original.halo.is_some())
-}
-
 /// Which of the pictures given to the backend is the picture-in-picture's frame, once the
 /// disc's pictures have been read.
 pub fn reticule() -> Option<usize> {
@@ -3880,11 +3889,6 @@ fn icon_at(role: Role, house: Faction) -> Option<usize> {
 #[cfg(test)]
 pub fn names_icon(role: Role, house: Faction) -> bool {
     icon_at(role, house).is_some()
-}
-
-/// Whether the unit is drawn with one of the original's models.
-pub(super) fn has_model(unit: &Unit) -> bool {
-    shape_of(unit).is_some()
 }
 
 /// Whether a building going up, or an MCV's yard putting itself together or folding up, is
@@ -4685,25 +4689,6 @@ pub(super) fn draw_effect(canvas: &mut Canvas, effect: &Effect) -> bool {
     true
 }
 
-/// Whether the disc's models of guns' flashes and hits have been read, which then take the
-/// place of ours.
-pub(super) fn shows_gunfire() -> bool {
-    ORIGINAL.get().is_some_and(|original| {
-        GUN_LOOKS
-            .iter()
-            .filter_map(|look| look.muzzle)
-            .any(|name| original.shapes.contains_key(name))
-    })
-}
-
-/// Whether the models' particle systems are read, which fire with their flame and gas in place
-/// of our sprays.
-pub(super) fn shows_particles() -> bool {
-    ORIGINAL
-        .get()
-        .is_some_and(|original| !original.particles.is_empty())
-}
-
 /// Which frame of its model's sequence of this name a shot is at, this many seconds in, going
 /// round it.
 fn played(shape: &Shape, name: &str, seconds: f32) -> Option<usize> {
@@ -4901,12 +4886,6 @@ fn falling(unit: &Unit) -> Option<(&'static Shape, &'static [(usize, usize)])> {
         .iter()
         .find(|sequence| sequence.name == EXPLODE)?;
     Some((shape, run.ranges.as_slice()))
-}
-
-/// Whether a destroyed unit falls apart as the original's model of it plays, rather than
-/// flying to pieces as ours does.
-pub fn falls_apart(unit: &Unit) -> bool {
-    unit.kind != UnitKind::Infantry && falling(unit).is_some()
 }
 
 /// Draws a destroyed building, tower or machine falling apart where it stood, as its model
@@ -5749,7 +5728,7 @@ mod tests {
         let mut sides = [seen_from(-1000.0), seen_from(1000.0)];
         sides.sort();
         assert_eq!(sides, [0, 3]);
-        // Without the disc's models there is none to draw, and ours is drawn.
+        // Until the disc's models are read there is none to draw.
         let terrain = Terrain::open_with_cliff(0.0, 2715.0, 271.5);
         let mut combat = crate::weapons::Combat::default();
         while combat.tornados.is_empty() {
@@ -6939,7 +6918,6 @@ mod tests {
         assert!(!still.iter().any(|(_, name)| name == "BuzzMoving"));
         // Destroyed, it falls apart as its own model plays its Explode run.
         let mut canvas = Canvas::default();
-        assert!(falls_apart(&saw));
         assert!(draw_ruin(
             &mut canvas,
             &Ruin {
@@ -7135,33 +7113,6 @@ mod tests {
             moved > now.len() / 3,
             "its wheel and all on it roll: {moved} of {}",
             now.len()
-        );
-    }
-
-    #[test]
-    fn a_vehicle_blown_apart_leaves_none_of_its_lights_glowing() {
-        let disc = Path::new("/Volumes/EMPEROR1");
-        let Some(original) = read_shapes(disc) else {
-            return;
-        };
-        let _ = ORIGINAL.set(original);
-        let mut tank = Unit::for_test(1000.0, 1000.0, UnitKind::Vehicle);
-        (tank.role, tank.house) = (Role::HkMissile, Faction::Harkonnen);
-        let mut standing = Canvas::default();
-        assert!(draw(&mut standing, &tank, [1.0; 3], 0.0));
-        assert!(
-            !standing.decals.is_empty(),
-            "its lamps glow while it stands"
-        );
-        let mut blown = Canvas::default();
-        super::super::without_glows(&mut blown, |canvas| {
-            draw(canvas, &tank, [1.0; 3], 0.0);
-        });
-        assert!(blown.decals.is_empty());
-        assert_eq!(
-            blown.objects.len(),
-            standing.objects.len(),
-            "all of it but them"
         );
     }
 
@@ -7889,7 +7840,7 @@ mod tests {
     #[test]
     fn the_discs_lettering_has_every_letter_of_its_list() {
         let disc = Path::new("/Volumes/EMPEROR1");
-        let Some(listed) = read_interface(disc, FONT_LIST) else {
+        let Some(listed) = Interface::open(disc).and_then(|i| i.read(FONT_LIST)) else {
             return;
         };
         let index = archive::from_cabinet(&disc.join(CABINET), INDEX).unwrap();
@@ -7945,7 +7896,7 @@ mod tests {
         let scenes: Vec<_> = MENU_SCENES
             .iter()
             .map(|&(menu, name, left_out, _)| {
-                let model = read_interface(disc, name).unwrap();
+                let model = Interface::open(disc).unwrap().read(name).unwrap();
                 let scene = frontend::read_without(
                     &model,
                     left_out,
@@ -8043,8 +7994,13 @@ mod scratch_measure {
     fn measure() {
         let disc = Path::new("/Volumes/EMPEROR1");
         let file = std::env::var("SCENE").unwrap_or("LOADSAVE".into());
-        let model =
-            xbf::parse(&read_interface(disc, &format!("FRONTEND\\{file}.XBF")).unwrap()).unwrap();
+        let model = xbf::parse(
+            &Interface::open(disc)
+                .unwrap()
+                .read(&format!("FRONTEND\\{file}.XBF"))
+                .unwrap(),
+        )
+        .unwrap();
         eprintln!(
             "sequences {:?}",
             model

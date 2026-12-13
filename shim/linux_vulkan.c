@@ -572,6 +572,11 @@ void oe_draw(const OeVertex *vertices, uint32_t count, float r, float g, float b
     g_frame = (g_frame + 1) % FRAMES;
 }
 
+void oe_alert(const char *title, const char *message) {
+    (void)title;
+    (void)message;
+}
+
 void oe_shutdown(void) {
     if (g_device) {
         vkDeviceWaitIdle(g_device);

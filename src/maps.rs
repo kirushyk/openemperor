@@ -5,6 +5,7 @@
 
 use crate::archive::{self, Archive, utf16};
 use crate::battlefield;
+use crate::needed::{Needed, Source};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -20,6 +21,8 @@ const LIST: &str = "Baseinfo.ini";
 /// What the ids of the skirmish maps start with, and the file each map's ground is in.
 const SKIRMISH: &str = "#m";
 const MAP_FILE: &str = "test.xbf";
+/// The files every map has: its ground, what may go where on it, its light and its wash.
+const MAP_FILES: [&str; 4] = [MAP_FILE, "test.CPF", "test.lit", "test.CPT"];
 
 /// One map a skirmish can be fought on.
 pub struct Map {
@@ -64,12 +67,39 @@ fn maps() -> Option<&'static Maps> {
     MAPS.get()
 }
 
+/// What listing the maps needs off the disc: each map's own files are known once they are
+/// listed, and `missing` looks for them.
+pub fn needed() -> Vec<Needed> {
+    let archive = Source::OnDisc {
+        index: INDEX,
+        data: DATA,
+    };
+    let text = Source::InCabinet {
+        index: TEXT_INDEX,
+        data: TEXT_DATA,
+    };
+    vec![(archive, LIST.to_string()), (text, TEXT.to_string())]
+}
+
 /// Reads which maps the disc mounted at `disc` has, the campaign's among the skirmish's if
-/// `campaign`. Without it, there are none.
-pub fn load(disc: &Path, campaign: bool) {
-    if let Some(maps) = read_maps(disc, campaign) {
-        let _ = MAPS.set(maps);
-    }
+/// `campaign`. Whether it could.
+pub fn load(disc: &Path, campaign: bool) -> bool {
+    read_maps(disc, campaign).is_some_and(|maps| !maps.list.is_empty() && MAPS.set(maps).is_ok())
+}
+
+/// Which of the files every map is made of the disc lacks, of those maps it lists.
+pub fn missing() -> Vec<String> {
+    let Some(Maps {
+        archive: Some(archive),
+        list,
+    }) = maps()
+    else {
+        return Vec::new();
+    };
+    list.iter()
+        .flat_map(|map| MAP_FILES.map(|file| format!("{}\\{file}", map.folder)))
+        .filter(|name| !archive.holds(name))
+        .collect()
 }
 
 /// The maps a skirmish can be fought on, in the order the original lists them.

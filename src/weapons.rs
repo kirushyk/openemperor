@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::{PI, TAU};
 
 use crate::units::{
-    Armour, BURNS_PAST, CANNON_HEIGHT, CANNON_SIDES, CONSTRUCTION_DOWN, CONSTRUCTION_UP, Debris,
-    LEECH_LIFE, Leech, Point, REPLICA_BULLET_DAMAGE, ROCKET_SIDES, Relations, Role, SMOKES_PAST,
-    TUBE_HEIGHT, Target, UPDATES_PER_SECOND, Unit, UnitKind, Wound, are_enemies, are_friends,
-    distance, substeps, turn_between,
+    Armour, BURNS_PAST, CANNON_HEIGHT, CANNON_SIDES, Debris, LEECH_LIFE, Leech, Point,
+    REPLICA_BULLET_DAMAGE, ROCKET_SIDES, Relations, Role, SMOKES_PAST, TUBE_HEIGHT, Target,
+    UPDATES_PER_SECOND, Unit, UnitKind, Wound, are_enemies, are_friends, distance, substeps,
+    turn_between,
 };
 
 /// A unit with nothing in range looks again this often, in seconds.
@@ -49,8 +49,6 @@ const BOMBARD_ARC: f32 = 0.2;
 const BOMBARD_CALM_SECONDS: f32 = 7.0;
 /// How long a cannon takes to come forward again after it recoils.
 const RECOIL_SECONDS: f32 = 0.5;
-/// How much of a tracer shell's path stays visible, in seconds of its flight.
-const TRACER_SECONDS: f32 = 0.2;
 
 /// How long a missile tank takes to reload once its whole salvo has gone, in seconds.
 const ROCKET_RELOAD_SECONDS: f32 = 8.0;
@@ -88,8 +86,6 @@ const SPRAY_CEILING: f32 = 90.51;
 const NO_UNIT: u32 = u32::MAX;
 /// How far beyond their own size a shot at a place can catch someone standing there.
 const PLACE_SHOT_SPREAD: f32 = 13.58;
-/// How long one puff of fire or gas shows, a little longer than the time between puffs.
-const SPRAY_SECONDS: f32 = 0.3;
 
 /// Health a repair vehicle gives back with each pulse, in the original's health.
 const REPAIR_HEALTH: f32 = 72.0;
@@ -111,8 +107,6 @@ const FLAMELETS_ALIVE_AT_MOST: usize = 400;
 const FLAMELETS_PER_GUSH: usize = 14;
 /// How high a flame turret's fire comes down to at the end of its reach.
 const FLAMELET_FALLS_TO: f32 = 18.1;
-/// Radians per second a cistern tumbles through the air.
-const CISTERN_TUMBLE: f32 = 9.0;
 const GAS_CLOUD_RADIUS: f32 = 113.1;
 const GAS_CLOUD_SECONDS: f32 = 3.0;
 /// Enough to kill any infantry within about a second.
@@ -226,11 +220,6 @@ const WRECK_GRAVITY: f32 = 407.3;
 pub const OVERKILL_BLOWS_APART: f32 = 0.3;
 /// What is damaged leaves this many of them free for explosions.
 const WEAR_PARTICLES_AT_MOST: usize = 600;
-/// Eruptions leave this many of them free for explosions.
-const ERUPTION_PARTICLES_AT_MOST: usize = 500;
-const ERUPTION_PARTICLES_PER_SECOND: f32 = 170.0;
-const ERUPTION_SECONDS: f32 = 3.5;
-const LAVA_PARTICLE_SECONDS: f32 = 2.4;
 
 /// The Death Hand's `DeathHandBomb`, which a deployed Devastator sets off too: as strong at the
 /// edge of its `BlastRadius` as in its middle, sparing the side that fired it.
@@ -906,10 +895,6 @@ pub struct Shell {
 }
 
 impl Missile {
-    pub fn is_plasma(&self) -> bool {
-        self.weapon == WeaponKind::Plasma
-    }
-
     /// Whether it is a sonic wave.
     pub fn is_sonic(&self) -> bool {
         self.weapon == WeaponKind::Sonic
@@ -942,16 +927,6 @@ impl Shell {
         self.elapsed
     }
 
-    /// The points of its arc it has just passed, nearest first, if it shows them.
-    pub fn tracer(&self) -> Option<[Point; 4]> {
-        matches!(self.weapon, WeaponKind::Bombard | WeaponKind::Siege).then(|| {
-            std::array::from_fn(|i| {
-                let behind = TRACER_SECONDS * (i as f32 + 1.0) / 4.0;
-                self.position_at((self.elapsed - behind).max(0.0))
-            })
-        })
-    }
-
     fn position_at(&self, elapsed: f32) -> Point {
         let t = elapsed / self.duration;
         let along = |a: f32, b: f32| a + (b - a) * t;
@@ -968,19 +943,9 @@ impl Shell {
         self.landing
     }
 
-    /// Whether it is an Eye in the Sky's bomb.
-    pub fn is_bomb(&self) -> bool {
-        self.weapon == WeaponKind::Bomb
-    }
-
     /// Where it was a moment ago, to show which way it is going.
     pub fn a_moment_ago(&self) -> Point {
         self.position_at((self.elapsed - 0.05).max(0.0))
-    }
-
-    /// How far round a cistern has tumbled on its way, if this is one.
-    pub fn cistern_turn(&self) -> Option<f32> {
-        (self.weapon == WeaponKind::Cistern).then_some(self.elapsed * CISTERN_TUMBLE)
     }
 
     /// Whether a cistern in flight has just touched someone it is meant to hurt.
@@ -1000,18 +965,6 @@ pub struct Beam {
     pub life: f32,
     /// A repair vehicle at work, not a laser.
     pub repair: bool,
-}
-
-/// A puff of fire or gas, spreading from where it was sprayed.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Spray {
-    pub from: Point,
-    pub heading: f32,
-    pub reach: f32,
-    pub half_angle: f32,
-    pub gas: bool,
-    /// From 1 when it is sprayed down to 0.
-    pub life: f32,
 }
 
 /// A shot from a gun on its way to where it hit, seen for just a moment.
@@ -1079,35 +1032,6 @@ pub struct Blast {
     pub radius: f32,
     /// From 1 when it goes off down to 0.
     pub life: f32,
-}
-
-/// Lava going up from a vent. It is only a sight: it hurts nobody.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Eruption {
-    pub at: Point,
-    /// From 1 when it starts down to 0.
-    pub life: f32,
-    /// How many particles it has yet to throw, short of a whole one.
-    owed: f32,
-}
-
-impl Eruption {
-    /// How hard it is going, from 0 as it starts and ends up to 1 halfway through.
-    pub fn strength(&self) -> f32 {
-        (self.life * (1.0 - self.life) * 4.0).max(0.0)
-    }
-}
-
-#[cfg(test)]
-impl Eruption {
-    /// One halfway through, burning its brightest.
-    pub fn at_for_test(at: Point) -> Self {
-        Eruption {
-            at,
-            life: 0.5,
-            owed: 0.0,
-        }
-    }
 }
 
 /// A spark or a puff of smoke thrown out by an explosion.
@@ -1203,18 +1127,6 @@ pub struct Wisp {
     fade: f32,
     /// How much its color changes each second.
     shift: [f32; 3],
-}
-
-/// How long the pieces of a destroyed vehicle stay in the air and on the ground.
-pub const SHATTER_SECONDS: f32 = 2.4;
-const SHATTERS_AT_MOST: usize = 16;
-
-/// A destroyed vehicle coming apart, its model's triangles flying from where it stood.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Shatter {
-    /// What it was, for its model.
-    pub unit: Unit,
-    pub age: f32,
 }
 
 /// How many pieces of its rules' `Debris` the original throws from a unit or a building
@@ -1323,62 +1235,6 @@ fn turn_about_up([x, y, z]: [f32; 3], angle: f32) -> [f32; 3] {
     [x * cos + z * sin, y, z * cos - x * sin]
 }
 
-/// The joints of a fallen soldier, as `Ragdoll::joints` holds them.
-pub const RAGDOLL_HEAD: usize = 0;
-pub const RAGDOLL_CHEST: usize = 1;
-pub const RAGDOLL_PELVIS: usize = 2;
-pub const RAGDOLL_ELBOWS: [usize; 2] = [3, 5];
-pub const RAGDOLL_HANDS: [usize; 2] = [4, 6];
-pub const RAGDOLL_KNEES: [usize; 2] = [7, 9];
-pub const RAGDOLL_FEET: [usize; 2] = [8, 10];
-const RAGDOLL_JOINTS: usize = 11;
-/// What keeps the joints their distance apart: the bones, and head to pelvis to stiffen the back.
-const RAGDOLL_BONES: [(usize, usize); 11] = [
-    (0, 1),
-    (1, 2),
-    (0, 2),
-    (1, 3),
-    (3, 4),
-    (1, 5),
-    (5, 6),
-    (2, 7),
-    (7, 8),
-    (2, 9),
-    (9, 10),
-];
-// /// Where each joint is on a soldier as it drops, as [along, up, across] from its feet.
-// const RAGDOLL_POSE: [[f32; 3]; RAGDOLL_JOINTS] = [
-//     [0.02, 0.6, 0.0],
-//     [0.0, 0.5, 0.0],
-//     [0.0, 0.3, 0.0],
-//     [0.06, 0.38, -0.12],
-//     [0.18, 0.38, -0.08],
-//     [0.06, 0.38, 0.12],
-//     [0.18, 0.38, 0.08],
-//     [0.05, 0.16, -0.06],
-//     [0.0, 0.03, -0.06],
-//     [0.05, 0.16, 0.06],
-//     [0.0, 0.03, 0.06],
-// ];
-/// How long a fallen soldier lies there, the last of it sinking out of sight.
-pub const RAGDOLL_SECONDS: f32 = 6.0;
-pub const RAGDOLL_SINK_SECONDS: f32 = 1.0;
-// const RAGDOLLS_AT_MOST: usize = 60;
-const RAGDOLL_GRAVITY: f32 = 678.8;
-// /// The share of soldiers thrown by an explosion that go head over heels.
-// const RAGDOLL_SALTO_CHANCE: f32 = 0.5;
-
-/// A fallen soldier: joints flung about, held together only by its bones.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Ragdoll {
-    /// Who it was, for how it looks.
-    pub unit: Unit,
-    pub joints: [Point; RAGDOLL_JOINTS],
-    velocities: [Point; RAGDOLL_JOINTS],
-    rest: [f32; RAGDOLL_BONES.len()],
-    pub age: f32,
-}
-
 /// How long a dead soldier's body lies before it is gone, the last of it sinking into the sand.
 pub const BODY_SECONDS: f32 = 10.0;
 pub const BODY_SINK_SECONDS: f32 = 1.0;
@@ -1442,9 +1298,7 @@ pub struct ModelParticles {
     pub nozzle: fn(Posing, u32, u32) -> Option<(Point, Point)>,
     /// A system by its number.
     pub system: fn(u32) -> Option<&'static crate::xbf::ParticleSystem>,
-    /// Whether a unit's model has particle systems, which show in place of our own wisps.
-    pub has_systems: fn(&Unit) -> bool,
-    /// Whether a building going up plays its own construction model, with no welding of ours.
+    /// Whether a building going up plays its own construction model.
     pub plays_construction: fn(&Unit) -> bool,
 }
 
@@ -1453,20 +1307,6 @@ static MODEL_PARTICLES: std::sync::OnceLock<ModelParticles> = std::sync::OnceLoc
 /// Has the models give off their particle systems' particles, once they are there to say.
 pub fn give_off_particles_with(particles: ModelParticles) {
     let _ = MODEL_PARTICLES.set(particles);
-}
-
-/// Whether a unit's model gives off its own particles, so that ours are not given off too.
-fn has_systems(unit: &Unit) -> bool {
-    MODEL_PARTICLES
-        .get()
-        .is_some_and(|particles| (particles.has_systems)(unit))
-}
-
-/// Whether a building going up plays its own construction model, so that it is not welded.
-fn plays_construction(unit: &Unit) -> bool {
-    MODEL_PARTICLES
-        .get()
-        .is_some_and(|particles| (particles.plays_construction)(unit))
 }
 
 /// One of a model's particle systems going on one of its parts, as GAME.EXE keeps it
@@ -1697,7 +1537,6 @@ pub struct Combat {
     pub shells: Vec<Shell>,
     pub beams: Vec<Beam>,
     pub flares: Vec<Flare>,
-    pub sprays: Vec<Spray>,
     pub blasts: Vec<Blast>,
     pub particles: Vec<Particle>,
     pub wisps: Vec<Wisp>,
@@ -1709,14 +1548,11 @@ pub struct Combat {
     tornado_wait: f32,
     /// Where tornados get their wandering from, apart from the explosions' scatter.
     tornado_random: u32,
-    pub eruptions: Vec<Eruption>,
     pub streaks: Vec<GunStreak>,
     /// Muzzle flashes and hits.
     pub effects: Vec<Effect>,
     pub wrecks: Vec<Wreck>,
-    pub ragdolls: Vec<Ragdoll>,
     pub bodies: Vec<Body>,
-    pub shatters: Vec<Shatter>,
     pub debris: Vec<DebrisPiece>,
     /// Where the next explosion's scatter comes from.
     random: u32,
@@ -1796,54 +1632,6 @@ impl Combat {
                 fade: 1.0 / (PARTICLE_SECONDS * (0.5 + next())),
             });
         }
-        self.random = random;
-    }
-
-    /// Keeps what erupts throwing lava and smoke.
-    fn work_eruptions(&mut self, dt: f32) {
-        if self.eruptions.is_empty() {
-            return;
-        }
-        let mut random = self.random | 1;
-        let room = ERUPTION_PARTICLES_AT_MOST.saturating_sub(self.particles.len());
-        let mut thrown = Vec::new();
-        for eruption in &mut self.eruptions {
-            eruption.life -= dt / ERUPTION_SECONDS;
-            // It gets going, then dies down.
-            let strength = eruption.strength();
-            eruption.owed += ERUPTION_PARTICLES_PER_SECOND * strength * dt;
-            while eruption.owed >= 1.0 {
-                eruption.owed -= 1.0;
-                if thrown.len() >= room {
-                    continue;
-                }
-                let mut next = || next_random(&mut random);
-                let smoke = next() < 0.25;
-                let angle = next() * TAU;
-                let out = next() * if smoke { 27.15 } else { 99.56 } * (0.4 + strength);
-                let up = if smoke {
-                    54.31 + next() * 54.31
-                } else {
-                    (226.3 + next() * 316.8) * (0.5 + 0.5 * strength)
-                };
-                let spot = (
-                    eruption.at.0 + (next() - 0.5) * 45.25,
-                    eruption.at.1,
-                    eruption.at.2 + (next() - 0.5) * 45.25,
-                );
-                thrown.push(Particle {
-                    position: spot,
-                    velocity: (angle.cos() * out, up, angle.sin() * out),
-                    size: (0.5 + next()) * if smoke { 31.68 } else { 9.956 },
-                    smoke,
-                    flame: false,
-                    life: 1.0,
-                    fade: 1.0 / (LAVA_PARTICLE_SECONDS * (0.5 + next())),
-                });
-            }
-        }
-        self.particles.append(&mut thrown);
-        self.eruptions.retain(|eruption| eruption.life > 0.0);
         self.random = random;
     }
 
@@ -2064,13 +1852,6 @@ impl Combat {
             });
         }
         self.random = random;
-        if self.shatters.len() >= SHATTERS_AT_MOST {
-            self.shatters.remove(0);
-        }
-        self.shatters.push(Shatter {
-            unit: *unit,
-            age: 0.0,
-        });
         self.ruins.push(Ruin {
             unit: *unit,
             age: 0.0,
@@ -2152,137 +1933,6 @@ impl Combat {
             age: 0.0,
         });
         self.hear(unit, Made::Died { wound, second });
-        // Our own ragdoll, flung about by its bones, before the original's deaths took its
-        // place:
-        // let (sin, cos) = unit.heading.sin_cos();
-        // let [along, up, across] = unit.stretch();
-        // let joints = RAGDOLL_POSE.map(|[a, u, c]| {
-        //     let (a, u, c) = (a * along, u * up, c * across);
-        //     (
-        //         unit.x + cos * a - sin * c,
-        //         unit.y + u,
-        //         unit.z + sin * a + cos * c,
-        //     )
-        // });
-        // let mut random = self.random | 1;
-        // let salto = next_random(&mut random) < RAGDOLL_SALTO_CHANCE;
-        // let flip_way = if next_random(&mut random) < 0.5 {
-        //     1.0
-        // } else {
-        //     -1.0
-        // };
-        // let mut wobble = |by: f32| (next_random(&mut random) - 0.5) * by;
-        // let velocities: [Point; RAGDOLL_JOINTS] = match blast {
-        //     Some((at, radius)) => {
-        //         let (dx, dz) = (unit.x - at.0, unit.z - at.2);
-        //         let away = dx.hypot(dz);
-        //         let (way_x, way_z) = if away > 2.263 {
-        //             (dx / away, dz / away)
-        //         } else {
-        //             (-cos, -sin)
-        //         };
-        //         let near = (1.0 - distance(at, center) / (radius + MARGIN)).max(0.3);
-        //         let throw = 54.31 + 104.1 * near;
-        //         let rise = 158.4 + 135.8 * near;
-        //         // Turning once around its middle in the time it is in the air.
-        //         let spin = if salto {
-        //             flip_way * TAU * RAGDOLL_GRAVITY / (2.0 * rise)
-        //         } else {
-        //             0.0
-        //         };
-        //         let (axis_x, axis_z) = (-way_z * spin, way_x * spin);
-        //         let (hub_x, hub_y, hub_z) = (unit.x, unit.y + 15.84, unit.z);
-        //         std::array::from_fn(|i| {
-        //             let (x, y, z) = joints[i];
-        //             let (out_x, out_y, out_z) = (x - hub_x, y - hub_y, z - hub_z);
-        //             // Without a salto, the top half going a little faster still tips it over.
-        //             let tumble = if salto {
-        //                 1.0
-        //             } else {
-        //                 0.85 + (y - unit.y) * 0.006629
-        //             };
-        //             (
-        //                 way_x * throw * tumble - axis_z * out_y + wobble(22.63),
-        //                 rise * tumble + axis_z * out_x - axis_x * out_z + wobble(22.63),
-        //                 way_z * throw * tumble + axis_x * out_y + wobble(22.63),
-        //             )
-        //         })
-        //     }
-        //     None => std::array::from_fn(|i| {
-        //         let backwards = (joints[i].1 - unit.y - 13.58) * 4.0;
-        //         (
-        //             -cos * backwards + wobble(22.63),
-        //             wobble(13.58),
-        //             -sin * backwards + wobble(22.63),
-        //         )
-        //     }),
-        // };
-        // self.random = random;
-        // let rest = RAGDOLL_BONES.map(|(a, b)| distance(joints[a], joints[b]));
-        // if self.ragdolls.len() >= RAGDOLLS_AT_MOST {
-        //     self.ragdolls.remove(0);
-        // }
-        // self.ragdolls.push(Ragdoll {
-        //     unit: *unit,
-        //     joints,
-        //     velocities,
-        //     rest,
-        //     age: 0.0,
-        // });
-    }
-
-    /// Lets fallen soldiers fall, their bones holding them together, until the ground stops
-    /// them and they have lain there long enough.
-    fn flop_ragdolls(&mut self, terrain: &Terrain, dt: f32) {
-        const STIFFNESS_PASSES: usize = 5;
-        const GROUND_GRIP: f32 = 0.8;
-        const JOINT_RADIUS: f32 = 1.584;
-        if dt <= 0.0 {
-            return;
-        }
-        self.ragdolls.retain_mut(|doll| {
-            doll.age += dt;
-            if doll.age >= RAGDOLL_SECONDS {
-                return false;
-            }
-            let before = doll.joints;
-            for (joint, velocity) in doll.joints.iter_mut().zip(&mut doll.velocities) {
-                velocity.1 -= RAGDOLL_GRAVITY * dt;
-                joint.0 += velocity.0 * dt;
-                joint.1 += velocity.1 * dt;
-                joint.2 += velocity.2 * dt;
-            }
-            for _ in 0..STIFFNESS_PASSES {
-                for (&(a, b), &rest) in RAGDOLL_BONES.iter().zip(&doll.rest) {
-                    let (from, to) = (doll.joints[a], doll.joints[b]);
-                    let apart = distance(from, to).max(0.004525);
-                    let pull = (apart - rest) / apart / 2.0;
-                    let way = (to.0 - from.0, to.1 - from.1, to.2 - from.2);
-                    let shift = (way.0 * pull, way.1 * pull, way.2 * pull);
-                    doll.joints[a] = (from.0 + shift.0, from.1 + shift.1, from.2 + shift.2);
-                    doll.joints[b] = (to.0 - shift.0, to.1 - shift.1, to.2 - shift.2);
-                }
-                for joint in &mut doll.joints {
-                    joint.1 = joint
-                        .1
-                        .max(terrain.height_at(joint.0, joint.2) + JOINT_RADIUS);
-                }
-            }
-            for i in 0..RAGDOLL_JOINTS {
-                let (now, was) = (doll.joints[i], before[i]);
-                let mut velocity = (
-                    (now.0 - was.0) / dt,
-                    (now.1 - was.1) / dt,
-                    (now.2 - was.2) / dt,
-                );
-                if now.1 <= terrain.height_at(now.0, now.2) + JOINT_RADIUS + 0.04525 {
-                    velocity.0 *= GROUND_GRIP;
-                    velocity.2 *= GROUND_GRIP;
-                }
-                doll.velocities[i] = velocity;
-            }
-            true
-        });
     }
 
     /// Fires a palace's superweapon at a point on the ground: the palace opens for it, and it
@@ -2405,10 +2055,8 @@ impl Combat {
             self.step(units, teams, terrain, step_seconds);
         }
         self.set_off_barrels(units, teams);
-        self.work_eruptions(dt);
         self.show_wear(units, dt);
         self.fall_wrecks(terrain, dt);
-        self.flop_ragdolls(terrain, dt);
         self.bodies.retain_mut(|body| {
             body.age += dt;
             body.age < BODY_SECONDS
@@ -2420,10 +2068,6 @@ impl Combat {
         self.ruins.retain_mut(|ruin| {
             ruin.age += dt;
             ruin.age < RUIN_SECONDS
-        });
-        self.shatters.retain_mut(|shatter| {
-            shatter.age += dt;
-            shatter.age < SHATTER_SECONDS
         });
         self.debris.retain_mut(|piece| {
             piece.since += dt;
@@ -2439,9 +2083,7 @@ impl Combat {
             effect.age += dt;
             effect.age < EFFECT_SECONDS
         });
-        self.weld(units, dt);
         self.raise_wisps(units, terrain, dt);
-        self.bite_with_drills(units, dt);
     }
 
     /// Runs the models' particle systems as GAME.EXE does: starts and stops them as the units'
@@ -2550,55 +2192,6 @@ impl Combat {
         }
     }
 
-    /// Sparks and dust thrown up from where an MCV is boring its drill into the ground.
-    fn bite_with_drills(&mut self, units: &[Unit], dt: f32) {
-        const SPARKS_PER_SECOND: f32 = 90.0;
-        const DUST_PER_SECOND: f32 = 120.0;
-        let biting = |u: &&Unit| u.drill_is_biting() && !plays_construction(u);
-        if !units.iter().any(|u| biting(&u)) {
-            return;
-        }
-        let dust = dust_color();
-        let mut random = self.random | 1;
-        for unit in units.iter().filter(biting) {
-            let bite = unit.drill_bite();
-            let mut next = || next_random(&mut random);
-            for _ in 0..(SPARKS_PER_SECOND * dt + next()) as usize {
-                if self.particles.len() >= PARTICLES_ALIVE_AT_MOST {
-                    break;
-                }
-                let (sin, cos) = (next() * TAU).sin_cos();
-                let speed = 67.88 + next() * 158.4;
-                self.particles.push(Particle {
-                    position: bite,
-                    velocity: (cos * speed, 67.88 + next() * 158.4, sin * speed),
-                    size: (0.5 + next()) * 2.715,
-                    smoke: false,
-                    flame: false,
-                    life: 1.0,
-                    fade: 1.0 / (0.25 + next() * 0.35),
-                });
-            }
-            for _ in 0..(DUST_PER_SECOND * dt + next()) as usize {
-                if self.wisps.len() >= WISPS_ALIVE_AT_MOST {
-                    break;
-                }
-                let (sin, cos) = (next() * TAU).sin_cos();
-                let speed = 36.2 + next() * 72.41;
-                self.wisps.push(Wisp {
-                    position: bite,
-                    velocity: (cos * speed, 36.2 + next() * 81.46, sin * speed),
-                    size: 11.31 + next() * 11.31,
-                    color: dust,
-                    life: 1.0,
-                    fade: 0.9 + next() * 0.6,
-                    shift: [0.0; 3],
-                });
-            }
-        }
-        self.random = random;
-    }
-
     /// Spins up the odd tornado out of the sand, walks those there are over the land, and
     /// throws up dust where each touches the ground. Where there is no sand, as on the
     /// Heighliner's deck, none spins up.
@@ -2665,21 +2258,11 @@ impl Combat {
         self.wisps.append(&mut wisps);
     }
 
-    /// Lets the wisps in the air drift and thin, and adds vapor behind the wing ends of the
-    /// carryalls under way, smoke out of exhaust pipes and stacks, dust behind what rolls over
-    /// the sand, and clouds of it in front of harvesters scooping it up.
+    /// Lets the wisps in the air drift and thin, and adds dust behind what rolls over the sand,
+    /// and clouds of it in front of harvesters scooping it up.
     fn raise_wisps(&mut self, units: &[Unit], terrain: &Terrain, dt: f32) {
-        const VAPOR_PER_SECOND: f32 = 30.0;
         const DUST_PER_SECOND: f32 = 14.0;
-        const EXHAUST_PER_SECOND: f32 = 9.0;
         const HARVEST_DUST_PER_SECOND: f32 = 45.0;
-        // The beacon's effect: 25 puffs a second rising 5 a frame, starting white and losing
-        // 17 of red and blue and 7 of green, out of 255, and 17 of how much shows, each frame.
-        const FLARE_PER_SECOND: f32 = 25.0;
-        const FLARE_RISE: f32 = 5.0 * 25.0;
-        const FLARE_FADE: f32 = 17.0 * 25.0 / 255.0;
-        const FLARE_SHIFT: [f32; 3] = [-FLARE_FADE, -7.0 * 25.0 / 255.0, -FLARE_FADE];
-        const VAPOR: [f32; 3] = [0.94, 0.96, 1.0];
         for wisp in &mut self.wisps {
             wisp.position.0 += wisp.velocity.0 * dt;
             wisp.position.1 += wisp.velocity.1 * dt;
@@ -2690,31 +2273,9 @@ impl Combat {
             }
         }
         self.wisps.retain(|w| w.life > 0.0);
-        // What a model's own particle systems give off in its place is not given off too.
-        let leaves_vapor = |u: &Unit| {
-            matches!(u.role, Role::AdvCarryall | Role::Carryall) && u.is_moving() && !has_systems(u)
-        };
-        let smokes = |u: &Unit| {
-            u.role == Role::Factory
-                && u.house == Faction::Harkonnen
-                && u.alive
-                && !u.is_under_construction()
-                && !has_systems(u)
-        };
-        let stacks_smoke = |u: &Unit| {
-            u.role == Role::Refinery && u.alive && !u.is_under_construction() && !has_systems(u)
-        };
         let raises_dust = |u: &Unit| u.role.rolls() && u.is_moving() && !terrain.is_rock(u.x, u.z);
-        let flares = |u: &Unit| u.alive && u.flare_top().is_some() && !has_systems(u);
         let eats = |u: &Unit| u.is_harvesting() && !terrain.is_rock(u.x, u.z);
-        if !units.iter().any(|u| {
-            leaves_vapor(u)
-                || raises_dust(u)
-                || smokes(u)
-                || stacks_smoke(u)
-                || flares(u)
-                || eats(u)
-        }) {
+        if !units.iter().any(|u| raises_dust(u) || eats(u)) {
             return;
         }
         let dust = dust_color();
@@ -2722,76 +2283,6 @@ impl Combat {
         let mut wisps = Vec::new();
         for unit in units {
             let mut next = || next_random(&mut random);
-            if leaves_vapor(unit) {
-                for tip in unit.wing_tips() {
-                    for _ in 0..(VAPOR_PER_SECOND * dt + next()) as usize {
-                        wisps.push(Wisp {
-                            position: tip,
-                            velocity: (0.0, -4.525, 0.0),
-                            size: 3.168 + next() * 2.263,
-                            color: VAPOR,
-                            life: 1.0,
-                            fade: 1.1 + next() * 0.5,
-                            shift: [0.0; 3],
-                        });
-                    }
-                }
-            }
-            if smokes(unit) {
-                for _ in 0..(EXHAUST_PER_SECOND * dt + next()) as usize {
-                    wisps.push(Wisp {
-                        position: unit.exhaust_tip(),
-                        velocity: (
-                            (next() - 0.5) * 13.58 + 6.788,
-                            36.2 + next() * 22.63,
-                            (next() - 0.5) * 13.58,
-                        ),
-                        size: 9.051 + next() * 7.241,
-                        color: [0.2 + next() * 0.14; 3],
-                        life: 1.0,
-                        fade: 0.3 + next() * 0.25,
-                        shift: [0.0; 3],
-                    });
-                }
-            }
-            if stacks_smoke(unit) {
-                for top in unit.stack_tops() {
-                    for _ in 0..(EXHAUST_PER_SECOND * dt + next()) as usize {
-                        wisps.push(Wisp {
-                            position: top,
-                            velocity: (
-                                (next() - 0.5) * 13.58 + 6.788,
-                                45.25 + next() * 27.15,
-                                (next() - 0.5) * 13.58,
-                            ),
-                            size: 9.956 + next() * 8.146,
-                            color: [0.22 + next() * 0.14; 3],
-                            life: 1.0,
-                            fade: 0.25 + next() * 0.2,
-                            shift: [0.0; 3],
-                        });
-                    }
-                }
-            }
-            // A beacon sends up flare puffs from the top of its post as its model's effect has
-            // them: white, turning green as they fade out within 15 updates.
-            if let Some(top) = unit.flare_top().filter(|_| flares(unit)) {
-                for _ in 0..(FLARE_PER_SECOND * dt + next()) as usize {
-                    wisps.push(Wisp {
-                        position: top,
-                        velocity: (
-                            (next() - 0.5) * 9.051,
-                            FLARE_RISE * (0.8 + next() * 0.4),
-                            (next() - 0.5) * 9.051,
-                        ),
-                        size: 6.788 + next() * 6.788,
-                        color: [1.0; 3],
-                        life: 1.0,
-                        fade: FLARE_FADE,
-                        shift: FLARE_SHIFT,
-                    });
-                }
-            }
             if eats(unit) {
                 // Thrown up and out in front of the scoop, billowing over the harvester.
                 let (sin, cos) = unit.heading.sin_cos();
@@ -2847,57 +2338,6 @@ impl Combat {
         let room = WISPS_ALIVE_AT_MOST.saturating_sub(self.wisps.len());
         wisps.truncate(room);
         self.wisps.append(&mut wisps);
-    }
-
-    /// Sparks and flashes from the few places being welded on what is going up.
-    fn weld(&mut self, units: &[Unit], dt: f32) {
-        const SPARKS_PER_SECOND: f32 = 110.0;
-        let welding = |u: &&Unit| {
-            u.is_under_construction()
-                && (CONSTRUCTION_UP..=CONSTRUCTION_DOWN).contains(&u.construction_done())
-                && !plays_construction(u)
-        };
-        if !units.iter().any(|u| welding(&u)) {
-            return;
-        }
-        let mut random = self.random | 1;
-        for unit in units.iter().filter(welding) {
-            for point in unit.weld_points() {
-                let mut next = || next_random(&mut random);
-                let count = (SPARKS_PER_SECOND * dt + next()) as usize;
-                for spark in 0..count {
-                    if self.particles.len() >= PARTICLES_ALIVE_AT_MOST {
-                        break;
-                    }
-                    let angle = next() * TAU;
-                    let speed = 54.31 + next() * 172.0;
-                    let flash = spark == 0;
-                    let velocity = if flash {
-                        (0.0, 0.0, 0.0)
-                    } else {
-                        (
-                            angle.cos() * speed,
-                            36.2 + next() * 144.8,
-                            angle.sin() * speed,
-                        )
-                    };
-                    self.particles.push(Particle {
-                        position: point,
-                        velocity,
-                        size: if flash { 9.051 } else { (0.5 + next()) * 2.263 },
-                        smoke: false,
-                        flame: false,
-                        life: 1.0,
-                        fade: if flash {
-                            1.0 / 0.06
-                        } else {
-                            1.0 / (0.2 + next() * 0.35)
-                        },
-                    });
-                }
-            }
-        }
-        self.random = random;
     }
 
     /// What has lost enough of its health smokes, more the worse it is, and past that burns.
@@ -2969,7 +2409,6 @@ impl Combat {
         fade(&mut self.beams, dt / BEAM_SECONDS, |b| &mut b.life);
         fade(&mut self.flares, dt / FLARE_SECONDS, |f| &mut f.life);
         fade(&mut self.streaks, dt / STREAK_SECONDS, |s| &mut s.life);
-        fade(&mut self.sprays, dt / SPRAY_SECONDS, |s| &mut s.life);
         fade(&mut self.blasts, dt / BLAST_SECONDS, |b| &mut b.life);
         self.fly_particles(terrain, dt);
         self.fly_flamelets(dt);
@@ -3259,16 +2698,7 @@ impl Combat {
             }
             if unit.role == Role::HkFlameTurret {
                 self.gush_flamelets(unit.nozzle(nozzle), heading, reach, half_angle);
-                continue;
             }
-            self.sprays.push(Spray {
-                from: unit.nozzle(nozzle),
-                heading,
-                reach,
-                half_angle,
-                gas: unit.weapon == WeaponKind::Gas,
-                life: 1.0,
-            });
         }
     }
 
@@ -4403,23 +3833,19 @@ crate::save::saved! {
     struct Missile { position, direction, weapon, target_id, place, shooter, fuel, flown, number }
     struct Shell { start, landing, elapsed, duration, arc, weapon, hurts_all, shooter }
     struct Beam { from, to, life, repair }
-    struct Spray { from, heading, reach, half_angle, gas, life }
     struct GunStreak { from, to, life }
     struct Wreck { unit, velocity, spin, owed }
     struct Flare { at, direction, size, life }
     struct Gun { role, house, weapon }
     struct Effect { at, direction, age, hit, gun }
     struct Blast { at, radius, life }
-    struct Eruption { at, life, owed }
     struct Particle { position, velocity, size, smoke, flame, life, fade }
     struct Tornado { at, heading, life, fade, phase }
     struct Flamelet { position, velocity, size, heat, life, fade }
     struct WalkerRocket { walker_id, tube, wait, target_id, place }
     struct GasCloud { center, life, hurts_all, shooter }
     struct Wisp { position, velocity, size, color, life, fade, shift }
-    struct Shatter { unit, age }
     struct DebrisPiece { debris, at, before, ways, ways_before, velocity, spin, left, since }
-    struct Ragdoll { unit, joints, velocities, rest, age }
     struct Body { unit, wound, second, age }
     enum Giver { Unit(id), Body(id), Site(id), Shot(number) }
     struct Emitter { giver, system, part, wait }
@@ -4432,7 +3858,7 @@ crate::save::saved! {
     struct Splat { at, age }
     struct Noise { unit, made }
     enum Made { Fired { second }, Died { wound, second }, Shield { up }, Projected }
-    struct Combat { missiles, missiles_fired, shells, beams, flares, sprays, blasts, particles, wisps, flamelets, gas_clouds, walker_rockets, tornados, tornado_wait, tornado_random, eruptions, streaks, effects, wrecks, ragdolls, bodies, shatters, debris, random, launches, spectacles, stains, shows_heard, splats, ruins, noises, emitters, posed, motes, motes_since }
+    struct Combat { missiles, missiles_fired, shells, beams, flares, blasts, particles, wisps, flamelets, gas_clouds, walker_rockets, tornados, tornado_wait, tornado_random, streaks, effects, wrecks, bodies, debris, random, launches, spectacles, stains, shows_heard, splats, ruins, noises, emitters, posed, motes, motes_since }
 }
 
 #[cfg(test)]
@@ -4519,7 +3945,6 @@ mod tests {
                 Posing::Body(_) | Posing::Shot(_) => None,
             },
             system: |number| [&THROWN, &HELD].get(number as usize).copied(),
-            has_systems: |_| true,
             plays_construction: |_| false,
         }
     }
@@ -5386,45 +4811,6 @@ mod tests {
         assert_eq!(units[0].health, health);
     }
 
-    #[test]
-    fn an_eruption_dies_down_and_explosions_still_find_room() {
-        let mut combat = Combat::default();
-        combat.eruptions.push(Eruption {
-            at: (0.0, 0.0, 1810.0),
-            life: 1.0,
-            owed: 0.0,
-        });
-        for _ in 0..(ERUPTION_SECONDS * 50.0) as usize + 1 {
-            combat.work_eruptions(0.02);
-        }
-        assert!(
-            combat.eruptions.iter().all(|e| e.at != (0.0, 0.0, 1810.0)),
-            "it ended"
-        );
-        combat.particles.clear();
-        for _ in 0..400 {
-            combat.eruptions.push(Eruption {
-                at: (0.0, 0.0, 1810.0),
-                life: 1.0,
-                owed: 0.0,
-            });
-            combat.work_eruptions(0.05);
-        }
-        assert!(combat.particles.len() <= ERUPTION_PARTICLES_AT_MOST);
-        let before = combat.particles.len();
-        combat.explode((0.0, 0.0, 1810.0), 45.25);
-        assert!(combat.particles.len() > before);
-    }
-
-    #[test]
-    fn nothing_erupts_on_its_own() {
-        let mut combat = Combat::default();
-        for _ in 0..1000 {
-            combat.advance(&mut [], &Relations::of_teams(&TEAMS), flat(), 0.05);
-        }
-        assert!(combat.eruptions.is_empty() && combat.particles.is_empty());
-    }
-
     /// A unit of a role at a point, for the player, its weapon as the role's.
     fn as_role(role: Role, x: f32, z: f32) -> Unit {
         let mut unit = Unit::for_test(x, z, role.kind());
@@ -5549,7 +4935,7 @@ mod tests {
     }
 
     #[test]
-    fn a_flame_tank_sprays_from_two_nozzles_at_ten_and_two_oclock() {
+    fn a_flame_tank_burns_what_its_two_oclock_nozzle_points_at_hardly_turning() {
         // Its target is ahead and to the right, where its two o'clock nozzle points.
         let way = FLAME_TANK_NOZZLES[1];
         let target = target_at(90.51 * way.cos(), 2715.0 + 90.51 * way.sin());
@@ -5562,17 +4948,6 @@ mod tests {
             units[0].heading
         );
         assert!(units[1].health < units[1].max_health());
-        let headings: Vec<f32> = combat.sprays.iter().map(|s| s.heading).collect();
-        assert!(
-            headings
-                .iter()
-                .any(|h| (h - units[0].heading - way).abs() < 0.01)
-        );
-        assert!(
-            headings
-                .iter()
-                .any(|h| (h - units[0].heading + way).abs() < 0.01)
-        );
     }
 
     #[test]
@@ -5676,7 +5051,6 @@ mod tests {
             Wound::Burnt,
             "what burnt it says so"
         );
-        assert!(combat.ragdolls.is_empty(), "no ragdoll any more");
         let mut units: [Unit; 0] = [];
         run(&mut combat, &mut units, BODY_SECONDS - 1.0);
         assert_eq!(combat.bodies.len(), 3, "it lies there");
@@ -5699,98 +5073,8 @@ mod tests {
         }
     }
 
-    // Our own ragdoll's tests, from before the original's deaths took its place:
-    // #[test]
-    // fn a_soldier_caught_by_an_explosion_is_thrown_away_from_it_and_comes_down() {
-    //     let soldier = target_at(181.0, 2715.0);
-    //     let mut combat = Combat::default();
-    //     combat.explode((135.8, 13.58, 2715.0), 90.51);
-    //     combat.drop_body(&soldier);
-    //     let start = combat.ragdolls[0].joints[RAGDOLL_PELVIS];
-    //     let mut highest = start.1;
-    //     for _ in 0..200 {
-    //         combat.flop_ragdolls(flat(), 1.0 / 60.0);
-    //         highest = highest.max(combat.ragdolls[0].joints[RAGDOLL_PELVIS].1);
-    //     }
-    //     let doll = &combat.ragdolls[0];
-    //     assert!(highest > start.1 + 22.63, "up it goes: {highest}");
-    //     assert!(
-    //         doll.joints[RAGDOLL_PELVIS].0 > start.0 + 45.25,
-    //         "away from it"
-    //     );
-    //     assert!(doll.joints[RAGDOLL_PELVIS].1 < 22.63, "and down again");
-    //     for (&(a, b), &rest) in RAGDOLL_BONES.iter().zip(&doll.rest) {
-    //         let apart = distance(doll.joints[a], doll.joints[b]);
-    //         assert!((apart - rest).abs() < rest * 0.15, "held together");
-    //     }
-    // }
-
-    // #[test]
-    // fn a_soldier_right_on_top_of_an_explosion_does_not_land_far_away() {
-    //     let soldier = target_at(181.0, 2715.0);
-    //     let mut combat = Combat::default();
-    //     combat.explode((176.5, 13.58, 2715.0), 135.8);
-    //     combat.drop_body(&soldier);
-    //     for _ in 0..180 {
-    //         combat.flop_ragdolls(flat(), 1.0 / 60.0);
-    //     }
-    //     let pelvis = combat.ragdolls[0].joints[RAGDOLL_PELVIS];
-    //     assert!(
-    //         (pelvis.0 - 181.0).hypot(pelvis.2 - 2715.0) < 158.4,
-    //         "{pelvis:?}"
-    //     );
-    // }
-
-    // #[test]
-    // fn about_half_of_those_thrown_go_head_over_heels() {
-    //     const TRIES: usize = 40;
-    //     let mut combat = Combat::default();
-    //     let mut went_over = 0;
-    //     for _ in 0..TRIES {
-    //         let soldier = target_at(181.0, 2715.0);
-    //         combat.blasts.clear();
-    //         combat.explode((135.8, 13.58, 2715.0), 90.51);
-    //         combat.ragdolls.clear();
-    //         combat.drop_body(&soldier);
-    //         let mut over = false;
-    //         for _ in 0..50 {
-    //             combat.flop_ragdolls(flat(), 1.0 / 60.0);
-    //             let doll = &combat.ragdolls[0];
-    //             let (head, pelvis) = (doll.joints[RAGDOLL_HEAD], doll.joints[RAGDOLL_PELVIS]);
-    //             over |= pelvis.1 > 18.1 && head.1 < pelvis.1;
-    //         }
-    //         went_over += usize::from(over);
-    //     }
-    //     assert!(
-    //         (TRIES / 4..=TRIES * 3 / 4).contains(&went_over),
-    //         "{went_over}"
-    //     );
-    // }
-
-    // #[test]
-    // fn a_soldier_shot_just_falls_where_it_stood_and_is_gone_in_time() {
-    //     let soldier = target_at(181.0, 2715.0);
-    //     let mut combat = Combat::default();
-    //     combat.drop_body(&soldier);
-    //     let start = combat.ragdolls[0].joints[RAGDOLL_PELVIS];
-    //     for _ in 0..120 {
-    //         combat.flop_ragdolls(flat(), 1.0 / 60.0);
-    //     }
-    //     let doll = &combat.ragdolls[0];
-    //     let pelvis = doll.joints[RAGDOLL_PELVIS];
-    //     assert!(
-    //         (pelvis.0 - start.0).hypot(pelvis.2 - start.2) < 45.25,
-    //         "stays"
-    //     );
-    //     assert!(doll.joints[RAGDOLL_HEAD].1 < 9.051, "down flat");
-    //     for _ in 0..(RAGDOLL_SECONDS * 60.0) as usize {
-    //         combat.flop_ragdolls(flat(), 1.0 / 60.0);
-    //     }
-    //     assert!(combat.ragdolls.is_empty());
-    // }
-
     #[test]
-    fn what_is_going_up_does_not_fire_and_is_welded() {
+    fn what_is_going_up_does_not_fire() {
         let mut tower = as_role(Role::HkGunTurret, 0.0, 2715.0);
         tower.constructing = Role::HkGunTurret.construction_seconds(tower.house) / 2.0;
         tower.cooldown = 0.0;
@@ -5799,7 +5083,6 @@ mod tests {
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.1);
         assert_eq!(units[1].health, before);
-        assert!(combat.particles.iter().any(|p| !p.smoke && !p.flame));
     }
 
     #[test]
@@ -6103,23 +5386,6 @@ mod tests {
     }
 
     #[test]
-    fn a_drill_throws_up_sparks_and_dust_only_while_it_bites() {
-        let mut mcv = Unit::for_test(0.0, 2715.0, UnitKind::Vehicle);
-        mcv.role = Role::Mcv;
-        mcv.weapon = WeaponKind::Unarmed;
-        mcv.health = mcv.max_health();
-        let mut units = [mcv];
-        let mut combat = Combat::default();
-        run(&mut combat, &mut units, 0.2);
-        assert_eq!(combat, Combat::default(), "not while it drives");
-        units[0].deployment = crate::units::Deployment::Drilling;
-        units[0].constructing = crate::units::CONSTRUCTION_SECONDS * 0.5;
-        let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.1);
-        assert!(!combat.particles.is_empty() && !combat.wisps.is_empty());
-    }
-
-    #[test]
     fn what_is_destroyed_throws_ten_pieces_of_its_rules_debris_up_and_out() {
         let mut combat = Combat::default();
         let mut trike = Unit::for_test(640.0, 640.0, UnitKind::Vehicle);
@@ -6215,27 +5481,6 @@ mod tests {
         let longest = (DEBRIS_UPDATES.0 + DEBRIS_UPDATES.1) as f32 / UPDATES_PER_SECOND;
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), longest);
         assert!(combat.debris.is_empty());
-    }
-
-    #[test]
-    fn a_carryall_under_way_trails_vapor_from_both_wing_ends_and_stopped_it_does_not() {
-        let mut units = [under_way(Role::AdvCarryall, UnitKind::Aircraft)];
-        units[0].altitude = 181.0;
-        let mut combat = Combat::default();
-        run(&mut combat, &mut units, 0.5);
-        let tips = units[0].wing_tips();
-        assert_eq!(tips[0].1, tips[1].1, "level wings");
-        for tip in tips {
-            assert!(
-                combat.wisps.iter().any(|w| w.position.2 == tip.2),
-                "from {tip:?}"
-            );
-        }
-        let mut units = [under_way(Role::AdvCarryall, UnitKind::Aircraft)];
-        units[0].destination = (units[0].x, units[0].z);
-        let mut combat = Combat::default();
-        run(&mut combat, &mut units, 0.5);
-        assert_eq!(combat.wisps, []);
     }
 
     #[test]
@@ -7127,12 +6372,10 @@ mod tests {
             let mut combat = Combat::default();
             run(&mut combat, &mut units, 0.5);
             assert_eq!(units[1].health, 100_000.0, "{weapon:?} still turning");
-            assert!(combat.sprays.is_empty());
             assert_ne!(units[0].heading, 0.0);
             run(&mut combat, &mut units, 2.0);
             assert!(units[1].health < 100_000.0, "{weapon:?}");
             assert!(units[0].heading.cos() < -0.9, "{weapon:?} faces west");
-            assert_eq!(combat.sprays[0].gas, weapon == WeaponKind::Gas);
         }
     }
 
@@ -7178,7 +6421,7 @@ mod tests {
                 UnitKind::Aircraft.max_health(),
                 "{weapon:?}"
             );
-            assert!(combat.sprays.is_empty(), "{weapon:?} held fire");
+            assert!(combat.noises.is_empty(), "{weapon:?} held fire");
 
             // Sprayed at the ground below one, it passes under.
             let mut units = [
@@ -7243,8 +6486,7 @@ mod tests {
             (nozzle.0 - center.cos() * 31.68).abs() < 0.4525,
             "straight ahead of it"
         );
-        assert!(combat.sprays.is_empty(), "no wedge of flat color");
-        assert!(!combat.flamelets.is_empty(), "but tongues of fire");
+        assert!(!combat.flamelets.is_empty(), "tongues of fire");
     }
 
     #[test]
@@ -7787,7 +7029,7 @@ mod tests {
         assert_eq!(combat.missiles.len(), 1, "one gun");
         let first = combat.missiles[0].position;
         combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
-        assert!(combat.missiles[1].is_plasma());
+        assert!(combat.missiles[1].weapon == WeaponKind::Plasma);
         assert!(
             distance(first, combat.missiles[1].position) > 36.2,
             "the other gun"
@@ -7835,7 +7077,10 @@ mod tests {
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         assert!(
-            combat.missiles.iter().all(|m| !m.is_plasma()),
+            combat
+                .missiles
+                .iter()
+                .all(|m| m.weapon != WeaponKind::Plasma),
             "no plasma on the move"
         );
         assert_eq!(
@@ -7962,39 +7207,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_an_h_factory_with_nothing_going_up_smokes_from_its_pipe() {
-        let mut units = [as_role(Role::Factory, 0.0, 2715.0)];
-        units[0].constructing = 0.0;
-        let mut combat = Combat::default();
-        run(&mut combat, &mut units, 2.0);
-        assert!(combat.wisps.is_empty(), "this one is of House Atreides");
-        units[0].house = Faction::Harkonnen;
-        run(&mut combat, &mut units, 2.0);
-        let tip = units[0].exhaust_tip();
-        assert!(!combat.wisps.is_empty());
-        assert!(combat.wisps.iter().all(|w| w.position.1 >= tip.1));
-    }
-
-    #[test]
-    fn a_beacons_puffs_rise_from_the_top_of_its_post_white_turning_green() {
-        let (role, _) = Role::named("BeaconFlare").unwrap();
-        let mut units = [as_role(role, 0.0, 2715.0)];
-        units[0].constructing = 0.0;
-        let mut combat = Combat::default();
-        run(&mut combat, &mut units, 2.0);
-        let top = units[0].flare_top().unwrap();
-        assert!(!combat.wisps.is_empty());
-        assert!(combat.wisps.iter().all(|w| {
-            let [red, green, blue] = w.color;
-            w.position.1 >= top.1 && green >= red && red == blue
-        }));
-        assert!(
-            combat.wisps.iter().any(|w| w.color[1] > w.color[0] + 0.2),
-            "the older ones green"
-        );
-    }
-
     fn at_minotaurus_facing_east() -> Unit {
         let mut unit = Unit::for_test(0.0, 2715.0, UnitKind::Vehicle);
         unit.role = Role::AtMinotaurus;
@@ -8043,8 +7255,7 @@ mod tests {
     }
 
     #[test]
-    fn its_shells_are_tracers_hitting_harder_than_an_inkvine_catapults_and_leave_a_path_behind_them()
-     {
+    fn its_shells_leave_its_raised_cannons_and_hit_less_hard_than_an_inkvine_catapults() {
         // The original's Minotaurus shell, 600, and the Inkvine's, 750.
         assert!(WeaponKind::Bombard.bullet().damage < WeaponKind::Mortar.bullet().damage);
         assert!(!WeaponKind::Bombard.can_target(181.0));
@@ -8068,9 +7279,6 @@ mod tests {
         for _ in 0..5 {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         }
-        let shell = combat.shells[0];
-        let tracer = shell.tracer().expect("white shells show their path");
-        assert!(tracer[0].0 < shell.position().0 && tracer[3].0 < tracer[0].0);
         for _ in 0..40 {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         }
@@ -8099,14 +7307,6 @@ mod tests {
             Wound::Burnt,
             "though its shell bursts"
         );
-    }
-
-    #[test]
-    fn an_inkvine_catapults_shell_shows_no_path() {
-        let mut units = [hk_ink_vine_facing_east(), target_at(452.5, 2715.0)];
-        let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert_eq!(combat.shells[0].tracer(), None);
     }
 
     #[test]

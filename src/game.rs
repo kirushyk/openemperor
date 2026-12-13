@@ -44,6 +44,24 @@ const LOADING_REPORTS: [(usize, Option<&str>); 14] = [
     (95, Some(".")),
     (100, Some("Concluded")),
 ];
+
+/// When the progress popup has opened and when it starts to close, if nothing holds it, in
+/// seconds since its screen opened: its reports come between.
+fn loading_run() -> (f32, f32) {
+    let frames = |count: usize| count as f32 * PROGRESS_FRAME_SECONDS;
+    let closing = frames(PROGRESS_CLOSING.1 - PROGRESS_CLOSING.0 + 1);
+    (frames(PROGRESS_OPENING + 1), LOADING_SECONDS - closing)
+}
+
+/// When the progress popup stands waiting for what is still being read: all but its last
+/// report made.
+fn loading_held_at() -> f32 {
+    /// How much of the reports' time has passed by then.
+    const SHARE: f32 = 0.97;
+    let (opened, closing) = loading_run();
+    opened + (closing - opened) * SHARE
+}
+
 pub const MOVIE_SECONDS: f32 = 3.0;
 /// How long the opening movie's screen waits for its movie to start before going on without
 /// it.
@@ -448,8 +466,6 @@ const OPPONENT_BUILDS: [Role; 29] = [
     Role::HkGunship,
     Role::OrAdp,
 ];
-/// How long before the superweapon is ready the launcher on top of a palace starts to open.
-const LAUNCHER_OPENS_SECONDS: f32 = 3.0;
 /// How much an opponent has standing at most before it stops making more, so that a long battle
 /// does not bury the game in units.
 const OPPONENT_UNITS_AT_MOST: usize = 80;
@@ -3479,7 +3495,9 @@ pub struct Game {
     steps: std::collections::VecDeque<Step>,
     standing: Option<Vec<campaign::Kept>>,
     script_camera: Camera,
-    /// Whether the disc's files that bear on a battle are read. One with others waits for it.
+    /// Whether what the screens to come show is read off the disc and ready: the menus' models
+    /// and pictures while the intro shows, and the ground of `battle_map` too while a battle
+    /// loads. Neither goes on without it.
     pub files_read: bool,
     /// What the people other than `player` have under way, by their owners.
     seats: Vec<(usize, Seat)>,
@@ -3900,18 +3918,6 @@ impl Game {
         let (at, since) = self.radar_alert?;
         let through = (self.battle_time() - since) / RADAR_ALERT_SECONDS;
         (0.0..1.0).contains(&through).then_some((at, through))
-    }
-
-    /// How far the launcher on top of this palace is open, from 0 to 1: it opens as its
-    /// side's superweapon comes ready.
-    pub fn launcher_open(&self, palace: &Unit) -> f32 {
-        if palace.is_under_construction() || !self.superweapon_allowed() {
-            return 0.0;
-        }
-        match self.recharge(palace.owner) {
-            Some(left) => 1.0 - (left / LAUNCHER_OPENS_SECONDS).min(1.0),
-            None => 0.0,
-        }
     }
 
     /// Seconds until this side's superweapon is ready, while it has a palace to fire one.
@@ -7313,11 +7319,22 @@ impl Game {
         true
     }
 
+    /// Ends the intro, its movie over or skipped: the menu opens at once, or as soon as what
+    /// it shows is read.
+    fn leave_intro(&mut self) {
+        self.movie_playing = false;
+        if self.files_read {
+            self.set_screen(Screen::MainMenu);
+        } else {
+            self.screen_elapsed = INTRO_SECONDS;
+        }
+    }
+
     /// The movie has ended: on to what follows its screen, unless it was skipped already.
     pub fn end_movie(&mut self) {
         if std::mem::take(&mut self.movie_playing) {
             match self.screen {
-                Screen::Intro => self.set_screen(Screen::MainMenu),
+                Screen::Intro => self.leave_intro(),
                 Screen::Movie(faction) => self.finish_movie(faction),
                 Screen::Opening(house) => self.start_campaign(house),
                 Screen::Interlude(_) => self.next_interlude(),
@@ -7770,9 +7787,8 @@ impl Game {
     /// How far loading has got, in hundredths, by the last of GAME.EXE's reports made by now:
     /// the popup opens, its reports come over the time left but its closing, and it closes.
     pub fn loading_reported(&self) -> usize {
-        let opening = (PROGRESS_OPENING + 1) as f32 * PROGRESS_FRAME_SECONDS;
-        let closing = (PROGRESS_CLOSING.1 - PROGRESS_CLOSING.0 + 1) as f32 * PROGRESS_FRAME_SECONDS;
-        let share = (self.screen_elapsed - opening) / (LOADING_SECONDS - opening - closing);
+        let (opened, closing) = loading_run();
+        let share = (self.screen_elapsed - opened) / (closing - opened);
         let reached = (share.clamp(0.0, 1.0) * 100.0).round() as usize;
         LOADING_REPORTS
             .iter()
@@ -8875,16 +8891,22 @@ impl Game {
             self.run_battle(dt * self.settings.battle_pace());
         }
         match self.screen {
-            Screen::Intro if !self.movie_playing && self.screen_elapsed >= INTRO_SECONDS => {
+            Screen::Intro
+                if !self.movie_playing
+                    && self.files_read
+                    && self.screen_elapsed >= INTRO_SECONDS =>
+            {
                 self.set_screen(Screen::MainMenu)
+            }
+            // The popup stands short of its last report until all is read.
+            Screen::Loading if !self.files_read => {
+                self.screen_elapsed = self.screen_elapsed.min(loading_held_at());
             }
             Screen::Loading if self.screen_elapsed >= LOADING_SECONDS => {
                 // Everyone in it has to have loaded a battle with others.
                 let goes_on = match &mut self.session {
                     Some(session) => {
-                        if self.files_read {
-                            session.loaded();
-                        }
+                        session.loaded();
                         // It may have been decided in its first turn.
                         session.is_playing() || self.outcome.is_some()
                     }
@@ -9269,7 +9291,7 @@ impl Game {
                 self.finish_selection(event == Event::ShiftMouseUp);
                 let pressed = self.pressed.take();
                 if self.screen == Screen::Intro {
-                    self.set_screen(Screen::MainMenu);
+                    self.leave_intro();
                 } else if let Screen::Movie(faction) = self.screen {
                     self.finish_movie(faction);
                 } else if let Screen::Opening(house) = self.screen {
@@ -9292,7 +9314,7 @@ impl Game {
                 self.edit_name(key);
             }
             Event::KeyDown(key) => match (self.screen, key) {
-                (Screen::Intro, _) => self.set_screen(Screen::MainMenu),
+                (Screen::Intro, _) => self.leave_intro(),
                 (Screen::Movie(faction), _) => self.finish_movie(faction),
                 (Screen::Opening(house), _) => self.start_campaign(house),
                 (Screen::Interlude(_), _) => self.next_interlude(),
@@ -10368,6 +10390,52 @@ mod tests {
         game.handle(Event::MouseDown);
         game.handle(Event::MouseUp);
         assert_eq!(game.screen, Screen::MainMenu);
+    }
+
+    #[test]
+    fn the_menu_opens_only_once_what_it_shows_is_read() {
+        let mut game = Game::new(W, H);
+        game.files_read = false;
+        game.update(INTRO_SECONDS * 3.0);
+        assert_eq!(game.screen, Screen::Intro, "however long it takes");
+        game.files_read = true;
+        game.update(0.01);
+        assert_eq!(game.screen, Screen::MainMenu);
+
+        // A movie skipped meanwhile ends, and is followed by the menu once that is read.
+        let mut game = Game::new(W, H);
+        game.files_read = false;
+        game.start_movie();
+        game.handle(Event::KeyDown(Key::Other));
+        assert!(!game.is_playing_movie());
+        game.update(0.01);
+        assert_eq!(game.screen, Screen::Intro);
+        game.files_read = true;
+        game.update(0.01);
+        assert_eq!(game.screen, Screen::MainMenu);
+    }
+
+    #[test]
+    fn a_battle_opens_only_once_its_ground_is_read_and_its_popup_waits_unclosed() {
+        let mut game = in_menu();
+        click(&mut game, Action::SinglePlayer);
+        click(&mut game, Action::Tutorial);
+        game.files_read = false;
+        for _ in 0..200 {
+            game.update(0.1);
+            assert_eq!(game.screen, Screen::Loading);
+            assert!(game.loading_frame() < PROGRESS_CLOSING.0, "not closing");
+            assert!(game.loading_reported() < 100);
+        }
+        assert!(game.loading_popup_open());
+        game.files_read = true;
+        let mut closed = false;
+        while game.screen == Screen::Loading {
+            game.update(0.02);
+            closed |= game.loading_frame() == PROGRESS_CLOSING.1;
+        }
+        assert!(closed, "it closes as it would have");
+        assert_eq!(game.screen, Screen::InGame);
     }
 
     #[test]
@@ -12791,16 +12859,8 @@ mod tests {
         assert!(!game.units[barracks].can_make(Role::Scout));
         let takes = Role::Barracks.construction_seconds(game.units[barracks].house);
         assert_eq!(takes, 70.0 / 25.0, "its Construct run's 70 frames");
-        let objects = |game: &Game| crate::render::build_frame(game).objects.len();
         game.update(takes * 0.5);
-        let with_cranes = objects(&game);
-        let left = std::mem::take(&mut game.units[barracks].constructing);
-        assert!(with_cranes > objects(&game), "cranes are up");
-        game.units[barracks].constructing = left;
-        assert!(
-            game.combat.particles.iter().any(|p| !p.smoke),
-            "and it is being welded"
-        );
+        assert!(game.units[barracks].is_under_construction());
         game.update(takes * 0.6);
         assert!(!game.units[barracks].is_under_construction());
         assert!(game.units[barracks].can_make(Role::Scout));
@@ -13312,7 +13372,7 @@ mod tests {
     }
 
     #[test]
-    fn a_destroyed_vehicle_goes_up_in_a_big_blast_and_its_pieces_fly_then_are_gone() {
+    fn a_destroyed_vehicle_goes_up_in_a_big_blast() {
         let mut game = in_battle();
         let vehicle = game
             .units
@@ -13333,18 +13393,7 @@ mod tests {
         game.units[vehicle].z = z;
         game.units[vehicle].alive = false;
         game.update(0.01);
-        assert_eq!(game.combat.shatters.len(), 1);
         assert!(game.combat.particles.len() > plain.particles.len() * 2);
-
-        game.update(0.3);
-        let objects = |game: &Game| crate::render::build_frame(game).objects.len();
-        let with_pieces = objects(&game);
-        let pieces = std::mem::take(&mut game.combat.shatters);
-        assert!(with_pieces > objects(&game), "its triangles still show");
-        game.combat.shatters = pieces;
-
-        game.update(crate::weapons::SHATTER_SECONDS);
-        assert!(game.combat.shatters.is_empty());
     }
 
     #[test]
@@ -14419,25 +14468,6 @@ mod tests {
         assert!(game.units[index].is_moving(), "sent there");
     }
 
-    #[test]
-    fn the_world_goes_to_the_backend_in_3d_with_normals_and_effects_with_depth() {
-        let mut game = in_battle();
-        let frame = crate::render::build_frame(&game);
-        assert!(!frame.ground.is_empty() && !frame.objects.is_empty());
-        for v in frame.ground.iter().chain(&frame.objects) {
-            let length = v.normal.iter().map(|c| c * c).sum::<f32>().sqrt();
-            assert!((length - 1.0).abs() < 0.01, "{v:?}");
-        }
-        let all_on_screen = frame.ground.len() + frame.objects.len();
-        game.units.retain(|u| !u.kind.flies());
-        let without_planes = crate::render::build_frame(&game);
-        assert!(without_planes.ground.len() + without_planes.objects.len() < all_on_screen);
-        assert!(!without_planes.effects.is_empty(), "headlights");
-        for v in &without_planes.effects {
-            assert!(v.depth > 0.0 && v.depth < 1.0, "{v:?}");
-        }
-    }
-
     /// The lights of a frame but those of searchlights, which shine on whatever burns.
     fn burning_lights(frame: &crate::platform::Frame) -> Vec<crate::platform::PointLight> {
         frame
@@ -14462,22 +14492,6 @@ mod tests {
         }
         let many = burning_lights(&crate::render::build_frame(&game)).len();
         assert_eq!(many, crate::platform::MAX_LIGHTS);
-    }
-
-    #[test]
-    fn an_eruption_gives_the_backend_a_light_while_it_burns() {
-        let mut game = in_battle();
-        game.fog = None;
-        game.combat
-            .eruptions
-            .push(crate::weapons::Eruption::at_for_test((0.0, 0.0, 1810.0)));
-        let frame = crate::render::build_frame(&game);
-        assert_eq!(burning_lights(&frame).len(), 1);
-        assert!(burning_lights(&frame)[0].color[0] > 0.0);
-        assert!(
-            burning_lights(&frame)[0].color[0] > burning_lights(&frame)[0].color[2],
-            "fiery"
-        );
     }
 
     #[test]
@@ -14553,17 +14567,9 @@ mod tests {
     }
 
     #[test]
-    fn damage_stains_what_is_worn_and_burning_gives_a_light_and_flames() {
+    fn what_is_badly_damaged_burns_with_a_light_and_flames() {
         let mut game = in_battle();
         game.fog = None;
-        let stained = |game: &Game| {
-            crate::render::build_frame(game)
-                .objects
-                .iter()
-                .filter(|v| v.stain[2] > 0.0)
-                .count()
-        };
-        assert_eq!(stained(&game), 0);
         let before = crate::render::build_frame(&game);
         assert!(burning_lights(&before).is_empty());
         let tank = game
@@ -14572,7 +14578,6 @@ mod tests {
             .position(|u| u.owner == 0 && u.kind == UnitKind::Vehicle)
             .unwrap();
         game.units[tank].health = game.units[tank].max_health() * 0.5;
-        assert!(stained(&game) > 0, "black stains");
         assert!(
             burning_lights(&crate::render::build_frame(&game)).is_empty(),
             "not burning yet"
@@ -14675,37 +14680,19 @@ mod tests {
     }
 
     #[test]
-    fn gunfire_draws_flames_going_the_way_of_the_shot_and_lights_what_is_around_it() {
+    fn gunfire_lights_what_is_around_it() {
         let mut game = in_battle();
         game.fog = None;
         let (x, y, z) = game.units[0].center();
-        let flare = |direction| crate::weapons::Flare {
+        let before = crate::render::build_frame(&game);
+        game.combat.flares.push(crate::weapons::Flare {
             at: (x, y, z),
-            direction,
+            direction: (1.0, 0.0, 0.0),
             size: 16.0,
             life: 1.0,
-        };
-        let before = crate::render::build_frame(&game);
-        game.combat.flares.push(flare((1.0, 0.0, 0.0)));
-        let right = crate::render::build_frame(&game);
-        assert_eq!(right.lights.len(), before.lights.len() + 1);
-        assert!(right.effects.len() > before.effects.len());
-        game.combat.flares[0] = flare((-1.0, 0.0, 0.0));
-        let left = crate::render::build_frame(&game);
-        let (from_x, _) = game.view().project(x, y, z).unwrap();
-        // The tips of the flames carry no light at all, and lie the way of the shot.
-        let tips = |frame: &crate::platform::Frame| {
-            let new = &frame.effects[before.effects.len()..];
-            let mean = |it: Vec<f32>| it.iter().sum::<f32>() / it.len() as f32;
-            mean(
-                new.iter()
-                    .filter(|v| v.a == 0.0 && v.r == 0.0)
-                    .map(|v| v.x)
-                    .collect(),
-            )
-        };
-        assert!(tips(&right) > from_x, "to the right");
-        assert!(tips(&left) < from_x, "to the left");
+        });
+        let after = crate::render::build_frame(&game);
+        assert_eq!(after.lights.len(), before.lights.len() + 1);
     }
 
     #[test]
@@ -14737,8 +14724,6 @@ mod tests {
     fn the_cursor_shows_where_the_selected_would_go_only_when_a_click_would_send_them() {
         let mut game = cursor_on_open_ground();
         assert_eq!(game.cursor_look(), CursorLook::Arrow, "nothing selected");
-        let ring = crate::render::MOVE_CURSOR;
-        assert_eq!(line_vertices(&game, ring), 0);
 
         let soldier = game
             .units
@@ -14747,7 +14732,6 @@ mod tests {
             .unwrap();
         game.units[soldier].selected = true;
         assert_eq!(game.cursor_look(), CursorLook::Move);
-        assert!(line_vertices(&game, ring) > 0, "it draws");
         assert!(!game.cursor_means_attack());
 
         // A click on open ground then does what the cursor said.
@@ -14791,12 +14775,6 @@ mod tests {
         assert_eq!(game.combat.wrecks.len(), 1, "it falls");
         assert!(game.combat.blasts.is_empty(), "with no blast yet");
         assert_eq!(game.lost.aircraft, 1, "and is lost already");
-        let drawn = crate::render::build_frame(&game).objects.len();
-        game.combat.wrecks.clear();
-        assert!(
-            crate::render::build_frame(&game).objects.len() < drawn,
-            "it draws"
-        );
 
         let mut game = in_battle();
         let hard = plane(&game);
@@ -14863,10 +14841,6 @@ mod tests {
         soldier.selected = true;
         game.units.push(soldier);
         assert_eq!(game.cursor_look(), CursorLook::Board);
-        assert!(
-            line_vertices(&game, crate::render::MOVE_CURSOR) > 0,
-            "it draws"
-        );
         click_at(&mut game, x, y);
         for _ in 0..100 {
             game.update(0.05);
@@ -14899,8 +14873,6 @@ mod tests {
         assert_eq!(game.cursor_look(), CursorLook::Arrow, "not selected yet");
         game.units[soldier].selected = true;
         assert_eq!(game.cursor_look(), CursorLook::Deploy);
-        let deploy_look = line_vertices(&game, crate::render::MOVE_CURSOR);
-        assert!(deploy_look > 0, "it draws");
         let (x, y) = game.mouse;
         click_at(&mut game, x, y);
         assert!(game.units[soldier].deployed);
@@ -14910,7 +14882,6 @@ mod tests {
         );
         assert!(game.units[soldier].selected, "it stays selected");
         assert_eq!(game.cursor_look(), CursorLook::Undeploy);
-        assert!(line_vertices(&game, crate::render::MOVE_CURSOR) > 0);
         click_at(&mut game, x, y);
         assert!(!game.units[soldier].deployed);
         assert_eq!(game.cursor_look(), CursorLook::Deploy);
@@ -15139,13 +15110,10 @@ mod tests {
         select_first_group(&mut game);
         game.handle(Event::MouseMove(x, y));
         assert!(game.cursor_means_attack());
-        let bullseye = |g: &Game| line_vertices(g, crate::render::ATTACK_CURSOR);
-        assert!(bullseye(&game) > 0, "and it shows");
 
         let (cx, cy) = clear_spot_on_screen();
         game.handle(Event::MouseMove(cx, cy));
         assert!(!game.cursor_means_attack(), "not over bare ground");
-        assert_eq!(bullseye(&game), 0);
 
         let own = game.units[0];
         let (own_x, own_y) = game
@@ -15733,113 +15701,6 @@ mod tests {
     }
 
     #[test]
-    fn every_vehicle_and_tower_shines_white_light_ahead_from_each_of_its_lamps_and_nothing_else_does()
-     {
-        let lights = |game: &Game| {
-            let frame = crate::render::build(game);
-            let lit = || frame.iter().filter(|v| v.a == 0.0 && v.r > 0.0);
-            // A beam stopped by a building ends part way to full brightness.
-            let brightest = lit().map(|v| v.r).fold(0.0, f32::max);
-            lit()
-                .inspect(|v| assert_eq!((v.r, v.g), (v.b, v.b), "white"))
-                .filter(|v| v.r == brightest)
-                .count()
-        };
-        let mut game = in_battle();
-        // Rocket engines are lit too, in orange, and landing pads and MCVs have searchlights,
-        // and a deployed MCV red glares. The player's own stand where nothing is in the way of
-        // their beams.
-        game.units.retain(|u| {
-            u.owner == 0 && !u.kind.flies() && !matches!(u.role, Role::Helipad | Role::Mcv)
-        });
-        let lamps = |game: &Game| {
-            let has_lamps =
-                |u: &&Unit| u.alive && matches!(u.kind, UnitKind::Vehicle | UnitKind::Tower);
-            let vehicles = game.units.iter().filter(has_lamps);
-            vehicles
-                .map(|u| crate::render::lamps_on(u.role))
-                .sum::<usize>()
-        };
-        assert!(lamps(&game) > 0);
-        assert_eq!(
-            lights(&game),
-            lamps(&game) * 3,
-            "three bright corners of two triangles from each lens"
-        );
-        // A flame turret has no searchlight.
-        game.units
-            .retain(|u| !matches!(u.kind, UnitKind::Vehicle) && u.role != Role::AtRocketTurret);
-        assert_eq!(lights(&game), 0);
-    }
-
-    #[test]
-    fn an_air_defense_platform_has_two_lamps_of_two_triangles_each_and_the_drone_a_flame() {
-        let lit = |game: &Game| {
-            crate::render::build(game)
-                .iter()
-                .filter(|v| v.a == 0.0 && v.r > 0.0)
-                .count()
-        };
-        let bare = |house: Faction| {
-            let mut game = in_battle_as(house);
-            game.units
-                .retain(|u| matches!(u.kind, UnitKind::Infantry | UnitKind::Building));
-            game.units
-                .retain(|u| !matches!(u.role, Role::Helipad | Role::Mcv));
-            assert_eq!(lit(&game), 0);
-            click_hud(&mut game, Action::BuildTab(BuildTab::Vehicles));
-            game
-        };
-        let mut game = bare(Faction::Harkonnen);
-        click_role(&mut game, BuildTab::Vehicles, Role::HkAdp);
-        assert_eq!(game.units.last().unwrap().name(), "Air Defense Platform");
-        assert_eq!(
-            lit(&game),
-            2 * 3,
-            "two near corners, shared, in each of two"
-        );
-        let mut game = bare(Faction::Atreides);
-        click_role(&mut game, BuildTab::Vehicles, Role::AtAdp);
-        assert_eq!(game.units.last().unwrap().name(), "Air Drone");
-        assert_eq!(lit(&game), 2 * 2, "a flame of two crossed triangles");
-        click_role(&mut game, BuildTab::Vehicles, Role::AtOrni);
-        assert_eq!(game.units.last().unwrap().name(), "Ornithopter");
-        assert_eq!(game.units.last().unwrap().altitude, 0.0);
-    }
-
-    #[test]
-    fn a_carryall_has_a_model_one_big_lamp_two_jet_flames_and_leaves_vapor_from_its_jets() {
-        let lit = |game: &Game| {
-            crate::render::build(game)
-                .iter()
-                .filter(|v| v.a == 0.0 && v.r > 0.0)
-                .count()
-        };
-        let mut game = in_battle();
-        game.skirmish.crates = false;
-        game.units
-            .retain(|u| matches!(u.kind, UnitKind::Infantry | UnitKind::Building));
-        game.units
-            .retain(|u| !matches!(u.role, Role::Helipad | Role::Mcv));
-        let objects = |game: &Game| crate::render::build_frame(game).objects.len();
-        let (dark, bare) = (lit(&game), objects(&game));
-        assert_eq!(dark, 0);
-        click_hud(&mut game, Action::BuildTab(BuildTab::Vehicles));
-        click_role(&mut game, BuildTab::Vehicles, Role::Carryall);
-        assert_eq!(game.units.last().unwrap().name(), "Carryall");
-        assert!(objects(&game) > bare + 500, "a model of its own");
-        assert_eq!(lit(&game), 3 + 2 * 2 * 2, "a lamp, and two flames");
-        game.update(0.5);
-        let jets = game.units.last().unwrap().wing_tips();
-        assert!(
-            game.combat.wisps.iter().any(|w| jets
-                .iter()
-                .any(|j| crate::units::distance(*j, w.position) < 45.25)),
-            "vapor behind its jets"
-        );
-    }
-
-    #[test]
     fn a_selected_machine_shows_the_land_cursor_over_its_own_pad_and_a_click_lands_it_there() {
         let mut game = in_battle();
         game.fog = None;
@@ -16085,55 +15946,6 @@ mod tests {
     }
 
     #[test]
-    fn machines_off_the_screen_are_left_out_or_only_cast_their_shadow_and_far_ones_are_simpler() {
-        let mut game = in_battle();
-        game.fog = None;
-        let terrain = crate::battlefield::terrain(game.battle_map);
-        let view = || crate::battlefield::View::new(game.camera, game.width, game.height);
-        let (cx, cz) = view()
-            .ground_at(game.width / 2.0, game.height / 2.0)
-            .unwrap();
-        let side = (0, game.stats_rows()[0].color);
-        let tank_at = |x: f32, z: f32| {
-            let mut tank = crate::units::new_building(terrain, (x, z), Role::HkAssault, side, 9999);
-            tank.y = 0.0;
-            tank
-        };
-        game.units.clear();
-        let drawn = |game: &mut Game, tank: Unit| {
-            game.units = vec![tank];
-            let frame = crate::render::build_frame(game);
-            (frame.objects.len(), frame.casters.len())
-        };
-        game.camera.zoom = 1.25;
-        let (near, _) = drawn(&mut game, tank_at(cx, cz));
-        game.camera.zoom = 0.5;
-        // As far up a small screen as can be, it shows small enough to be simpler.
-        let full = (game.width, game.height);
-        (game.width, game.height) = (480.0, 300.0);
-        let (fx, fz) = crate::battlefield::View::new(game.camera, game.width, game.height)
-            .ground_at(game.width / 2.0, 1.0)
-            .unwrap();
-        let (far, _) = drawn(&mut game, tank_at(fx, fz));
-        (game.width, game.height) = full;
-        assert!(far > 0 && far < near, "{far} {near}");
-        let (cx, cz) = crate::battlefield::View::new(game.camera, game.width, game.height)
-            .ground_at(game.width / 2.0, game.height / 2.0)
-            .unwrap();
-        assert_eq!(drawn(&mut game, tank_at(cx + 22630.0, cz)), (0, 0));
-        // Just past the screen's west edge, the sun throws its shadow east, back onto it.
-        let (objects, casters) = (0..2000)
-            .map(|step| {
-                let (x, z) = beside((cx, cz), -(step as f32) * 2.263);
-                drawn(&mut game, tank_at(x, z))
-            })
-            .find(|&(objects, _)| objects == 0)
-            .unwrap();
-        assert_eq!(objects, 0);
-        assert!(casters > 0);
-    }
-
-    #[test]
     fn striders_draw_at_rest_on_the_move_and_with_their_cannons_recoiling() {
         let mut game = in_battle();
         click_hud(&mut game, Action::BuildTab(BuildTab::Vehicles));
@@ -16147,24 +15959,6 @@ mod tests {
         strider.destination.0 += 226.3;
         strider.selected = true;
         assert!(!crate::render::build(&game).is_empty());
-    }
-
-    #[test]
-    fn a_knee_lies_ahead_of_the_straight_line_from_hip_to_foot_and_the_limbs_keep_their_length() {
-        let (thigh, shin) = (0.5, 0.5);
-        let hip = (0.0, 1.0);
-        let foot = (0.2, 0.2);
-        let knee = crate::render::knee_of(hip, foot, thigh, shin);
-        let length = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
-        assert!((length(hip, knee) - thigh).abs() < 0.001);
-        assert!((length(foot, knee) - shin).abs() < 0.001);
-        assert!(knee.0 > 0.1, "it bends forward: {knee:?}");
-        // Too far to reach, the leg is simply straight.
-        let knee = crate::render::knee_of(hip, (0.0, -5.0), thigh, shin);
-        assert!(
-            (knee.0).abs() < 0.001 && (knee.1 - 0.5).abs() < 0.001,
-            "{knee:?}"
-        );
     }
 
     #[test]
@@ -16680,26 +16474,17 @@ mod tests {
     }
 
     #[test]
-    fn an_invisible_unit_shimmers_for_its_own_side_and_does_not_show_for_its_enemies() {
+    fn an_invisible_unit_shows_for_its_own_side_and_not_for_its_enemies() {
         let mut game = in_battle();
         let scout = game
             .units
             .iter()
             .position(|u| u.owner == 0 && u.kind == UnitKind::Infantry)
             .unwrap();
-        let cloaked = |game: &Game| {
-            crate::render::build_frame(game)
-                .objects
-                .iter()
-                .filter(|v| v.stain == crate::render::CLOAKED)
-                .count()
-        };
-        assert_eq!(cloaked(&game), 0);
         game.units[scout].role = Role::Scout;
-        assert!(cloaked(&game) > 0, "its own side sees it shimmer");
+        assert!(game.shows(&game.units[scout]), "its own side sees it");
         game.units[scout].owner = 1;
         assert!(!game.shows(&game.units[scout]), "its enemies not at all");
-        assert_eq!(cloaked(&game), 0);
     }
 
     #[test]
@@ -17468,23 +17253,6 @@ mod tests {
     }
 
     #[test]
-    fn fire_and_gas_draw_without_trouble() {
-        let mut game = in_battle();
-        let (x, z) = (game.camera.x, game.camera.z);
-        for gas in [false, true] {
-            game.combat.sprays.push(crate::weapons::Spray {
-                from: (x, 45.25, z),
-                heading: 0.5,
-                reach: 203.6,
-                half_angle: 0.3,
-                gas,
-                life: 0.5,
-            });
-        }
-        assert!(!crate::render::build(&game).is_empty());
-    }
-
-    #[test]
     fn tip_text_names_units_under_the_cursor_and_what_buttons_make() {
         let mut game = in_battle();
         give_palace(&mut game);
@@ -17890,25 +17658,8 @@ mod tests {
     }
 
     #[test]
-    fn the_main_menu_shows_the_version_and_a_planet_that_carries_on_between_its_screens() {
+    fn the_main_menus_scene_carries_on_between_its_screens() {
         let mut game = in_menu();
-        let plain_options = {
-            let mut other = in_options();
-            other.update(0.0);
-            crate::render::build(&other).len()
-        };
-        let drawn = crate::render::build(&game);
-        assert!(drawn.len() > plain_options + 10_000, "the planet shows");
-        let top_left = |v: &&crate::platform::Vertex| v.x < 200.0 && v.y < 100.0;
-        let text = [0.93, 0.89, 0.78, 1.0];
-        assert!(
-            drawn
-                .iter()
-                .filter(top_left)
-                .any(|v| [v.r, v.g, v.b, v.a] == text),
-            "the version shows"
-        );
-
         game.update(5.0);
         let before = game.menu_seconds();
         click(&mut game, Action::SinglePlayer);
@@ -17916,10 +17667,6 @@ mod tests {
             game.menu_seconds(),
             before,
             "no jump on the way to the submenu"
-        );
-        assert!(
-            crate::render::build(&game).len() > plain_options + 10_000,
-            "the planet stays"
         );
     }
 
@@ -17992,20 +17739,6 @@ mod tests {
         let bands = drawn.iter().filter(|v| shows_color(v, BANNER_BLUE)).count();
         // Half of a band's twelve corners are its clear ends.
         assert_eq!(bands, wide * 6, "only the wide ones have a band");
-    }
-
-    #[test]
-    fn the_planet_stays_off_the_escape_menu_over_a_battle() {
-        let sand = |game: &Game| {
-            crate::render::build(game)
-                .iter()
-                .filter(|v| v.a == 1.0 && v.r > v.g && v.g > v.b && v.b > 0.09 && v.r < 0.7)
-                .count()
-        };
-        let mut game = in_battle();
-        game.handle(Event::KeyDown(Key::Escape));
-        assert_eq!(game.screen, Screen::EscapeMenu);
-        assert!(sand(&in_menu()) > sand(&game), "only the main menu has it");
     }
 
     /// Where on the ground an enemy can stand to be pointed at on its own: seen on the screen
@@ -18279,11 +18012,6 @@ mod tests {
             CursorLook::Heal,
             "not the attack cursor, and without Control"
         );
-        assert!(
-            line_vertices(&game, crate::render::HEAL_CURSOR) > 0,
-            "and it shows"
-        );
-        assert_eq!(line_vertices(&game, crate::render::ATTACK_CURSOR), 0);
         click_at(&mut game, x, y);
         assert_eq!(
             game.units[fixer].target,
@@ -18355,10 +18083,8 @@ mod tests {
     }
 
     #[test]
-    fn medals_show_one_v_for_each_rank_on_friend_and_foe() {
-        let medals = |game: &Game| line_vertices(game, crate::render::MEDAL);
+    fn each_level_of_experience_is_a_rank_of_friend_and_foe() {
         let mut game = in_battle();
-        assert_eq!(medals(&game), 0, "no medal at first");
         let (enemy, _) = enemy_beside_first_group(&mut game);
         let ours = game
             .units
@@ -18373,16 +18099,9 @@ mod tests {
             let experience = level.score();
             game.units[ours].experience = experience;
             assert_eq!(game.units[ours].rank(), rank);
-            assert_eq!(
-                medals(&game),
-                12 * rank as usize,
-                "two strokes of two triangles each"
-            );
         }
-        game.units[ours].experience = 0;
         game.units[enemy].experience = 1000;
         assert_eq!(game.units[enemy].rank(), 3);
-        assert_eq!(medals(&game), 36);
     }
 
     #[test]
@@ -19461,22 +19180,6 @@ mod tests {
     }
 
     #[test]
-    fn without_the_disc_the_setup_and_diplomacy_show_planets_and_shapes_not_logos() {
-        let mut game = in_setup();
-        game.skirmish.opponents[0].allies[0] = Ally::Fremen;
-        let plain = |game: &Game| {
-            crate::render::build(game)
-                .iter()
-                .all(|v| v.layer == crate::platform::NO_LAYER)
-        };
-        assert!(plain(&game));
-        let mut battle = in_battle();
-        battle.handle(Event::KeyDown(Key::Tab));
-        assert!(battle.stats_open);
-        assert!(plain(&battle));
-    }
-
-    #[test]
     fn faction_screen_and_message_box_fit() {
         use crate::font::text_width;
         for (w, h) in [
@@ -19493,9 +19196,18 @@ mod tests {
             }
             let (a, b) = (modal_buttons(w, h)[0], modal_buttons(w, h)[1]);
             assert!(a.x + a.w <= b.x);
-            for f in faction_buttons(w, h) {
-                let px = (4.0 * ui_scale(h)).round().max(1.0);
-                assert!(text_width(f.label) * px < f.w, "{} fits at {h}", f.label);
+            // Their names, under them, reach neither each other nor the screen's edges.
+            let houses = faction_buttons(w, h).into_iter().map(|b| {
+                let half = text_width(b.label) * 4.0 * ui_scale(h) / 2.0;
+                let (middle, under) = (b.x + b.w / 2.0, b.y + b.h);
+                (middle - half, middle + half, under)
+            });
+            let houses: Vec<_> = houses.collect();
+            for (i, &(left, right, under)) in houses.iter().enumerate() {
+                assert!(left > 0.0 && right < w, "on the screen at {h}");
+                for &(other, _, its) in houses.iter().skip(i + 1).filter(|o| o.2 == under) {
+                    assert!(right < other, "apart at {h}: {under} {its}");
+                }
             }
         }
     }
@@ -20255,62 +19967,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cursors_for_orders_lie_flat_on_the_map() {
-        let mut game = cursor_on_open_ground();
-        let soldier = game
-            .units
-            .iter()
-            .position(|u| u.owner == 0 && u.kind == UnitKind::Infantry)
-            .unwrap();
-        game.units[soldier].selected = true;
-        // From low down, where a thing lying flat looks much wider than it is tall.
-        for _ in 0..400 {
-            game.camera.zoom_by(1.0);
-            game.camera.ease_zoom(0.05);
-        }
-        // Close up, the machines nearby cover the spot.
-        game.units.retain(|u| u.selected);
-        assert_eq!(game.cursor_look(), CursorLook::Move);
-        let drawn = crate::render::build(&game);
-        // Its ring goes all the way round: as tall as it is wide only if it faces the screen.
-        let cursor = |near: f32| {
-            let (mx, my) = game.mouse;
-            let around: Vec<_> = drawn
-                .iter()
-                .rev()
-                .take(600)
-                .filter(|v| (v.x - mx).hypot(v.y - my) < near)
-                .collect();
-            let reach = |value: fn(&&crate::platform::Vertex) -> f32| {
-                let (low, high) = around
-                    .iter()
-                    .map(value)
-                    .fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c), b.max(c)));
-                high - low
-            };
-            (reach(|v| v.x), reach(|v| v.y))
-        };
-        let (wide, tall) = cursor(120.0);
-        assert!(tall < wide * 0.85, "{wide} {tall}");
-        // However the camera is turned, it stays as it was, as wide as it is drawn.
-        let cursor = |game: &Game| {
-            let (mx, my) = game.mouse;
-            let drawn = crate::render::build(game);
-            let around = drawn.iter().rev().take(600);
-            let xs = around
-                .filter(|v| (v.x - mx).hypot(v.y - my) < 300.0)
-                .map(|v| v.x);
-            let (low, high) = xs.fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c), b.max(c)));
-            high - low
-        };
-        for _ in 0..8 {
-            game.camera.turn(std::f32::consts::FRAC_PI_4);
-            let turned = cursor(&game);
-            assert!((turned - wide).abs() < wide * 0.15, "{turned} {wide}");
-        }
-    }
-
-    #[test]
     fn an_explosion_adds_balls_of_light_over_it() {
         let mut game = cursor_on_open_ground();
         let before = crate::render::build_frame(&game).effects.len();
@@ -20320,28 +19976,6 @@ mod tests {
         let effects = crate::render::build_frame(&game).effects;
         let added: Vec<_> = effects[before..].iter().filter(|v| v.a == 0.0).collect();
         assert!(added.len() > 100, "{}", added.len());
-    }
-
-    #[test]
-    fn a_tornado_shows_as_a_see_through_funnel() {
-        let mut game = cursor_on_open_ground();
-        let terrain = battlefield::terrain(game.battle_map);
-        let before = crate::render::build_frame(&game).effects.len();
-        let mut combat = Combat::default();
-        for _ in 0..4000 {
-            combat.stir_tornados(terrain, 0.05);
-            if combat.tornados.iter().any(|t| t.life < 0.8) {
-                break;
-            }
-        }
-        let tornado = *combat.tornados.iter().find(|t| t.life < 0.8).unwrap();
-        game.camera.look_at(tornado.at.0, tornado.at.2);
-        game.update_fog();
-        let before = before.min(crate::render::build_frame(&game).effects.len());
-        game.combat.tornados = vec![tornado];
-        let effects = crate::render::build_frame(&game).effects;
-        assert!(effects.len() >= before + 9 * 14 * 6, "{}", effects.len());
-        assert!(effects.iter().any(|v| v.a > 0.0 && v.a < 0.7));
     }
 
     #[test]
@@ -21105,19 +20739,6 @@ mod tests {
             Sight::Explored,
             "the radar went with it"
         );
-    }
-
-    #[test]
-    fn a_palaces_launcher_opens_as_the_superweapon_comes_ready() {
-        let mut game = in_battle();
-        give_palace(&mut game);
-        let palace = *game.units.last().unwrap();
-        game.recharges = vec![Some(60.0)];
-        assert_eq!(game.launcher_open(&palace), 0.0);
-        game.recharges = vec![Some(LAUNCHER_OPENS_SECONDS / 2.0)];
-        assert!(game.launcher_open(&palace) > 0.0 && game.launcher_open(&palace) < 1.0);
-        game.recharges = vec![Some(0.0)];
-        assert_eq!(game.launcher_open(&palace), 1.0);
     }
 
     #[test]
@@ -23129,12 +22750,8 @@ mod tests {
     #[ignore = "needs the first disc and a process of its own"]
     fn battles_of_the_disc_stay_in_step() {
         let disc = std::path::Path::new("/Volumes/EMPEROR1");
-        maps::load(disc, false);
-        campaign::load(disc);
-        crate::render::load_original_models(disc);
-        while !crate::render::original_is_read() {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+        assert!(maps::load(disc, false) && campaign::load(disc));
+        assert!(crate::render::load_original_models(disc));
         units::fire_from(crate::render::original_muzzles);
         crate::weapons::launch_from(crate::render::original_launch_point);
         crate::weapons::give_off_particles_with(crate::render::original_model_particles());

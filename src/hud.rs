@@ -73,14 +73,12 @@ pub fn pip_rect(width: f32, height: f32) -> (f32, f32, f32, f32) {
 const PROGRESS_SCREEN: f32 = 309.45;
 const PROGRESS_TITLE: [f32; 4] = [-384.0, -228.0, -252.0, -202.0];
 const PROGRESS_LIST: [f32; 4] = [-384.0, -139.0, -252.0, 171.0];
-const PROGRESS_BAR: [f32; 4] = [-384.0, -261.0, 228.0, -237.0];
 const PROGRESS_BRIEFING: [f32; 4] = [-200.0, -236.0, 201.0, 148.0];
 
 /// Where the progress popup's parts stand on a screen this wide and tall, as (x, y, w, h).
 pub struct ProgressLayout {
     pub title: (f32, f32, f32, f32),
     pub list: (f32, f32, f32, f32),
-    pub bar: (f32, f32, f32, f32),
     pub briefing: (f32, f32, f32, f32),
 }
 
@@ -97,7 +95,6 @@ pub fn progress_layout(width: f32, height: f32) -> ProgressLayout {
     ProgressLayout {
         title: rect(PROGRESS_TITLE),
         list: rect(PROGRESS_LIST),
-        bar: rect(PROGRESS_BAR),
         briefing: rect(PROGRESS_BRIEFING),
     }
 }

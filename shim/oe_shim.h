@@ -138,7 +138,6 @@ typedef struct {
     uint32_t over_count;
     const OePointLight *lights;
     uint32_t lights_count;
-    int32_t material; /* 0 plain, 1 water, 2 sand, 3 lava, 4 ice, 5 stone, 6 moss; 8 for objects */
     float time;
     float view[16];   /* by columns */
     float mirror[16]; /* the view as seen in a mirror at the height of the sea */
@@ -210,6 +209,10 @@ void oe_play_effect(const float *samples, uint32_t frames, int32_t channels, int
                     float volume);
 
 void oe_shutdown(void);
+
+/* Tells the player something in a message box of the system's and waits until they close it.
+ * It needs no oe_init. The Linux backend has none: what it says is on the terminal already. */
+void oe_alert(const char *title, const char *message);
 
 /* Draws the system's monospace font's letters for the characters 0x20 to 0x7E, each in a cell
    cell_w by cell_h pixels, one cell after another into `coverage`, rows from the top, each byte

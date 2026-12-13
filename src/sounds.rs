@@ -6,6 +6,7 @@
 use crate::archive;
 use crate::game::{Faction, Said, Speech};
 use crate::music::{self, Track};
+use crate::needed::{Needed, Source};
 use crate::tok;
 use crate::units::{self, Role};
 use crate::video;
@@ -100,6 +101,9 @@ struct Sounds {
     tracks: HashMap<String, Track>,
     /// The tables' sections, by their names in lower case.
     sections: HashMap<String, Section>,
+    /// The whole bag, where its sounds play in the thick of a battle, which must not wait for
+    /// the disc.
+    held: Option<Vec<u8>>,
     /// The sounds read out of the bag so far, by their names.
     read: Mutex<HashMap<String, Arc<Line>>>,
 }
@@ -114,12 +118,26 @@ static SPOKEN_LINES: OnceLock<Vec<Option<String>>> = OnceLock::new();
 /// What each line of what is spoken says, by its place in its table.
 static SPOKEN_TEXTS: OnceLock<Vec<Option<String>>> = OnceLock::new();
 
-/// Reads the sounds and their tables from the disc mounted at `disc`. Without it, nothing
-/// plays.
-pub fn load(disc: &Path) {
+/// What the game's sounds need off the disc that installs it.
+pub fn needed() -> Vec<Needed> {
+    let text = Source::InCabinet {
+        index: TEXT_INDEX,
+        data: TEXT_DATA,
+    };
+    [BAG, DIALOG_BAG]
+        .map(|name| (Source::Disc, name))
+        .into_iter()
+        .chain(TABLES.map(|name| (Source::Cabinet, name)))
+        .chain([(Source::Cabinet, RECORDINGS), (text, SPOKEN)])
+        .map(|(source, name)| (source, name.to_string()))
+        .collect()
+}
+
+/// Reads the sounds and their tables from the disc mounted at `disc`. Whether it could.
+pub fn load(disc: &Path) -> bool {
     let bag = disc.join(BAG);
     let Some(tracks) = music::list(&bag) else {
-        return;
+        return false;
     };
     let cabinet = disc.join(CABINET);
     let mut sections = HashMap::new();
@@ -132,8 +150,12 @@ pub fn load(disc: &Path) {
         .into_iter()
         .map(|track| (track.name.to_lowercase(), track))
         .collect();
+    let Ok(held) = std::fs::read(&bag) else {
+        return false;
+    };
     let _ = SOUNDS_READ.set(Sounds {
         bag,
+        held: Some(held),
         tracks,
         sections,
         read: Mutex::default(),
@@ -142,17 +164,20 @@ pub fn load(disc: &Path) {
     let _ = SPOKEN_LINES.set(recorded);
     let _ = SPOKEN_TEXTS.set(written);
     let dialog = disc.join(DIALOG_BAG);
-    if let Some(tracks) = music::list(&dialog) {
-        let _ = DIALOG_READ.set(Sounds {
-            bag: dialog,
-            tracks: tracks
-                .into_iter()
-                .map(|track| (track.name.to_lowercase(), track))
-                .collect(),
-            sections: HashMap::new(),
-            read: Mutex::default(),
-        });
-    }
+    let Some(tracks) = music::list(&dialog) else {
+        return false;
+    };
+    let _ = DIALOG_READ.set(Sounds {
+        bag: dialog,
+        held: None,
+        tracks: tracks
+            .into_iter()
+            .map(|track| (track.name.to_lowercase(), track))
+            .collect(),
+        sections: HashMap::new(),
+        read: Mutex::default(),
+    });
+    true
 }
 
 /// Reads the dialogue bags of these house discs.
@@ -164,6 +189,7 @@ pub fn load_house_dialog(discs: &[PathBuf]) {
             let tracks = music::list(&bag)?;
             Some(Sounds {
                 bag,
+                held: None,
                 tracks: tracks
                     .into_iter()
                     .map(|track| (track.name.to_lowercase(), track))
@@ -325,10 +351,17 @@ fn read_line(sounds: &Sounds, name: &str) -> Option<Line> {
             rate: video::SOUND_RATE,
         });
     }
-    let mut bytes = vec![0; track.size as usize];
-    let mut bag = File::open(&sounds.bag).ok()?;
-    bag.seek(SeekFrom::Start(u64::from(track.offset))).ok()?;
-    bag.read_exact(&mut bytes).ok()?;
+    let (offset, size) = (track.offset as usize, track.size as usize);
+    let bytes = match &sounds.held {
+        Some(held) => held.get(offset..offset + size)?.to_vec(),
+        None => {
+            let mut bytes = vec![0; size];
+            let mut bag = File::open(&sounds.bag).ok()?;
+            bag.seek(SeekFrom::Start(u64::from(track.offset))).ok()?;
+            bag.read_exact(&mut bytes).ok()?;
+            bytes
+        }
+    };
     Some(Line {
         samples: decode(&bytes, track.format, track.block as usize),
         channels: if track.format & Track::STEREO != 0 {
@@ -719,6 +752,7 @@ mod tests {
         if let Some(tracks) = music::list(&house) {
             let sounds = Sounds {
                 bag: house,
+                held: None,
                 tracks: tracks
                     .into_iter()
                     .map(|track| (track.name.to_lowercase(), track))

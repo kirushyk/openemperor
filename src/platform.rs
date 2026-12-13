@@ -173,13 +173,6 @@ pub struct PointLight {
 /// How many lights the backends take. Further ones are left out.
 pub const MAX_LIGHTS: usize = 16;
 
-/// What the ground shader makes of the ground.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Material {
-    /// Only what the ground's own pictures show, lit.
-    Pictured = 0,
-}
-
 /// A frame: the world, for the backend to place, light and shade, then what goes on the screen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
@@ -190,7 +183,6 @@ pub struct Frame {
     /// What lies on the ground and lets it show through, unlit, and lights' glows: each corner
     /// as much of its picture as its level says.
     pub decals: Vec<WorldVertex>,
-    pub material: Material,
     /// Everything solid standing on the map.
     pub objects: Vec<WorldVertex>,
     /// What casts a shadow without being drawn as solid.
@@ -366,7 +358,6 @@ struct RawWorld {
     over_count: u32,
     lights: *const PointLight,
     lights_count: u32,
-    material: i32,
     time: f32,
     view: [f32; 16],
     mirror: [f32; 16],
@@ -424,6 +415,7 @@ unsafe extern "C" {
     fn oe_play_effect(samples: *const f32, frames: u32, channels: i32, rate: i32, volume: f32);
     fn oe_set_volumes(music: f32, lines: f32, effects: f32);
     fn oe_shutdown();
+    fn oe_alert(title: *const c_char, message: *const c_char);
     #[cfg(target_os = "macos")]
     fn oe_mono_letters(
         cell_w: i32,
@@ -597,6 +589,15 @@ pub struct MonoLetters {
 /// How many characters `MonoLetters` has letters for: `' '` to `'~'`.
 pub const MONO_CHARACTERS: usize = 95;
 
+/// Tells the player something in a message box of the system's, and waits until they close it.
+pub fn alert(title: &str, message: &str) {
+    let (Ok(title), Ok(message)) = (CString::new(title), CString::new(message)) else {
+        return;
+    };
+    // SAFETY: both are strings that end in a zero and outlive the call.
+    unsafe { oe_alert(title.as_ptr(), message.as_ptr()) };
+}
+
 /// The system's monospace font drawn into cells this big, where the system has one.
 #[cfg(target_os = "macos")]
 pub fn system_mono_letters(cell: (usize, usize)) -> Option<MonoLetters> {
@@ -737,7 +738,6 @@ impl Platform {
             over_count: frame.over.len() as u32,
             lights: frame.lights.as_ptr(),
             lights_count: frame.lights.len().min(MAX_LIGHTS) as u32,
-            material: frame.material as i32,
             time: frame.time,
             view: frame.view,
             mirror: frame.mirror,
@@ -1016,7 +1016,6 @@ mod tests {
             ground: vec![corner(1.0), corner(1.0), corner(0.5)],
             water: Vec::new(),
             decals: Vec::new(),
-            material: Material::Pictured,
             objects: Vec::new(),
             casters: Vec::new(),
             screens: Vec::new(),

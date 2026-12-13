@@ -7,13 +7,12 @@ English names the original shows, from its `Text strings.txt`, without the house
 In our code each one is named after the original's name in Rust case, as `Role::HkBuzzsaw` for
 `HKBuzzsaw`; what every house shares goes without a house, as `Role::Scout` or `Role::Helipad`.
 
-The **Drawn as** column says what is drawn while the original disc is mounted:
+The **Drawn as** column says what is drawn:
 
 - **Disc**: the original's model, with its own textures and animations;
-- **Ours**: our own model, because the disc has no model for it or we don't use it yet;
 - **—**: we don't have the unit at all.
 
-Without the disc, everything we have is drawn with our own models.
+We have no models of our own: without the original's data the game does not start.
 
 ## Infantry
 
@@ -114,7 +113,7 @@ buildings and scenery with such rows have them too. How the original reads the l
 | Barracks | Barracks | Disc | |
 | Factory | Factory | Disc | |
 | Hanger | Hangar | Disc | |
-| Helipad | Landing Pad | Disc for Atreides and Harkonnen, ours for Ordos | The original gives House Ordos no landing pad. We give it one, drawn with our model. |
+| Helipad | Landing Pad | Disc, for Atreides and Harkonnen | The original gives House Ordos no landing pad, and so do we. |
 | Refinery | Refinery | Disc | Harvesters dock on the model's pads. |
 | RefineryDock | a Refinery's upgrade: its second and third pad | part of the Refinery's model | Each brings a harvester, as the original's, and its pad slides out of the model once done. |
 | Outpost | Outpost | Disc | |
@@ -130,14 +129,12 @@ buildings and scenery with such rows have them too. How the original reads the l
 In a skirmish, the player can put up the main building of each mini-house they are allied
 with. It is in the Buildings menu after the palace, and it needs a construction yard and,
 as `Rules.txt` says, a factory or a barracks. It costs what `Rules.txt` says. It is drawn with
-the disc's model, or without the disc with our plain block.
+the disc's model.
 
 Each main building makes its mini-house's first unit, which is in the Infantry menu after the
 house's own five (the Vehicles menu has no room left). Their cost, health, build time and
 speed come from `Rules.txt`, as every kind's do: its own house's section's `Cost`, `Health`
-and `BuildTime`. They are drawn with
-the disc's models; without the disc, soldiers are our plain soldier, the Infiltrator our
-Atreides APC, and the Maker our Inkvine. The other units need an upgraded main building, and
+and `BuildTime`. They are drawn with the disc's models. The other units need an upgraded main building, and
 we have no upgrades yet (TASK-16). The drop ship is called in, not built.
 
 | Faction | Original units | Ours | Original building | Ours | Needs |

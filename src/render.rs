@@ -12,18 +12,16 @@ use crate::game::{
     ui_scale,
 };
 use crate::hud;
-use crate::planet;
 use crate::platform::{
     EffectVertex, Frame, MAX_LIGHTS, MonoLetters, PipFrame, PointLight, Vertex, WorldVertex,
 };
 use crate::units::{self, Role, Target, Unit, UnitKind};
 use crate::weapons::DEATH_HAND_SPLAT_SIZE;
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use std::f32::consts::TAU;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-mod backdrop;
 mod frontend;
 mod lettering;
 mod models;
@@ -32,11 +30,11 @@ mod original;
 #[cfg(test)]
 pub use original::names_icon;
 pub use original::{
-    PICTURE_SIDE, Symbol, icon as original_icon, is_read as original_is_read,
-    launch_point as original_launch_point, load as load_original_models,
+    PICTURE_SIDE, Symbol, icon as original_icon, launch_point as original_launch_point,
+    load as load_original_models, load_land as load_original_land,
     model_particles as original_model_particles, muzzles as original_muzzles,
-    noise_sounds as original_noise_sounds, pictures as original_pictures,
-    spectacle_sounds as original_spectacle_sounds, symbol as original_symbol,
+    needed as needed_originals, needed_new_units, noise_sounds as original_noise_sounds,
+    pictures as original_pictures, spectacle_sounds as original_spectacle_sounds,
     unit_sounds as original_unit_sounds, upgrade_icon as original_upgrade_icon,
     wash as original_wash, wormsign_sounds as original_wormsign_sounds,
 };
@@ -89,11 +87,6 @@ const TEXT: Color = [0.93, 0.89, 0.78, 1.0];
 const LOGO_SHARE: f32 = 0.85;
 /// How far a mini-house's logo reaches from its middle, for each of what its shape would.
 const ALLY_LOGO_SHARE: f32 = 1.4;
-/// How bright a headlight is where it leaves the vehicle.
-const HEADLIGHT: f32 = 0.35;
-/// How bright the flame of a rocket engine is at its nozzle.
-const ROCKET_FLAME: [f32; 3] = [1.0, 0.6, 0.15];
-const BUILDING_DOOR: [f32; 3] = [0.05, 0.05, 0.06];
 const SMOKE: [f32; 3] = [0.16, 0.15, 0.14];
 pub const MAKING_DIM: Color = [0.0, 0.0, 0.0, 0.62];
 const PLACE_OK: [f32; 3] = [0.3, 1.0, 0.4];
@@ -129,45 +122,18 @@ const CHAT_BACKING: Color = [0.0, 0.0, 0.0, 0.45];
 const CONSOLE_BACKING: Color = [0.0, 0.0, 0.0, 0.6];
 /// The console's help and the names Tab lists: a cooler, dimmer shade of the text.
 const CONSOLE_HELP_TEXT: Color = [0.72, 0.8, 0.86, 1.0];
-const SELECTED_RING: Color = [0.35, 1.0, 0.45, 1.0];
 pub const ORDER_LINE: Color = [0.35, 1.0, 0.45, 0.85];
 pub const ATTACK_LINE: Color = [1.0, 0.2, 0.15, 0.85];
-pub const ATTACK_CURSOR: Color = [0.95, 0.12, 0.1, 1.0];
-pub const MOVE_CURSOR: Color = [0.2, 0.92, 0.32, 1.0];
-/// Times per second the arrows of a green cursor draw in and out.
-const CURSOR_PULSE: f32 = 1.2;
 pub const HEAL_LINE: Color = [0.3, 0.6, 1.0, 0.85];
-pub const HEAL_CURSOR: Color = [0.25, 0.6, 1.0, 1.0];
-pub const MEDAL: Color = [1.0, 0.82, 0.25, 1.0];
 const POISON_FILL: [f32; 3] = [0.25, 0.95, 0.25];
 const LASER_GLOW: Color = [1.0, 0.25, 0.2, 0.35];
 const LASER_CORE: Color = [1.0, 0.9, 0.85, 1.0];
 const REPAIR_GLOW: Color = [0.3, 1.0, 0.5, 0.35];
 const REPAIR_CORE: Color = [0.85, 1.0, 0.9, 1.0];
-const FIRE_COLOR: [f32; 3] = [1.0, 0.5, 0.1];
-const SANDBAGS: [f32; 3] = [0.62, 0.55, 0.4];
-/// A sonic wave drawn without the disc.
-const SONIC_WAVE: Color = [0.75, 0.85, 1.0, 0.35];
-const PLASMA_TRAIL: Color = [0.35, 0.55, 1.0, 0.55];
 
-/// The walls and roofs a house builds, whatever side they are on: its side's color is only
-/// for the little touches on them.
-fn house_paint(house: Faction) -> ([f32; 3], [f32; 3]) {
-    match house {
-        Faction::Atreides => ([0.56, 0.51, 0.43], [0.66, 0.61, 0.52]),
-        Faction::Harkonnen => ([0.17, 0.17, 0.19], [0.25, 0.25, 0.27]),
-        Faction::Ordos => ([0.66, 0.76, 0.78], [0.76, 0.85, 0.87]),
-    }
-}
-const GAS_COLOR: [f32; 3] = [0.35, 0.9, 0.25];
-const FLARE_GLOW: [f32; 3] = [1.0, 0.7, 0.2];
 const GUN_STREAK: Color = [1.0, 0.93, 0.6, 1.0];
 const GUN_TRAIL: Color = [1.0, 0.8, 0.4, 0.45];
-const FLARE_CORE: [f32; 3] = [1.0, 0.97, 0.8];
 const BLAST_COLOR: [f32; 3] = [1.0, 0.62, 0.15];
-const MISSILE_BODY: Color = [0.95, 0.95, 0.9, 1.0];
-const MISSILE_FLAME: Color = [1.0, 0.6, 0.15, 0.8];
-const SHELL_BODY: Color = [0.12, 0.12, 0.12, 1.0];
 const HEALTH_GOOD: Color = [0.3, 0.9, 0.3, 1.0];
 const HEALTH_BAD: Color = [0.9, 0.2, 0.15, 1.0];
 /// A shield's bar under the health bar: bright while the shield is up, dim while it comes back.
@@ -184,8 +150,6 @@ const GAUGE_EMPTY: Color = [0.10, 0.10, 0.13, 1.0];
 const VIEW_OUTLINE: Color = [1.0, 1.0, 1.0, 1.0];
 /// A script's alert on the radar.
 const RADAR_ALERT_COLOR: Color = [1.0, 0.25, 0.2, 1.0];
-const CURSOR_FILL: Color = [0.98, 0.98, 0.95, 1.0];
-const CURSOR_EDGE: Color = [0.0, 0.0, 0.0, 1.0];
 
 /// How many pixels the original's cursors are drawn to their unit, on a screen 1080 tall.
 const CURSOR_SCALE: f32 = 1.6;
@@ -230,8 +194,6 @@ struct Canvas {
     /// What looks at the models being made, so that faces none of it sees are left out; none
     /// keeps them all.
     watchers: Option<models::Watchers>,
-    /// How much of the model being made is worth making.
-    detail: models::Detail,
 }
 
 /// A point in the world, as (x, height, z).
@@ -280,15 +242,6 @@ impl Canvas {
                 (color, color),
             );
         }
-    }
-
-    /// Moves what was drawn on the screen since `mark` among the effects, all at one depth.
-    fn deepen(&mut self, mark: usize, depth: f32) {
-        self.effects.extend(
-            self.vertices
-                .drain(mark..)
-                .map(|vertex| EffectVertex::of(vertex, depth)),
-        );
     }
 
     /// A line in the world of a thickness in pixels, hidden by whatever solid is in front of it.
@@ -456,26 +409,6 @@ impl Canvas {
         }
     }
 
-    /// A fan around the center alternating between two radii: a star, or with
-    /// `inner = outer * cos(PI / points)` a regular polygon.
-    fn star(
-        &mut self,
-        (cx, cy): (f32, f32),
-        (outer, inner): (f32, f32),
-        points: usize,
-        rotation: f32,
-        c: Color,
-    ) {
-        let vertex = |i: usize| {
-            let r = if i.is_multiple_of(2) { outer } else { inner };
-            let angle = rotation + i as f32 * PI / points as f32;
-            (cx + r * angle.cos(), cy + r * angle.sin())
-        };
-        for i in 0..points * 2 {
-            self.triangle([(cx, cy), vertex(i), vertex(i + 1)], c);
-        }
-    }
-
     fn line(&mut self, a: (f32, f32), b: (f32, f32), thickness: f32, c: Color) {
         let (dx, dy) = (b.0 - a.0, b.1 - a.1);
         let length = dx.hypot(dy);
@@ -490,16 +423,6 @@ impl Canvas {
         let (r, t) = ((b.0 - nx, b.1 - ny), (a.0 - nx, a.1 - ny));
         self.triangle([p, q, r], c);
         self.triangle([p, r, t], c);
-    }
-
-    fn polygon(&mut self, cx: f32, cy: f32, r: f32, sides: usize, rotation: f32, c: Color) {
-        self.star(
-            (cx, cy),
-            (r, r * (PI / sides as f32).cos()),
-            sides,
-            rotation,
-            c,
-        );
     }
 
     /// Draws text in the disc's letters, their capitals as tall as ours `px` big and centered
@@ -585,291 +508,9 @@ impl Canvas {
     }
 
     /// Same as `text_centered`, starting at `x`. `px` must already be a whole number.
-    /// With the disc's lettering read, it is drawn in that, as tall and never wider.
     fn text_left(&mut self, text: &str, x: f32, cy: f32, px: f32, c: Color) {
         if let Some(lettering) = original::lettering() {
             self.letters(lettering, text, (x, cy), px, c);
-            return;
-        }
-        self.text_mono(text, x, cy, px, c);
-    }
-
-    /// Same as `text_left`, always in the built-in font, every letter as wide.
-    fn text_mono(&mut self, text: &str, x: f32, cy: f32, px: f32, c: Color) {
-        let mut x = x.round();
-        let y = (cy - font::CAP_HEIGHT * px / 2.0).round();
-        for ch in text.chars() {
-            for (col, bits) in font::glyph(ch).into_iter().enumerate() {
-                for row in 0..8 {
-                    if bits & (1 << row) != 0 {
-                        self.rect(x + col as f32 * px, y + row as f32 * px, px, px, c);
-                    }
-                }
-            }
-            x += font::ADVANCE * px;
-        }
-    }
-
-    fn cursor(&mut self, (x, y): (f32, f32), s: f32) {
-        let outline = 26.0 * s;
-        let fill = 20.0 * s;
-        let inset = 2.5 * s;
-        self.triangle(
-            [
-                (x, y),
-                (x, y + outline),
-                (x + outline * 0.72, y + outline * 0.72),
-            ],
-            CURSOR_EDGE,
-        );
-        let (fx, fy) = (x + inset * 0.6, y + inset * 1.6);
-        self.triangle(
-            [
-                (fx, fy),
-                (fx, fy + fill),
-                (fx + fill * 0.72, fy + fill * 0.72),
-            ],
-            CURSOR_FILL,
-        );
-    }
-
-    /// A blue ring around a blue cross, centered on the cursor.
-    fn heal_cursor(&mut self, (x, y): (f32, f32), s: f32) {
-        let (radius, arm, wide) = (20.0 * s, 11.0 * s, 7.0 * s);
-        let edge = (2.0 * s).max(1.0);
-        let thickness = (4.0 * s).max(1.0);
-        self.ring((x, y), radius, thickness + edge * 2.0, CURSOR_EDGE);
-        self.ring((x, y), radius, thickness, HEAL_CURSOR);
-        for (half_w, half_h, grow, color) in [
-            (arm, wide / 2.0, edge, CURSOR_EDGE),
-            (arm, wide / 2.0, 0.0, HEAL_CURSOR),
-        ] {
-            let (w, h) = (half_w + grow, half_h + grow);
-            self.rect(x - w, y - h, w * 2.0, h * 2.0, color);
-            self.rect(x - h, y - w, h * 2.0, w * 2.0, color);
-        }
-    }
-
-    /// A blue ring holding a hook.
-    fn carry_cursor(&mut self, (x, y): (f32, f32), s: f32) {
-        let edge = (2.0 * s).max(1.0);
-        let thickness = (4.0 * s).max(1.0);
-        let hook = [
-            (x, y - 12.0 * s),
-            (x, y + 1.0 * s),
-            (x + 6.0 * s, y + 6.0 * s),
-            (x, y + 12.0 * s),
-            (x - 6.0 * s, y + 6.0 * s),
-        ];
-        for (grow, color) in [(edge * 2.0, CURSOR_EDGE), (0.0, HEAL_CURSOR)] {
-            self.ring((x, y), 20.0 * s, thickness + grow, color);
-            for piece in hook.windows(2) {
-                self.line(piece[0], piece[1], thickness + grow, color);
-            }
-        }
-    }
-
-    /// A ring of short straight pieces.
-    fn ring(&mut self, (cx, cy): (f32, f32), r: f32, thickness: f32, c: Color) {
-        const SIDES: usize = 32;
-        let point = |i: usize| {
-            let (sin, cos) = (i as f32 / SIDES as f32 * TAU).sin_cos();
-            (cx + r * cos, cy + r * sin)
-        };
-        for i in 0..SIDES {
-            self.line(point(i), point(i + 1), thickness, c);
-        }
-    }
-
-    /// A red bullseye centered on the cursor, with four arrows around it pointing in and
-    /// slowly turning. A dark edge keeps it readable over red units and red ground.
-    /// A green ring with four arrows inside it, drawing in on the point it would send them to.
-    fn move_cursor(&mut self, at: (f32, f32), s: f32, seconds: f32) {
-        self.green_ring(at, 26.0 * s, s);
-        let pulse = 3.0 * s * (seconds * CURSOR_PULSE * TAU).sin();
-        self.four_arrows(at, (7.0 * s + pulse, 18.0 * s + pulse), s);
-    }
-
-    /// The move cursor around a small wedge of five dots, a group keeping its shape on the way.
-    fn march_cursor(&mut self, (x, y): (f32, f32), s: f32, seconds: f32) {
-        const DOTS: [(f32, f32); 5] = [
-            (0.0, -6.0),
-            (-6.0, 0.0),
-            (6.0, 0.0),
-            (-12.0, 6.0),
-            (12.0, 6.0),
-        ];
-        self.move_cursor((x, y), s, seconds);
-        let edge = (2.0 * s).max(1.0);
-        for (dx, dy) in DOTS {
-            let (dx, dy) = (x + dx * s * 0.6, y + dy * s * 0.6);
-            self.circle(dx, dy, 2.0 * s + edge, CURSOR_EDGE);
-            self.circle(dx, dy, 2.0 * s, MOVE_CURSOR);
-        }
-    }
-
-    /// A gold dollar sign in a gold ring, beating, for selling what is under it.
-    fn sell_cursor(&mut self, (x, y): (f32, f32), s: f32, seconds: f32) {
-        let thickness = (4.0 * s).max(1.0);
-        let edge = (2.0 * s).max(1.0);
-        let radius = 20.0 * s + 2.0 * s * (seconds * CURSOR_PULSE * TAU).sin();
-        self.ring((x, y), radius, thickness + edge * 2.0, CURSOR_EDGE);
-        self.ring((x, y), radius, thickness, GOLD);
-        let px = (3.0 * s).round().max(1.0);
-        for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-            self.text_centered("$", x + dx * edge, y + dy * edge, px, CURSOR_EDGE);
-        }
-        self.text_centered("$", x, y, px, GOLD);
-    }
-
-    /// A green ring with four arrows outside it, pushing away from it as a unit spreads out to
-    /// dig in.
-    fn deploy_cursor(&mut self, at: (f32, f32), s: f32, seconds: f32) {
-        self.green_ring(at, 14.0 * s, s);
-        let pulse = 3.0 * s * (seconds * CURSOR_PULSE * TAU).sin();
-        self.four_arrows(at, (35.0 * s + pulse, 20.0 * s + pulse), s);
-    }
-
-    /// A green ring with four arrows inside it around a dot, for a unit drawing back in.
-    fn undeploy_cursor(&mut self, (x, y): (f32, f32), s: f32, seconds: f32) {
-        self.green_ring((x, y), 34.0 * s, s);
-        let pulse = 3.0 * s * (seconds * CURSOR_PULSE * TAU).sin();
-        self.four_arrows((x, y), (13.0 * s + pulse, 26.0 * s + pulse), s);
-        let edge = (2.0 * s).max(1.0);
-        self.circle(x, y, 4.0 * s + edge, CURSOR_EDGE);
-        self.circle(x, y, 4.0 * s, MOVE_CURSOR);
-    }
-
-    /// A green ring around a green H, as on a landing pad, with an arrow over it coming down
-    /// onto it again and again.
-    fn land_cursor(&mut self, (x, y): (f32, f32), s: f32, seconds: f32) {
-        self.green_ring((x, y), 24.0 * s, s);
-        let edge = (2.0 * s).max(1.0);
-        let (half_h, apart, bar) = (10.0 * s, 6.0 * s, 2.5 * s);
-        for (grow, color) in [(edge, CURSOR_EDGE), (0.0, MOVE_CURSOR)] {
-            for side in [-1.0, 1.0] {
-                let left = x + side * apart - bar - grow;
-                self.rect(
-                    left,
-                    y - half_h - grow,
-                    (bar + grow) * 2.0,
-                    (half_h + grow) * 2.0,
-                    color,
-                );
-            }
-            self.rect(
-                x - apart,
-                y - bar - grow,
-                apart * 2.0,
-                (bar + grow) * 2.0,
-                color,
-            );
-        }
-        // The arrow drops from high over the ring down onto it, then starts again.
-        self.dropping_arrow((x, y - 46.0 * s), y - 28.0 * s, s, seconds);
-    }
-
-    /// A green ring around an open box, with an arrow dropping into it again and again, for
-    /// soldiers getting into an APC.
-    fn board_cursor(&mut self, (x, y): (f32, f32), s: f32, seconds: f32) {
-        self.green_ring((x, y), 26.0 * s, s);
-        let edge = (2.0 * s).max(1.0);
-        let thickness = (4.0 * s).max(1.0);
-        let (half, top, bottom) = (12.0 * s, y - 2.0 * s, y + 12.0 * s);
-        let open_box = [
-            (x - half, top),
-            (x - half, bottom),
-            (x + half, bottom),
-            (x + half, top),
-        ];
-        for (grow, color) in [(edge * 2.0, CURSOR_EDGE), (0.0, MOVE_CURSOR)] {
-            for piece in open_box.windows(2) {
-                self.line(piece[0], piece[1], thickness + grow, color);
-            }
-        }
-        self.dropping_arrow((x, y - 20.0 * s), y + 8.0 * s, s, seconds);
-    }
-
-    /// A green arrow pointing down, falling with its tip from one point down to a height, then
-    /// starting again.
-    fn dropping_arrow(&mut self, (x, from): (f32, f32), to: f32, s: f32, seconds: f32) {
-        let edge = (2.0 * s).max(1.0);
-        let fall = (seconds * CURSOR_PULSE).fract();
-        let tip = from + (to - from) * fall;
-        let (half, tall) = (8.0 * s, 11.0 * s);
-        self.triangle(
-            [
-                (x, tip + edge * 1.8),
-                (x - half - edge * 1.6, tip - tall - edge),
-                (x + half + edge * 1.6, tip - tall - edge),
-            ],
-            CURSOR_EDGE,
-        );
-        self.triangle(
-            [(x, tip), (x - half, tip - tall), (x + half, tip - tall)],
-            MOVE_CURSOR,
-        );
-    }
-
-    fn green_ring(&mut self, at: (f32, f32), radius: f32, s: f32) {
-        let thickness = (4.0 * s).max(1.0);
-        let edge = (2.0 * s).max(1.0);
-        self.ring(at, radius, thickness + edge * 2.0, CURSOR_EDGE);
-        self.ring(at, radius, thickness, MOVE_CURSOR);
-    }
-
-    /// Four green arrows around a point, each given by how far out its tip and its base are:
-    /// the tip nearer for arrows pointing in, farther for arrows pointing out.
-    fn four_arrows(&mut self, (x, y): (f32, f32), (tip, base): (f32, f32), s: f32) {
-        let edge = (2.0 * s).max(1.0);
-        let half = 6.5 * s;
-        let beyond = edge * 1.8 * (tip - base).signum();
-        for arrow in 0..4 {
-            let (sin, cos) = (arrow as f32 * FRAC_PI_2).sin_cos();
-            // Measured out from the center and sideways from the arrow's middle.
-            let at = |out: f32, side: f32| (x + cos * out - sin * side, y + sin * out + cos * side);
-            self.triangle(
-                [
-                    at(tip + beyond, 0.0),
-                    at(base - beyond * 0.6, -half - edge * 1.6),
-                    at(base - beyond * 0.6, half + edge * 1.6),
-                ],
-                CURSOR_EDGE,
-            );
-            self.triangle([at(tip, 0.0), at(base, -half), at(base, half)], MOVE_CURSOR);
-        }
-    }
-
-    fn attack_cursor(&mut self, (x, y): (f32, f32), s: f32, seconds: f32) {
-        /// Radians per second the arrows turn.
-        const SPIN: f32 = 1.5;
-        let (outer, inner) = (20.0 * s, 10.0 * s);
-        let thickness = (4.0 * s).max(1.0);
-        let edge = (2.0 * s).max(1.0);
-        for r in [outer, inner] {
-            self.ring((x, y), r, thickness + edge * 2.0, CURSOR_EDGE);
-            self.ring((x, y), r, thickness, ATTACK_CURSOR);
-        }
-        self.circle(x, y, 3.0 * s + edge, CURSOR_EDGE);
-        self.circle(x, y, 3.0 * s, ATTACK_CURSOR);
-        for arrow in 0..4 {
-            let angle = seconds * SPIN + arrow as f32 * FRAC_PI_2;
-            let (sin, cos) = angle.sin_cos();
-            // Measured out from the center and sideways from the arrow's middle.
-            let at = |out: f32, side: f32| (x + cos * out - sin * side, y + sin * out + cos * side);
-            let (tip, base, half) = (outer + 5.0 * s, outer + 19.0 * s, 8.0 * s);
-            self.triangle(
-                [
-                    at(tip - edge * 2.0, 0.0),
-                    at(base + edge, -half - edge * 1.6),
-                    at(base + edge, half + edge * 1.6),
-                ],
-                CURSOR_EDGE,
-            );
-            self.triangle(
-                [at(tip, 0.0), at(base, -half), at(base, half)],
-                ATTACK_CURSOR,
-            );
         }
     }
 }
@@ -912,7 +553,7 @@ pub fn build_frame(game: &Game) -> Frame {
     let focus = (game.camera.x, game.camera.z);
     let sea = original::sea_level(game.battle_map).unwrap_or(0.0);
     Frame {
-        lights: if canvas.ground.is_empty() {
+        lights: if !game.in_battle {
             Vec::new()
         } else {
             lights_of(game)
@@ -920,7 +561,6 @@ pub fn build_frame(game: &Game) -> Frame {
         ground: canvas.ground,
         water: canvas.water,
         decals: canvas.decals,
-        material: terrain.material(),
         objects: canvas.objects,
         casters: canvas.casters,
         screens: canvas.screens,
@@ -1010,25 +650,10 @@ const SEARCHLIGHT_REACH: f32 = 90.51;
 const SEARCHLIGHT_SPREAD: f32 = 1.5;
 pub const SEARCHLIGHT_COLOR: [f32; 3] = [1.0, 1.0, 0.92];
 
-/// What burns on the map right now and lights what is around it: eruptions, flickering, then
-/// explosions, the newest first; then where searchlights point.
+/// What burns on the map right now and lights what is around it: explosions, the newest first;
+/// then where searchlights point.
 fn lights_of(game: &Game) -> Vec<PointLight> {
     let seen = |(x, _, z): (f32, f32, f32)| game.sight_at(x, z) == Sight::Visible;
-    let eruptions = game
-        .combat
-        .eruptions
-        .iter()
-        .filter(|eruption| seen(eruption.at))
-        .map(|eruption| {
-            let flicker = 0.85 + 0.15 * (game.battle_time() * 23.0 + eruption.at.0 * 0.0221).sin();
-            let light = eruption.strength() * 1.8 * flicker;
-            PointLight {
-                place: [eruption.at.0, eruption.at.1 + 90.51, eruption.at.2],
-                radius: 497.8,
-                color: [light, light * 0.4, light * 0.1],
-                unused: 0.0,
-            }
-        });
     let blasts = game
         .combat
         .blasts
@@ -1095,8 +720,7 @@ fn lights_of(game: &Game) -> Vec<PointLight> {
                 unused: 0.0,
             }
         });
-    eruptions
-        .chain(blasts)
+    blasts
         .chain(fires)
         .chain(beams)
         .chain(shots)
@@ -1133,15 +757,7 @@ fn canvas_of(game: &Game) -> Canvas {
     let cx = game.width / 2.0;
 
     match game.screen {
-        Screen::Intro | Screen::Movie(_) | Screen::Opening(_) if game.is_playing_movie() => {}
-        Screen::Opening(_) | Screen::Interlude(_) => {}
-        Screen::Intro => {
-            canvas.text_centered("INTRO PLACEHOLDER", cx, game.height / 2.0, 6.0 * s, QUIET);
-        }
-        Screen::Movie(faction) => {
-            let text = format!("{} movie placeholder", faction.label());
-            canvas.text_centered(&text, cx, game.height / 2.0, 6.0 * s, QUIET);
-        }
+        Screen::Movie(_) | Screen::Intro | Screen::Opening(_) | Screen::Interlude(_) => {}
         Screen::Loading => draw_loading(&mut canvas, game),
         Screen::MainMenu
         | Screen::SinglePlayerMenu
@@ -1164,22 +780,12 @@ fn canvas_of(game: &Game) -> Canvas {
                     canvas.rect(0.0, 0.0, game.width, game.height, DIM);
                 }
             }
-            // Whether the original's scene, which has its own title, is behind the menu.
-            let mut scene = false;
             if matches!(game.screen, Screen::MainMenu | Screen::SinglePlayerMenu) && !game.in_battle
             {
-                // The original's own scene off the disc, once it is read; until then, and
-                // without the disc, ours: a planet rising from the bottom of the screen,
-                // leaving the title on clear sky.
+                // The original's own scene, which has its own title.
                 let screen = (game.width, game.height);
                 let main = original::MenuScene::Main;
-                scene =
-                    original::draw_menu(&mut canvas.vertices, main, screen, game.menu_seconds());
-                if !scene {
-                    let (y, radius) = (game.height * 0.66, game.height * 0.48);
-                    backdrop::draw(&mut canvas, screen, (cx, y, radius), game.menu_seconds());
-                    planet::draw_sandy(&mut canvas.vertices, cx, y, radius, game.menu_seconds());
-                }
+                original::draw_menu(&mut canvas.vertices, main, screen, game.menu_seconds());
                 canvas.text_left(
                     VERSION,
                     24.0 * s,
@@ -1196,18 +802,7 @@ fn canvas_of(game: &Game) -> Canvas {
                 Screen::Options => Some("Main Options"),
                 Screen::Credits => Some("Credits"),
                 Screen::FactionSelect => Some("Choose Faction"),
-                Screen::InGame
-                | Screen::SkirmishSetup
-                | Screen::EscapeMenu
-                | Screen::BattleStats
-                | Screen::CampaignMap
-                | Screen::Briefing
-                | Screen::NewUnits
-                | Screen::LoadGame
-                | Screen::SaveGame
-                | Screen::Lobby => None,
-                _ if scene => None,
-                _ => Some(TITLE),
+                _ => None,
             };
             if let Some(title) = title {
                 canvas.text_centered(title, cx, 170.0 * s, 16.0 * s, GOLD);
@@ -1315,33 +910,13 @@ fn canvas_of(game: &Game) -> Canvas {
     let look = game.cursor_look();
     let cursor_drawn = canvas.vertices.len();
     let time = game.screen_elapsed();
-    let original_cursor = original::draw_cursor(
+    original::draw_cursor(
         &mut canvas.vertices,
         look,
         game.mouse,
         CURSOR_SCALE * s,
         time,
     );
-    match look {
-        _ if original_cursor => {}
-        CursorLook::Attack | CursorLook::Harvest => {
-            canvas.attack_cursor(game.mouse, s, game.screen_elapsed())
-        }
-        CursorLook::Heal => canvas.heal_cursor(game.mouse, s),
-        CursorLook::Carry => canvas.carry_cursor(game.mouse, s),
-        CursorLook::Move => canvas.move_cursor(game.mouse, s, game.screen_elapsed()),
-        CursorLook::Deploy => canvas.deploy_cursor(game.mouse, s, game.screen_elapsed()),
-        CursorLook::Undeploy => canvas.undeploy_cursor(game.mouse, s, game.screen_elapsed()),
-        CursorLook::Land => canvas.land_cursor(game.mouse, s, game.screen_elapsed()),
-        CursorLook::March => canvas.march_cursor(game.mouse, s, game.screen_elapsed()),
-        CursorLook::Board | CursorLook::Capture => {
-            canvas.board_cursor(game.mouse, s, game.screen_elapsed())
-        }
-        CursorLook::Sell | CursorLook::Repair => {
-            canvas.sell_cursor(game.mouse, s, game.screen_elapsed())
-        }
-        CursorLook::Arrow | CursorLook::Wait | CursorLook::CantMove => canvas.cursor(game.mouse, s),
-    }
     let lies_on_map = matches!(
         look,
         CursorLook::Attack
@@ -1485,15 +1060,13 @@ fn draw_button(canvas: &mut Canvas, game: &Game, b: Button) {
         } else {
             (cx, cy)
         };
-        if draw_symbol(canvas, symbol, at, b.h * 0.7, color, None) {
-            if !wide {
-                return;
-            }
+        draw_symbol(canvas, symbol, at, b.h * 0.7, color, None);
+        if wide {
             // Its name beside it, in the rest of the button.
             let rest = (b.x + b.h + b.x + b.w) / 2.0;
             canvas.text_centered(b.label, rest, cy, px, color);
-            return;
         }
+        return;
     }
     canvas.text_centered(b.label, cx, cy, px, color);
 }
@@ -1543,17 +1116,13 @@ const SAVE_PICKED: Color = [0.95, 0.55, 0.15, 0.45];
 const SAVE_HOVERED: Color = [0.95, 0.76, 0.32, 0.15];
 
 /// The popup a battle loads under, as GAME.EXE's `progress.xbf` with its title and the lines
-/// its loading has reported; without the disc, a bar where the popup's runs.
+/// its loading has reported.
 fn draw_loading(canvas: &mut Canvas, game: &Game) {
     let screen = (game.width, game.height);
     let frame = game.loading_frame();
     let layout = hud::progress_layout(game.width, game.height);
     let scene = original::MenuScene::Progress;
-    if !original::draw_menu_frame(&mut canvas.vertices, scene, screen, frame) {
-        let (x, y, w, h) = layout.bar;
-        canvas.rect(x, y, w, h, BUTTON);
-        canvas.rect(x, y, w * game.loading_reported() as f32 / 100.0, h, GOLD);
-    }
+    original::draw_menu_frame(&mut canvas.vertices, scene, screen, frame);
     if !game.loading_popup_open() {
         return;
     }
@@ -1938,7 +1507,7 @@ fn ally_logo(ally: Ally) -> Option<&'static str> {
     }
 }
 
-/// A faction's logo from the disc, or without it its planet, inside a thin ring filling the
+/// A faction's logo from the disc inside a thin ring filling the
 /// given circle.
 fn draw_faction(
     canvas: &mut Canvas,
@@ -1947,21 +1516,10 @@ fn draw_faction(
     (cx, cy, r): (f32, f32, f32),
     ring: Color,
 ) {
-    let border = border_px(game.height);
+    canvas.bordered_circle((cx, cy), r, border_px(game.height), ring, BUTTON);
     if let Some(layer) = original::logo(faction_logo(faction)) {
-        canvas.bordered_circle((cx, cy), r, border, ring, BUTTON);
         canvas.picture((cx, cy), r * LOGO_SHARE, layer);
-        return;
     }
-    canvas.circle(cx, cy, r, ring);
-    planet::draw(
-        &mut canvas.vertices,
-        faction,
-        cx,
-        cy,
-        r - border,
-        game.screen_elapsed(),
-    );
 }
 
 /// How wide text `px` big is in the disc's lettering as it comes, and the room the built-in
@@ -1972,8 +1530,7 @@ fn lettering_widths(lettering: &lettering::Lettering, text: &str, px: f32) -> (f
     (natural, font::text_width(text) * px)
 }
 
-/// How wide text `px` big is drawn: in the disc's lettering once it is read, else the built-in
-/// font.
+/// How wide text `px` big is drawn in the disc's lettering.
 fn drawn_width(text: &str, px: f32) -> f32 {
     match original::lettering() {
         Some(lettering) => {
@@ -2068,7 +1625,7 @@ fn draw_world(
     (width, height): (f32, f32),
 ) {
     let fog = game.fog.as_ref();
-    if !original::draw_land(
+    original::draw_land(
         &mut canvas.ground,
         &mut canvas.water,
         game.battle_map,
@@ -2076,13 +1633,7 @@ fn draw_world(
         view,
         width,
         height,
-    ) {
-        draw_plain_land(
-            &mut canvas.ground,
-            battlefield::terrain(game.battle_map),
-            fog,
-        );
-    }
+    );
     original::draw_spice(
         &mut canvas.decals,
         battlefield::terrain(game.battle_map),
@@ -2110,41 +1661,6 @@ fn draw_world(
     draw_combat(canvas, game, view);
 }
 
-/// A map's ground when the disc's shape of it cannot be drawn: its cells, each in its color on
-/// the radar, at their heights.
-fn draw_plain_land(
-    ground: &mut Vec<WorldVertex>,
-    terrain: &battlefield::Terrain,
-    fog: Option<&Fog>,
-) {
-    /// How many cells across each square drawn is.
-    const STEP: usize = 4;
-    let (width, height) = terrain.cells();
-    for v in (0..height).step_by(STEP) {
-        for u in (0..width).step_by(STEP) {
-            let color = terrain.radar_at(u, v);
-            let corner = |du: usize, dv: usize| {
-                let (x, z) = battlefield::grid_to_world(
-                    (u + du).min(width) as f32,
-                    (v + dv).min(height) as f32,
-                );
-                let mut corner =
-                    WorldVertex::solid((x, terrain.height_at(x, z), z), [0.0, 1.0, 0.0], color);
-                corner.fog = battlefield::fog_at(fog, x, z);
-                corner.seen = battlefield::edge_light(terrain.extent(), x, z);
-                corner
-            };
-            let (a, b, c, d) = (
-                corner(0, 0),
-                corner(STEP, 0),
-                corner(STEP, STEP),
-                corner(0, STEP),
-            );
-            ground.extend([a, b, c, a, c, d]);
-        }
-    }
-}
-
 /// Units as simple boxes, farthest first, for a backend with no depth to go by. Whatever
 /// flies goes last, with its ring down on the ground below.
 fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
@@ -2164,11 +1680,11 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
     flying.sort_by(|a, b| (a.x + a.z).total_cmp(&(b.x + b.z)));
     for unit in &flying {
         if is_marked(unit) {
-            draw_selected_ring(canvas, game, &view, unit);
+            draw_selected_ring(canvas, game, unit);
         }
     }
     // The halo shows the health of what it is under; a bar shows it otherwise.
-    let barred = |unit: &Unit| !(is_marked(unit) && original::has_halo());
+    let barred = |unit: &Unit| !is_marked(unit);
     // Farthest first: the screen's bottom lies where x and z both grow.
     let mut order: Vec<&Unit> = game
         .units
@@ -2178,14 +1694,14 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
     order.sort_by(|a, b| (a.x + a.z).total_cmp(&(b.x + b.z)));
     draw_on_threads(canvas, &order, |canvas, &unit| {
         if is_marked(unit) {
-            draw_selected_ring(canvas, game, &view, unit);
+            draw_selected_ring(canvas, game, unit);
         }
         draw_unit(canvas, game, &view, unit);
         if barred(unit) {
             draw_health_bar(canvas, game, &view, unit);
         }
         draw_pips(canvas, game, &view, unit);
-        draw_medals(canvas, game, &view, unit);
+        draw_medals(canvas, &view, unit);
         draw_group_number(canvas, game, &view, unit);
         draw_primary(canvas, game, &view, unit);
     });
@@ -2206,7 +1722,7 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
     {
         let seen = seen_by(game, &view, &wreck.unit);
         draw_seen_model(canvas, game, &wreck.unit, seen);
-        if matches!(seen, Seen::Near | Seen::Far) {
+        if seen == Seen::OnScreen {
             draw_flames(canvas, game, &view, &wreck.unit);
         }
     }
@@ -2218,9 +1734,7 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
     {
         let (x, z) = (found.x, found.z);
         let y = terrain.height_at(x, z);
-        if !original::draw_crate(canvas, found.kind, [x, y, z], game.battle_time()) {
-            models::draw_crate(canvas, (x, y, z));
-        }
+        original::draw_crate(canvas, found.kind, [x, y, z], game.battle_time());
     }
     for piece in &game.combat.debris {
         let ((x, y, z), ways) = piece.place();
@@ -2228,21 +1742,8 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
             original::draw_debris(canvas, piece.debris, [x, y, z], ways);
         }
     }
-    // A body reaches no farther than this from its first joint.
-    const RAGDOLL_REACH: f32 = 67.88;
-    let ragdolls: Vec<_> = game
-        .combat
-        .ragdolls
-        .iter()
-        .filter(|r| {
-            game.sight_at(r.joints[0].0, r.joints[0].2) == Sight::Visible
-                && view.ball_on_screen(r.joints[0], RAGDOLL_REACH).is_some()
-        })
-        .collect();
-    draw_on_threads(canvas, &ragdolls, |canvas, ragdoll| {
-        let [r, g, b, _] = team_color(ragdoll.unit.color);
-        models::draw_ragdoll(canvas, ragdoll, [r, g, b]);
-    });
+    // A body reaches no farther than this from where it fell.
+    const BODY_REACH: f32 = 67.88;
     // The dead lie with the original's models, dying as it shows them.
     let bodies: Vec<_> = game
         .combat
@@ -2251,22 +1752,13 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
         .filter(|body| {
             let (x, y, z) = (body.unit.x, body.unit.y, body.unit.z);
             game.sight_at(x, z) == Sight::Visible
-                && view.ball_on_screen((x, y, z), RAGDOLL_REACH).is_some()
+                && view.ball_on_screen((x, y, z), BODY_REACH).is_some()
         })
         .collect();
     draw_on_threads(canvas, &bodies, |canvas, body| {
         let [r, g, b, _] = team_color(body.unit.color);
         original::draw_body(canvas, body, [r, g, b]);
     });
-    for shatter in game
-        .combat
-        .shatters
-        .iter()
-        .filter(|s| game.sight_at(s.unit.x, s.unit.z) == Sight::Visible)
-        .filter(|s| !original::falls_apart(&s.unit))
-    {
-        draw_shatter(canvas, game, &view, shatter);
-    }
     draw_placing_squares(canvas, game, &view);
     draw_placing_arrow(canvas, game, &view);
     draw_on_threads(canvas, &flying, |canvas, &unit| {
@@ -2276,7 +1768,7 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
             draw_health_bar(canvas, game, &view, unit);
         }
         draw_pips(canvas, game, &view, unit);
-        draw_medals(canvas, game, &view, unit);
+        draw_medals(canvas, &view, unit);
         draw_group_number(canvas, game, &view, unit);
     });
     canvas.watchers = None;
@@ -2302,7 +1794,7 @@ fn draw_on_threads<T: Sync>(
         things.iter().for_each(|thing| draw(canvas, thing));
         return;
     }
-    let (watchers, detail) = (canvas.watchers, canvas.detail);
+    let watchers = canvas.watchers;
     let draw = &draw;
     let shares: Vec<Canvas> = thread::scope(|scope| {
         let workers: Vec<_> = things
@@ -2311,7 +1803,6 @@ fn draw_on_threads<T: Sync>(
                 scope.spawn(move || {
                     let mut own = Canvas {
                         watchers,
-                        detail,
                         ..Canvas::default()
                     };
                     share.iter().for_each(|thing| draw(&mut own, thing));
@@ -2523,12 +2014,6 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
         let thin = (2.5 * s).max(1.0);
         canvas.deep_line(view, beam.from, beam.to, thin, faded(core, beam.life));
     }
-    // The models' particle systems fire with their own flame and gas, in place of ours.
-    if !original::shows_particles() {
-        for spray in game.combat.sprays.iter().filter(|s| seen(s.from)) {
-            draw_spray(canvas, view, spray);
-        }
-    }
     for flamelet in game.combat.flamelets.iter().filter(|f| seen(f.position)) {
         draw_flamelet(canvas, view, flamelet);
     }
@@ -2553,53 +2038,13 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
         );
         canvas.deep_line(view, at(back), at(front), thick, GUN_STREAK);
     }
-    // The disc's muzzle flashes and hits take the place of ours.
-    if original::shows_gunfire() {
-        for effect in game.combat.effects.iter().filter(|e| seen(e.at)) {
-            original::draw_effect(canvas, effect);
-        }
-    } else {
-        for flare in game.combat.flares.iter().filter(|f| seen(f.at)) {
-            draw_flare(canvas, view, flare, s);
-        }
+    for effect in game.combat.effects.iter().filter(|e| seen(e.at)) {
+        original::draw_effect(canvas, effect);
     }
     for missile in game.combat.missiles.iter().filter(|m| seen(m.position)) {
-        let (x, y, z) = missile.position;
-        let (dx, dy, dz) = missile.direction;
         let flight = (missile.position, missile.direction);
-        if original::draw_shot(canvas, flight, missile.gun(), missile.flown()) {
-            cast_only(canvas, missile.position, 2.263);
-            continue;
-        }
-        let back = |by: f32| (x - dx * by, y - dy * by, z - dz * by);
-        if missile.is_sonic() {
-            // Without the disc's `lsonic`, a pale ripple as wide as the wave reaches.
-            canvas.deep_line(
-                view,
-                back(0.0),
-                back(24.89),
-                (10.0 * s).max(4.0),
-                SONIC_WAVE,
-            );
-            continue;
-        }
-        if missile.is_plasma() {
-            canvas.deep_line(
-                view,
-                back(0.0),
-                back(49.78),
-                (5.0 * s).max(2.0),
-                PLASMA_TRAIL,
-            );
-            draw_glare(canvas, view, missile.position, 24.89, [0.25, 0.45, 1.0]);
-            draw_glare(canvas, view, missile.position, 9.051, [0.85, 0.92, 1.0]);
-            cast_only(canvas, missile.position, 3.62);
-            continue;
-        }
-        let wide = (4.0 * s).max(1.0);
-        canvas.deep_line(view, back(15.84), back(36.2), wide, MISSILE_FLAME);
-        canvas.deep_line(view, back(0.0), back(15.84), wide, MISSILE_BODY);
-        cast_only(canvas, back(9.051), 2.263);
+        original::draw_shot(canvas, flight, missile.gun(), missile.flown());
+        cast_only(canvas, missile.position, 2.263);
     }
     for shell in game.combat.shells.iter().filter(|s| seen(s.position())) {
         let (x, y, z) = shell.position();
@@ -2607,75 +2052,8 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
         let (dx, dy, dz) = (x - bx, y - by, z - bz);
         let length = (dx * dx + dy * dy + dz * dz).sqrt().max(0.004525);
         let flight = ((x, y, z), (dx / length, dy / length, dz / length));
-        if original::draw_shot(canvas, flight, shell.gun(), shell.flown()) {
-            cast_only(canvas, (x, y, z), 3.62);
-            continue;
-        }
-        if let Some(turn) = shell.cistern_turn() {
-            let (sin, cos) = turn.sin_cos();
-            let end = |by: f32| (x + cos * by, y + sin * by, z);
-            cast_only(canvas, (x, y, z), 3.62);
-            canvas.deep_line(
-                view,
-                end(-7.241),
-                end(7.241),
-                (7.0 * s).max(3.0),
-                SHELL_BODY,
-            );
-            let band = with_alpha(GAS_COLOR, 1.0);
-            canvas.deep_line(view, end(-2.263), end(2.263), (8.0 * s).max(3.5), band);
-            continue;
-        }
-        if shell.is_bomb() {
-            // A fat dark body nose first along its fall, with its fins behind.
-            let (bx, by, bz) = shell.a_moment_ago();
-            let (dx, dy, dz) = (x - bx, y - by, z - bz);
-            let length = (dx * dx + dy * dy + dz * dz).sqrt();
-            let (dx, dy, dz) = if length > 0.004525 {
-                (dx / length, dy / length, dz / length)
-            } else {
-                (0.0, -1.0, 0.0)
-            };
-            let behind = |by: f32| (x - dx * by, y - dy * by, z - dz * by);
-            cast_only(canvas, (x, y, z), 5.431);
-            canvas.deep_line(
-                view,
-                (x, y, z),
-                behind(18.1),
-                (9.0 * s).max(3.0),
-                SHELL_BODY,
-            );
-            canvas.deep_line(
-                view,
-                behind(14.48),
-                behind(20.36),
-                (13.0 * s).max(4.0),
-                SHELL_BODY,
-            );
-            continue;
-        }
-        if let Some(tracer) = shell.tracer() {
-            cast_only(canvas, (x, y, z), 2.263);
-            let path = std::iter::once((x, y, z)).chain(tracer);
-            let next = tracer.into_iter();
-            for (i, (from, to)) in path.zip(next).enumerate() {
-                let fade = 0.5 * (1.0 - i as f32 / tracer.len() as f32);
-                let thin = (2.0 * s).max(1.0);
-                canvas.deep_line(view, from, to, thin, with_alpha([1.0; 3], fade));
-            }
-            if let Some((px, py, depth)) = view.project_deep(x, y, z) {
-                let mark = canvas.vertices.len();
-                canvas.circle(px, py, (3.0 * s).max(1.5), with_alpha([1.0; 3], 1.0));
-                canvas.deepen(mark, depth);
-            }
-            continue;
-        }
-        cast_only(canvas, (x, y, z), 4.525);
-        if let Some((px, py, depth)) = view.project_deep(x, y, z) {
-            let mark = canvas.vertices.len();
-            canvas.circle(px, py, (5.0 * s).max(2.0), SHELL_BODY);
-            canvas.deepen(mark, depth);
-        }
+        original::draw_shot(canvas, flight, shell.gun(), shell.flown());
+        cast_only(canvas, (x, y, z), 3.62);
     }
     // The palaces' superweapons, as the disc has them: the Death Hand's missile on its way,
     // seen from wherever it is, and their sights.
@@ -2701,9 +2079,6 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
             (0.9 * blast.life, 0.1 * blast.life),
         );
         draw_blast_glow(canvas, view, blast);
-    }
-    for eruption in game.combat.eruptions.iter().filter(|e| seen(e.at)) {
-        draw_eruption(canvas, game, view, eruption);
     }
     for particle in game.combat.particles.iter().filter(|p| seen(p.position)) {
         draw_particle(canvas, view, particle);
@@ -2744,123 +2119,8 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     {
         original::draw_rising_worm(canvas, worm, ground(worm.at));
     }
-    // The disc's tornado where it is mounted, ours where it is not.
     for tornado in game.combat.tornados.iter().filter(|t| seen(t.at)) {
-        if !original::draw_tornado(canvas, tornado, game.battle_time()) {
-            draw_tornado(canvas, game, view, tornado);
-        }
-    }
-}
-
-/// Gunfire leaving a barrel: a burst of light at its end, and flames licking out the way the
-/// shot went, a long one with a shorter one to each side.
-fn draw_flare(
-    canvas: &mut Canvas,
-    view: &battlefield::View,
-    flare: &crate::weapons::Flare,
-    scale: f32,
-) {
-    /// How far its middle flame reaches, in world units, for a flare of size 1.
-    const FLAME_REACH: f32 = 3.168;
-    const SIDE_ANGLE: f32 = 0.5;
-    let (x, y, z) = flare.at;
-    let Some((px, py, depth)) = view.project_deep(x, y, z) else {
-        return;
-    };
-    let (dx, dy, dz) = flare.direction;
-    // It shoots out fast and thins as it goes.
-    let reach = flare.size * FLAME_REACH * (0.55 + 0.45 * flare.life);
-    let (sin, cos) = SIDE_ANGLE.sin_cos();
-    for (way_x, way_z, length) in [
-        (dx, dz, 1.0),
-        (dx * cos - dz * sin, dx * sin + dz * cos, 0.55),
-        (dx * cos + dz * sin, dz * cos - dx * sin, 0.55),
-    ] {
-        let end = (
-            x + way_x * reach * length,
-            y + dy * reach * length,
-            z + way_z * reach * length,
-        );
-        let Some((ex, ey, end_depth)) = view.project_deep(end.0, end.1, end.2) else {
-            continue;
-        };
-        let (along_x, along_y) = (ex - px, ey - py);
-        let width = 0.22 * along_x.hypot(along_y).max(2.0);
-        let across = along_x.hypot(along_y).max(0.001);
-        let (nx, ny) = (-along_y / across * width, along_x / across * width);
-        let hot = [1.0, 0.72, 0.28].map(|c: f32| c * flare.life);
-        // Widest a little way along, closing to a point at its end.
-        let (mid_x, mid_y) = (px + along_x * 0.35, py + along_y * 0.35);
-        let mid_depth = depth + (end_depth - depth) * 0.35;
-        let at = |point: (f32, f32), color: [f32; 3], at_depth: f32| {
-            EffectVertex::of(Vertex::light(point, color), at_depth)
-        };
-        let warm = hot.map(|c| c * 0.7);
-        let (left, right) = ((mid_x + nx, mid_y + ny), (mid_x - nx, mid_y - ny));
-        canvas.effects.extend([
-            at((px, py), hot, depth),
-            at(left, warm, mid_depth),
-            at(right, warm, mid_depth),
-            at(left, warm, mid_depth),
-            at(right, warm, mid_depth),
-            at((ex, ey), [0.0; 3], end_depth),
-        ]);
-    }
-    let size = flare.size * scale;
-    let mark = canvas.vertices.len();
-    canvas.star(
-        (px, py),
-        (size, size * 0.35),
-        6,
-        flare.life,
-        with_alpha(FLARE_GLOW, 0.8 * flare.life),
-    );
-    canvas.circle(px, py, size * 0.35, with_alpha(FLARE_CORE, flare.life));
-    canvas.deepen(mark, depth);
-}
-
-/// Lava bursting up from a vent: a glowing pool where it comes out and a fountain of light
-/// standing on it, both flickering, that the particles fly out of.
-fn draw_eruption(
-    canvas: &mut Canvas,
-    game: &Game,
-    view: &battlefield::View,
-    eruption: &crate::weapons::Eruption,
-) {
-    const POOL_WEDGES: usize = 24;
-    let (x, ground, z) = eruption.at;
-    let surface = ground + OVER_GROUND;
-    let strength = eruption.strength();
-    let flicker = 0.8 + 0.2 * (game.battle_time() * 31.0 + x * 0.0221).sin();
-    let height = 271.5 * strength * flicker;
-    let hot = [1.0, 0.55, 0.12].map(|c: f32| c * strength * flicker);
-    let pool_radius = 144.8 * strength;
-    let pool = |i: usize| {
-        let (sin, cos) = (i as f32 / POOL_WEDGES as f32 * TAU).sin_cos();
-        (x + pool_radius * cos, surface, z + pool_radius * sin)
-    };
-    for i in 0..POOL_WEDGES {
-        canvas.deep_light(
-            view,
-            [
-                ((x, surface, z), hot),
-                (pool(i), [0.0; 3]),
-                (pool(i + 1), [0.0; 3]),
-            ],
-        );
-    }
-    // Two blades across each other, so that it has width from any side.
-    for (dx, dz) in [(24.89, 0.0), (0.0, 24.89)] {
-        let (left, right) = ((x - dx, ground, z - dz), (x + dx, ground, z + dz));
-        let (tip_x, tip_z) = (x + 9.051 * (game.battle_time() * 7.0).sin(), z);
-        canvas.deep_light(
-            view,
-            [
-                (left, hot),
-                (right, hot),
-                ((tip_x, ground + height, tip_z), [0.0; 3]),
-            ],
-        );
+        original::draw_tornado(canvas, tornado, game.battle_time());
     }
 }
 
@@ -2879,48 +2139,6 @@ fn draw_particle(
     };
     let tint = particle.smoke.then_some(SMOKE);
     draw_puff(canvas, view, particle.position, grown, life, tint);
-}
-
-/// A funnel of dusty wind: rings of see-through polygons, widening as they rise, streaked with
-/// dust that spirals up around them. Where it touches the ground it throws up wisps of its own.
-fn draw_tornado(
-    canvas: &mut Canvas,
-    game: &Game,
-    view: &battlefield::View,
-    tornado: &crate::weapons::Tornado,
-) {
-    const RINGS: usize = 9;
-    const AROUND: usize = 14;
-    const HEIGHT: f32 = 271.5;
-    const FOOT: f32 = 6.788;
-    const MOUTH: f32 = 81.46;
-    let dust = crate::weapons::dust_color();
-    let time = game.battle_time() + tornado.phase;
-    let (x, y, z) = tornado.at;
-    // It spins up out of nothing, and dies away again.
-    let strength = (tornado.life * 6.0).min(1.0) * ((1.0 - tornado.life) * 12.0).min(1.0);
-    let corner = |ring: usize, i: usize| -> (Point, Color) {
-        let up = ring as f32 / RINGS as f32;
-        let radius = FOOT + (MOUTH - FOOT) * up.powf(1.7);
-        let sway = (time * 0.9 + up * 3.0).sin() * 22.63 * up;
-        let angle = i as f32 / AROUND as f32 * TAU;
-        let (sin, cos) = (angle + time * 5.0 + up * 5.0).sin_cos();
-        let streak = 0.5 + 0.5 * (angle * 3.0 + up * 11.0 - time * 6.0).sin();
-        let ends = (up * 5.0).min(1.0) * ((1.0 - up) * 2.5).min(1.0);
-        let at = (x + sway + radius * cos, y + up * HEIGHT, z + radius * sin);
-        (
-            at,
-            with_alpha(dust, (0.12 + 0.5 * streak) * ends * strength),
-        )
-    };
-    for ring in 0..RINGS {
-        for i in 0..AROUND {
-            let (a, b) = (corner(ring, i), corner(ring, i + 1));
-            let (c, d) = (corner(ring + 1, i + 1), corner(ring + 1, i));
-            canvas.deep_fill(view, [a, b, c]);
-            canvas.deep_fill(view, [a, c, d]);
-        }
-    }
 }
 
 /// Soft balls of light added over an explosion, facing the camera: a hot core inside a wide
@@ -3060,38 +2278,6 @@ fn draw_mote(
     let [a, b, c, d] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .map(|(across, down)| corner(across, down));
     canvas.decals.extend([a, b, c, a, c, d]);
-}
-
-/// A cone of fire or gas, solid where it leaves the nozzle and fading towards its far edge,
-/// where it comes down to about the height of whoever it reaches.
-fn draw_spray(canvas: &mut Canvas, view: &battlefield::View, spray: &crate::weapons::Spray) {
-    const WEDGES: usize = 10;
-    const NEAR_ALPHA: f32 = 0.8;
-    const FAR_ALPHA: f32 = 0.1;
-    const FAR_HEIGHT: f32 = 18.1;
-    let (x, y, z) = spray.from;
-    let color = if spray.gas { GAS_COLOR } else { FIRE_COLOR };
-    let far = |i: usize| {
-        let angle =
-            spray.heading - spray.half_angle + i as f32 / WEDGES as f32 * spray.half_angle * 2.0;
-        let (sin, cos) = angle.sin_cos();
-        (
-            x + cos * spray.reach,
-            FAR_HEIGHT.min(y),
-            z + sin * spray.reach,
-        )
-    };
-    let shade = |alpha: f32| with_alpha(color, alpha * spray.life);
-    for i in 0..WEDGES {
-        canvas.deep_fill(
-            view,
-            [
-                (spray.from, shade(NEAR_ALPHA)),
-                (far(i), shade(FAR_ALPHA)),
-                (far(i + 1), shade(FAR_ALPHA)),
-            ],
-        );
-    }
 }
 
 /// A flame turret's tongue of fire: yellow down the middle of the blast, then orange, and red
@@ -3263,13 +2449,8 @@ fn draw_primary(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit
 }
 
 /// A unit's chevrons over it, the disc's for its rank added to what is behind them, as the
-/// original hangs them; without the disc, one gold V for each rank above the first, stacked
-/// above where a health bar goes.
-fn draw_medals(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
-    let rank = unit.rank();
-    if rank == 0 {
-        return;
-    }
+/// original hangs them.
+fn draw_medals(canvas: &mut Canvas, view: &battlefield::View, unit: &Unit) {
     if let Some((layer, size, top)) = original::chevrons(unit) {
         let y = unit.y + unit.altitude;
         let (Some((x, high)), Some((_, low))) = (
@@ -3296,40 +2477,7 @@ fn draw_medals(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit:
             ]
             .map(corner),
         );
-        return;
     }
-    let Some((x, y)) = view.project(unit.x, unit.pick_height() + 45.25, unit.z) else {
-        return;
-    };
-    let s = ui_scale(game.height);
-    let (half_w, tall, step) = (7.0 * s, 6.0 * s, 8.0 * s);
-    let thickness = (2.5 * s).max(1.0);
-    for i in 0..rank {
-        let top = y - 6.0 * s - tall - i as f32 * step;
-        let (left, tip, right) = ((x - half_w, top), (x, top + tall), (x + half_w, top));
-        canvas.line(left, tip, thickness, MEDAL);
-        canvas.line(tip, right, thickness, MEDAL);
-    }
-}
-
-/// The superweapon's symbol: three blades around a dot.
-fn draw_radiation_symbol(canvas: &mut Canvas, cx: f32, cy: f32, size: f32, c: Color) {
-    const POINTS: usize = 8;
-    let (inner, outer) = (size * 0.14, size * 0.45);
-    for blade in 0..3 {
-        let middle = blade as f32 / 3.0 * TAU - FRAC_PI_2;
-        let spread = 0.5;
-        for i in 0..POINTS {
-            let at = |t: f32, r: f32| {
-                let angle = middle - spread + t * spread * 2.0;
-                (cx + r * angle.cos(), cy + r * angle.sin())
-            };
-            let (t0, t1) = (i as f32 / POINTS as f32, (i + 1) as f32 / POINTS as f32);
-            canvas.triangle([at(t0, inner), at(t0, outer), at(t1, outer)], c);
-            canvas.triangle([at(t0, inner), at(t1, outer), at(t1, inner)], c);
-        }
-    }
-    canvas.circle(cx, cy, size * 0.08, c);
 }
 
 /// For each selected unit, a dashed line along the ground to what it was told to do: red to
@@ -3478,27 +2626,15 @@ fn shaken(game: &Game, unit: &Unit, seed: f32) -> Unit {
     shown
 }
 
-/// How many lamps a machine of this role has.
-#[cfg(test)]
-pub fn lamps_on(role: Role) -> usize {
-    models::lamp_spots(role).len()
-}
-
 /// How much of a unit is worth drawing this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Seen {
-    /// On the screen, big enough to show all its detail.
-    Near,
-    /// On the screen, but small.
-    Far,
+    OnScreen,
     /// Off the screen, with its shadow reaching onto it.
     ShadowOnly,
     /// Neither it nor its shadow is on the screen.
     Unseen,
 }
-
-/// Below how many pixels across a unit's bounds on the screen it is drawn with less detail.
-const FAR_PIXELS: f32 = 40.0;
 
 /// A ball around all of a unit that is drawn: its middle and its radius.
 fn bounds(unit: &Unit) -> (Point, f32) {
@@ -3526,12 +2662,8 @@ fn bounds(unit: &Unit) -> (Point, f32) {
 /// How much of a unit the camera can see: of it, or of its shadow on the ground.
 fn seen_by(game: &Game, view: &battlefield::View, unit: &Unit) -> Seen {
     let (middle, radius) = bounds(unit);
-    if let Some(pixels) = view.ball_on_screen(middle, radius) {
-        return if pixels < FAR_PIXELS {
-            Seen::Far
-        } else {
-            Seen::Near
-        };
+    if view.ball_on_screen(middle, radius).is_some() {
+        return Seen::OnScreen;
     }
     // The shadow lies between its foot and where the sun throws its top, on the ground.
     let top = middle.1 + radius - unit.y;
@@ -3570,69 +2702,35 @@ fn draw_unit(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &
             .is_some_and(|stolen| stolen.theft.is_some_and(|theft| theft.struggle > 0.0));
     let shaken_unit = is_fighting.then(|| shaken(game, unit, 2.0));
     let unit = shaken_unit.as_ref().unwrap_or(unit);
-    // The original's models have their own lights, just where it has them; ours have these.
-    let lit = !original::has_model(unit) && !unit.is_under_construction();
-    // Beams reach far past what they come from, so they show even when it does not.
-    if lit {
-        draw_beams(canvas, game, view, unit);
-    }
-    if unit.role == Role::Helipad && lit {
-        draw_searchlight(canvas, game, view, unit);
-    }
-    if unit.role == Role::Mcv {
-        draw_mcv_lights(canvas, game, view, unit);
-    }
-    if unit.role == Role::Palace(Faction::Harkonnen) && lit {
-        draw_palace_lights(canvas, game, view, unit);
-    }
-    if unit.role == Role::Refinery && lit {
-        draw_red_glares(canvas, view, &stack_lamps(unit), game.battle_time());
-    }
-    if unit.role == Role::HkAdp && lit {
-        let glares = models::air_defense_glares(unit);
-        draw_red_glares(canvas, view, &glares, game.battle_time());
-    }
     draw_seen_model(canvas, game, unit, seen);
-    if matches!(seen, Seen::Near | Seen::Far) && !unit.is_under_construction() {
+    if seen == Seen::OnScreen && !unit.is_under_construction() {
         for glint in original::glints(unit, game.battle_time()) {
             draw_glare(canvas, view, glint, GLINT_SIZE, GLINT_COLOR);
         }
     }
-    if matches!(seen, Seen::Near | Seen::Far) {
-        if unit.role == Role::AtAdp {
-            draw_jet_flame(canvas, game, view, unit, models::DRONE_NOZZLE);
-        }
-        // The disc's carryall gives off its own particles from its engines.
-        if unit.role == Role::Carryall && !original::has_model(unit) {
-            let [a, u, c] = units::CARRYALL_JET_NOZZLE;
-            for c in [-c, c] {
-                draw_jet_flame(canvas, game, view, unit, [a, u, c]);
-            }
-        }
+    if seen == Seen::OnScreen {
         if unit.wear() > units::BURNS_PAST {
             draw_flames(canvas, game, view, unit);
         }
     }
 }
 
-/// A unit's model with as much of it as can be seen, stained as it is: on the screen with its
-/// detail for how big it shows there, or off it only as a rough shape that casts its shadow.
+/// A unit's model with as much of it as can be seen, stained as it is: on the screen, or off
+/// it only as what casts its shadow.
 fn draw_seen_model(canvas: &mut Canvas, game: &Game, unit: &Unit, seen: Seen) {
     let drawn = canvas.objects.len();
     match seen {
-        Seen::Near | Seen::Far => {
-            if seen == Seen::Far {
-                canvas.detail = models::Detail::Low;
-            }
+        Seen::OnScreen => {
             draw_standing_model(canvas, game, unit);
             stain_model(canvas, drawn, unit);
-            if unit.is_cloaked() {
-                cloak_model(canvas, drawn, original::stealth(game.battle_time()));
+            if unit.is_cloaked()
+                && let Some(shimmer) = original::stealth(game.battle_time())
+            {
+                cloak_model(canvas, drawn, shimmer);
             }
         }
         Seen::ShadowOnly => {
             let watchers = canvas.watchers;
-            canvas.detail = models::Detail::Low;
             canvas.watchers = watchers.map(|w| models::Watchers { camera: false, ..w });
             draw_standing_model(canvas, game, unit);
             canvas.watchers = watchers;
@@ -3641,255 +2739,14 @@ fn draw_seen_model(canvas: &mut Canvas, game: &Game, unit: &Unit, seen: Seen) {
         }
         Seen::Unseen => {}
     }
-    canvas.detail = models::Detail::Full;
 }
 
-/// A destroyed vehicle's model, every face of it, its triangles flying apart.
-fn draw_shatter(
-    canvas: &mut Canvas,
-    game: &Game,
-    view: &battlefield::View,
-    shatter: &crate::weapons::Shatter,
-) {
-    let seen = seen_by(game, view, &shatter.unit);
-    if !matches!(seen, Seen::Near | Seen::Far) {
-        return;
-    }
-    if seen == Seen::Far {
-        canvas.detail = models::Detail::Low;
-    }
-    let drawn = canvas.objects.len();
-    // Once they tumble, any face of it can come to be seen.
-    let watchers = canvas.watchers.take();
-    // Its lights went out as it blew up.
-    without_glows(canvas, |canvas| {
-        draw_unit_model(canvas, game, &shatter.unit)
-    });
-    canvas.watchers = watchers;
-    canvas.detail = models::Detail::Full;
-    let terrain = battlefield::terrain(game.battle_map);
-    break_apart(&mut canvas.objects[drawn..], shatter, terrain);
-}
-
-/// Draws something, leaving out the glows of its lights.
-fn without_glows(canvas: &mut Canvas, draw: impl FnOnce(&mut Canvas)) {
-    let lit = canvas.decals.len();
-    draw(canvas);
-    canvas.decals.truncate(lit);
-}
-
-/// Pulls a model's triangles in for a moment, then throws each its own way, spinning, while
-/// they cool from a glow to char, fall to the ground and shrink away.
-fn break_apart(
-    triangles: &mut [WorldVertex],
-    shatter: &crate::weapons::Shatter,
-    terrain: &battlefield::Terrain,
-) {
-    const IMPLODE_SECONDS: f32 = 0.1;
-    const PULLED_IN: f32 = 0.4;
-    const GRAVITY: f32 = 407.3;
-    const DRAG: f32 = 2.2;
-    const SHRINKS_FROM: f32 = 0.35;
-    const GLOW_SECONDS: f32 = 0.3;
-    const CHAR_SECONDS: f32 = 0.9;
-    const CHAR: f32 = 0.05;
-    let (unit, age) = (&shatter.unit, shatter.age);
-    let (cx, cy, cz) = unit.center();
-    let center = [cx, cy, cz];
-    let pull = (age / IMPLODE_SECONDS).min(1.0);
-    let flight = (age - IMPLODE_SECONDS).max(0.0);
-    let scale = ((1.0 - age / crate::weapons::SHATTER_SECONDS) / SHRINKS_FROM).clamp(0.0, 1.0);
-    let glow = (1.0 - age / GLOW_SECONDS).max(0.0);
-    let charred = (age / CHAR_SECONDS).min(1.0);
-    for (n, triangle) in triangles.chunks_exact_mut(3).enumerate() {
-        let mut seed =
-            (n as u32 + 1).wrapping_mul(0x9E37_79B1) ^ unit.id.wrapping_mul(0x85EB_CA77) | 1;
-        let mut next = || battlefield::next_random(&mut seed);
-        let middle = [
-            (triangle[0].x + triangle[1].x + triangle[2].x) / 3.0,
-            (triangle[0].y + triangle[1].y + triangle[2].y) / 3.0,
-            (triangle[0].z + triangle[1].z + triangle[2].z) / 3.0,
-        ];
-        let from = [0, 1, 2].map(|i| middle[i] - center[i]);
-        let way = unit_vector([
-            from[0] + (next() - 0.5) * 36.2,
-            from[1] + 11.31 + next() * 31.68,
-            from[2] + (next() - 0.5) * 36.2,
-        ]);
-        let speed = 135.8 + next() * 407.3;
-        let thrown = speed * (1.0 - (-DRAG * flight).exp()) / DRAG;
-        let axis = unit_vector([next() - 0.5, next() - 0.5, next() - 0.5]);
-        let (sin, cos) = ((6.0 + next() * 22.0) * flight).sin_cos();
-        let turned = |v: [f32; 3]| {
-            let across = cross(axis, v);
-            let along = axis[0] * v[0] + axis[1] * v[1] + axis[2] * v[2];
-            [0, 1, 2].map(|i| v[i] * cos + across[i] * sin + axis[i] * along * (1.0 - cos))
-        };
-        let mut at =
-            [0, 1, 2].map(|i| center[i] + from[i] * (1.0 - PULLED_IN * pull) + way[i] * thrown);
-        at[1] -= 0.5 * GRAVITY * flight * flight;
-        at[1] = at[1].max(terrain.height_at(at[0], at[2]) + 0.9051);
-        for vertex in triangle {
-            let [x, y, z] = turned([
-                vertex.x - middle[0],
-                vertex.y - middle[1],
-                vertex.z - middle[2],
-            ]);
-            vertex.x = at[0] + x * scale;
-            vertex.y = at[1] + y * scale;
-            vertex.z = at[2] + z * scale;
-            vertex.normal = turned(vertex.normal);
-            vertex.r += (CHAR - vertex.r) * charred + 1.3 * glow;
-            vertex.g += (CHAR - vertex.g) * charred + 0.5 * glow;
-            vertex.b += (CHAR - vertex.b) * charred;
-        }
-    }
-}
-
-/// A unit's model as it stands now: a building going up is only as tall as it has got, with
-/// the cranes and scaffolding that are putting it up.
+/// A unit's model as it stands now, with what marks it as stricken.
 fn draw_standing_model(canvas: &mut Canvas, game: &Game, unit: &Unit) {
-    let drawn = canvas.objects.len();
     draw_unit_model(canvas, game, unit);
     if unit.is_stricken() {
         original::draw_mark(canvas, unit, game.battle_time());
     }
-    // An MCV's yard putting itself together or folding up plays its own model's run instead.
-    if unit.is_under_construction() && !original::plays_assembly(unit) {
-        let raised = unit.raised();
-        for vertex in &mut canvas.objects[drawn..] {
-            vertex.y = unit.y + (vertex.y - unit.y) * raised;
-        }
-        models::draw_construction(canvas, unit);
-    }
-}
-
-/// The flame burning out of a jet's nozzle, given as [along, up, across] on an aircraft's
-/// model, flickering.
-fn draw_jet_flame(
-    canvas: &mut Canvas,
-    game: &Game,
-    view: &battlefield::View,
-    unit: &Unit,
-    [a, u, c]: [f32; 3],
-) {
-    let place = models::Place::in_air(unit);
-    let reach = 0.45 + 0.12 * (game.battle_time() * 40.0 + c).sin();
-    let at = |p: [f32; 3]| {
-        let [x, y, z] = place.point(p);
-        (x, y, z)
-    };
-    canvas.deep_light(
-        view,
-        [
-            (at([a, u, c - 0.03]), ROCKET_FLAME),
-            (at([a, u, c + 0.03]), ROCKET_FLAME),
-            (at([a - reach, u, c]), [0.0; 3]),
-        ],
-    );
-    canvas.deep_light(
-        view,
-        [
-            (at([a, u - 0.03, c]), ROCKET_FLAME),
-            (at([a, u + 0.03, c]), ROCKET_FLAME),
-            (at([a - reach, u, c]), [0.0; 3]),
-        ],
-    );
-}
-
-/// Each of a machine's lamps' beams: an additive white trapezium from its lens, narrow there
-/// and brightest, to the ground ahead, wide there and fading to nothing.
-fn draw_beams(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
-    for beam in models::beams(unit) {
-        draw_beam(canvas, game, view, &beam, unit);
-    }
-}
-
-/// What lights an MCV: its sweeping searchlight, and once deployed the smoke from its pipe and
-/// the red glares that blink in turn either side of it. One drawn with the original's model has
-/// that model's lights instead, and only the smoke.
-fn draw_mcv_lights(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
-    const PUFFS: usize = 7;
-    let faction = unit.house;
-    let time = game.battle_time();
-    let lit = !original::has_model(unit);
-    if lit {
-        draw_beam(
-            canvas,
-            game,
-            view,
-            &models::mcv_searchlight(unit, faction, time),
-            unit,
-        );
-    }
-    if !unit.deployed {
-        return;
-    }
-    let (x, y, z) = models::mcv_pipe_top(unit, faction);
-    for i in 0..PUFFS {
-        // Each puff rises, drifts with the wind and spreads as it fades.
-        let age = (time * 0.3 + i as f32 / PUFFS as f32 + unit.id as f32 * 0.13).fract();
-        let at = (x + age * 49.78, y + 4.525 + age * 99.56, z + age * 18.1);
-        draw_puff(
-            canvas,
-            view,
-            at,
-            8.146 + age * 24.89,
-            1.0 - age,
-            Some(SMOKE),
-        );
-    }
-    if lit {
-        draw_red_glares(canvas, view, &models::mcv_glares(unit, faction), time);
-    }
-}
-
-/// Red glares that blink in turn.
-fn draw_red_glares(canvas: &mut Canvas, view: &battlefield::View, glares: &[Point], time: f32) {
-    for (i, &glare) in glares.iter().enumerate() {
-        let blink = (time * 2.5 + i as f32 * PI).sin().max(0.0);
-        draw_glare(
-            canvas,
-            view,
-            glare,
-            2.715 + 4.525 * blink,
-            [0.9 * blink, 0.05 * blink, 0.02],
-        );
-    }
-}
-
-/// Bright white floodlights on the steps of a House Harkonnen palace, and red warning lights high up.
-fn draw_palace_lights(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
-    const WHITE: [[f32; 3]; 8] = [
-        [1.95, 1.08, 1.95],
-        [-1.95, 1.08, 1.95],
-        [1.95, 1.08, -1.95],
-        [-1.95, 1.08, -1.95],
-        [1.45, 2.28, 1.45],
-        [-1.45, 2.28, 1.45],
-        [1.45, 2.28, -1.45],
-        [-1.45, 2.28, -1.45],
-    ];
-    const RED: [[f32; 3]; 4] = [
-        [0.62, 4.75, 0.62],
-        [-0.62, 4.75, -0.62],
-        [1.0, 3.5, -1.0],
-        [-1.0, 3.5, 1.0],
-    ];
-    let [stretch_x, stretch_y, stretch_z] = unit.stretch();
-    let (sin, cos) = unit.facing.turn().sin_cos();
-    let at = |[x, y, z]: [f32; 3]| {
-        let (x, y, z) = (x * stretch_x, y * stretch_y, z * stretch_z);
-        (
-            unit.x + x * cos - z * sin,
-            unit.y + y,
-            unit.z + x * sin + z * cos,
-        )
-    };
-    for spot in WHITE {
-        draw_glare(canvas, view, at(spot), 14.48, [1.0, 1.0, 0.95]);
-    }
-    draw_red_glares(canvas, view, &RED.map(at), game.battle_time());
 }
 
 /// How big the glow is where a model marks a light, and its warm white.
@@ -3919,88 +2776,10 @@ fn draw_glare(canvas: &mut Canvas, view: &battlefield::View, at: Point, size: f3
     }
 }
 
-/// One lamp's beam: a trapezium of light from its lens to the ground ahead, fading as it goes,
-/// turned to face the camera.
-fn draw_beam(
-    canvas: &mut Canvas,
-    game: &Game,
-    view: &battlefield::View,
-    beam: &models::Beam,
-    from: &Unit,
-) {
-    let terrain = battlefield::terrain(game.battle_map);
-    let (x, y, z) = beam.lens;
-    let (fx, fz) = (
-        x + beam.ahead[0] * beam.reach,
-        z + beam.ahead[2] * beam.reach,
-    );
-    let far_y = terrain.height_at(fx, fz).max(0.0) + OVER_GROUND;
-    // It turns about the line from its lens to the ground ahead to face the camera, so that it
-    // shows as wide as it can, whichever way it points.
-    let axis = [fx - x, far_y - y, fz - z];
-    let eye = view.position();
-    let middle = [(x + fx) / 2.0, (y + far_y) / 2.0, (z + fz) / 2.0];
-    let to_eye = [0, 1, 2].map(|i| eye[i] - middle[i]);
-    let side = cross(axis, to_eye);
-    let across = if side.iter().map(|c| c * c).sum::<f32>() > 1e-8 {
-        unit_vector(side)
-    } else {
-        beam.right
-    };
-    // A building in the way stops it there, as bright as it is by then.
-    let open = open_share_of_beam(game, (x, z), (fx, fz), from);
-    let spread = beam.spread * open;
-    let ended = [HEADLIGHT * (1.0 - open) * 0.6; 3];
-    let (fx, far_y, fz) = (
-        x + (fx - x) * open,
-        y + (far_y - y) * open,
-        z + (fz - z) * open,
-    );
-    // Raised so that the lower of its far corners stays on the ground.
-    let far = (fx, far_y + spread * across[1].abs(), fz);
-    let corner = |(cx, cy, cz): Point, by: f32| {
-        (
-            cx + across[0] * by,
-            cy + across[1] * by,
-            cz + across[2] * by,
-        )
-    };
-    let (a, b) = (corner(beam.lens, -beam.half), corner(beam.lens, beam.half));
-    let (c, d) = (corner(far, spread), corner(far, -spread));
-    let bright = [HEADLIGHT; 3];
-    canvas.deep_light(view, [(a, bright), (b, bright), (c, ended)]);
-    canvas.deep_light(view, [(a, bright), (c, ended), (d, ended)]);
-}
-
-/// How much of the way along a beam on the ground it gets before a building other than the
-/// one it comes from stands in the way. What flies shines down over buildings.
-fn open_share_of_beam(game: &Game, lens: (f32, f32), far: (f32, f32), from: &Unit) -> f32 {
-    if from.altitude > 0.0 {
-        return 1.0;
-    }
-    let (start, end) = (
-        battlefield::world_to_grid(lens.0, lens.1),
-        battlefield::world_to_grid(far.0, far.1),
-    );
-    game.units
-        .iter()
-        .filter(|u| u.alive && u.id != from.id && game.shows(u))
-        .filter_map(Unit::plot)
-        .filter_map(|plot| plot.entered_by(start, end))
-        .fold(1.0, f32::min)
-}
-
 /// Shows what was just drawn of an invisible unit as the original does, painted all over
-/// with the picture of its shimmer, `shimmer`, and seen through as much as that shows. Without
-/// the disc's, it is marked for the backend to draw as a shimmer of grey, blue and pink, every
-/// pixel its own and changing fast. Only its own side ever sees it.
-fn cloak_model(canvas: &mut Canvas, drawn: usize, shimmer: Option<usize>) {
-    let Some(layer) = shimmer else {
-        for vertex in &mut canvas.objects[drawn..] {
-            vertex.stain = CLOAKED;
-        }
-        return;
-    };
+/// with the picture of its shimmer, `shimmer`, and seen through as much as that shows. Only
+/// its own side ever sees it.
+fn cloak_model(canvas: &mut Canvas, drawn: usize, shimmer: usize) {
     let painted = canvas.objects.drain(drawn..).map(|vertex| WorldVertex {
         r: 1.0,
         g: 1.0,
@@ -4008,14 +2787,11 @@ fn cloak_model(canvas: &mut Canvas, drawn: usize, shimmer: Option<usize>) {
         level: original::SEEN_THROUGH,
         stain: [0.0; 3],
         team: [0.0; 3],
-        picture: [vertex.picture[0], vertex.picture[1], layer as f32],
+        picture: [vertex.picture[0], vertex.picture[1], shimmer as f32],
         ..vertex
     });
     canvas.decals.extend(painted);
 }
-
-/// What an invisible unit's stains are set to, for the backend to know it by.
-pub const CLOAKED: [f32; 3] = [0.0, 0.0, -1.0];
 
 /// Marks what was just drawn of a unit with how black it has gone, and where on the unit each
 /// corner is, so that the stains stay put on it as it moves and turns.
@@ -4073,247 +2849,11 @@ fn draw_flames(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit:
     }
 }
 
-/// The steel case of a tower's searchlight, and the glass at its front.
-const SEARCHLIGHT_HOUSING: [f32; 3] = [0.3, 0.31, 0.33];
-const SEARCHLIGHT_LENS: [f32; 3] = [1.0, 0.98, 0.88];
-/// A machine gun's dark steel.
-const GUNMETAL: [f32; 3] = [0.22, 0.23, 0.25];
-
-/// Where a landing pad's searchlight is, relative to the pad's middle, and how high.
-const SEARCHLIGHT: (f32, f32, f32) = (0.52, units::PAD_TOP + 0.45, 0.84);
-
-/// A beam going up into the sky from a landing pad's mast, slowly sweeping around.
-fn draw_searchlight(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
-    const HEIGHT: f32 = 407.3;
-    const SWEEP: f32 = 158.4;
-    // Where the mast ends up once the pad is laid along the grid.
-    let [stretch_x, stretch_y, stretch_z] = unit.stretch();
-    let (dx, dy, dz) = SEARCHLIGHT;
-    let (dx, dy, dz) = (dx * stretch_x, dy * stretch_y, dz * stretch_z);
-    let (sin, cos) = unit.facing.turn().sin_cos();
-    let lamp = (
-        unit.x + dx * cos - dz * sin,
-        unit.y + dy,
-        unit.z + dx * sin + dz * cos,
-    );
-    let angle = game.battle_time() * 0.5 + unit.id as f32;
-    let (sin, cos) = angle.sin_cos();
-    let far = (lamp.0 + cos * SWEEP, lamp.1 + HEIGHT, lamp.2 + sin * SWEEP);
-    // Across the way it points, as the camera sees it, so that it shows as a broad beam.
-    let (across_x, across_z) = (33.94, 0.0);
-    let near_half = 0.08;
-    let bright = [0.55, 0.55, 0.5];
-    let corner = |at: Point, by: f32| (at.0 + across_x * by, at.1, at.2 + across_z * by);
-    let (a, b) = (corner(lamp, -near_half), corner(lamp, near_half));
-    let (c, d) = (corner(far, 1.0), corner(far, -1.0));
-    canvas.deep_light(view, [(a, bright), (b, bright), (c, [0.0; 3])]);
-    canvas.deep_light(view, [(a, bright), (c, [0.0; 3]), (d, [0.0; 3])]);
-}
-
-/// A low deck with a landing mark, just big enough for one machine, and a mast with a
-/// searchlight at one corner.
-fn draw_helipad(canvas: &mut Canvas, unit: &Unit, color: [f32; 3]) {
-    const DECK: [f32; 3] = [0.24, 0.24, 0.26];
-    const MARK: [f32; 3] = [0.92, 0.92, 0.88];
-    const RING: [f32; 3] = [0.9, 0.72, 0.16];
-    const RING_SIDES: usize = 16;
-    let (x, z, y) = (unit.x, unit.z, unit.y);
-    let top = y + units::PAD_TOP;
-    let (half_x, half_z) = units::PAD_DECK;
-    let flat = |canvas: &mut Canvas, footprint: (f32, f32, f32, f32), heights, color| {
-        let (px, pz, half_x, half_z) = footprint;
-        draw_turned_box(canvas, (px, pz, half_x, half_z, 0.0), heights, color);
-    };
-    // The tower: a broad shaft, and a leg under each corner of the deck.
-    let legs = house_paint(unit.house).0;
-    flat(
-        canvas,
-        (x, z, 0.3, 0.36),
-        (y, top - 0.14),
-        color.map(|c| c * 0.75),
-    );
-    for (side_x, side_z) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-        let leg = (
-            x + side_x * (half_x - 0.14),
-            z + side_z * (half_z - 0.12),
-            0.06,
-            0.06,
-        );
-        flat(canvas, leg, (y, top - 0.14), legs);
-    }
-    flat(
-        canvas,
-        (x, z, half_x, half_z),
-        (top - 0.14, top - 0.07),
-        color.map(|c| c * 0.6),
-    );
-    flat(
-        canvas,
-        (x, z, half_x - 0.1, half_z - 0.08),
-        (top - 0.07, top),
-        DECK,
-    );
-    // The H, thin on the deck.
-    let mark = (top, top + 0.012);
-    flat(canvas, (x, z - 0.22, 0.32, 0.06), mark, MARK);
-    flat(canvas, (x, z + 0.22, 0.32, 0.06), mark, MARK);
-    flat(canvas, (x, z, 0.05, 0.2), mark, MARK);
-    // The ring around it.
-    let ring = |i: usize| {
-        let (sin, cos) = (i as f32 / RING_SIDES as f32 * TAU).sin_cos();
-        (x + 0.52 * cos, top + 0.012, z + 0.52 * sin)
-    };
-    for i in 0..RING_SIDES {
-        let (a, b) = (ring(i), ring(i + 1));
-        let way = unit_vector([b.0 - a.0, 0.0, b.2 - a.2]);
-        canvas.solid_bar(a, b, 0.018, [-way[2], 0.0, way[0]], RING);
-    }
-    // The mast at a corner of the deck, with the lamp on top of it tilted up.
-    let (dx, dy, dz) = SEARCHLIGHT;
-    let (lamp_x, lamp_z) = (x + dx, z + dz);
-    flat(
-        canvas,
-        (lamp_x, lamp_z, 0.05, 0.05),
-        (top, y + dy - 0.1),
-        legs,
-    );
-    flat(
-        canvas,
-        (lamp_x, lamp_z, 0.11, 0.11),
-        (y + dy - 0.1, y + dy),
-        [0.3, 0.3, 0.32],
-    );
-    flat(
-        canvas,
-        (lamp_x, lamp_z, 0.07, 0.07),
-        (y + dy, y + dy + 0.02),
-        [1.0, 0.98, 0.8],
-    );
-}
-
-/// The red lamps either side of a refinery's exhaust stacks, a little under their tops.
-fn stack_lamps(unit: &Unit) -> [Point; 4] {
-    let [(ax, ay, az), (bx, by, bz)] = unit.stack_tops();
-    let [across, up, _] = unit.stretch();
-    let (sin, cos) = unit.facing.turn().sin_cos();
-    let side = |(x, y, z): Point, way: f32| {
-        let way = way * across;
-        (x + way * cos, y - 0.2 * up, z + way * sin)
-    };
-    [
-        side((ax, ay, az), -STACK_HALF - 0.03),
-        side((ax, ay, az), STACK_HALF + 0.03),
-        side((bx, by, bz), -STACK_HALF - 0.03),
-        side((bx, by, bz), STACK_HALF + 0.03),
-    ]
-}
-
-/// How far each way a refinery's exhaust stack reaches from its middle.
-const STACK_HALF: f32 = 0.13;
-
-/// A refinery, with its front on its south side: a long hall at the back with a tank on it
-/// and two tall exhaust stacks with red lamps near their tops, and in front of it three pads
-/// for harvesters to back onto, fanned out with the side ones at 45 degrees to the middle one,
-/// each with a chute into the hall.
-fn draw_refinery(canvas: &mut Canvas, unit: &Unit, color: [f32; 3]) {
-    const DECK: [f32; 3] = [0.24, 0.24, 0.26];
-    const STRIPE: [f32; 3] = [0.9, 0.72, 0.16];
-    const RED_LAMP: [f32; 3] = [0.7, 0.06, 0.04];
-    let (x, z, y) = (unit.x, unit.z, unit.y);
-    let (walls, roof) = house_paint(unit.house);
-    let mut turned_part = |(px, pz, half_x, half_z, heading), heights, color| {
-        draw_turned_box(
-            canvas,
-            (x + px, z + pz, half_x, half_z, heading),
-            heights,
-            color,
-        );
-    };
-    let mut part = |(px, pz, half_x, half_z): (f32, f32, f32, f32), heights, color| {
-        turned_part((px, pz, half_x, half_z, 0.0), heights, color);
-    };
-    // The hall, its roof, and the owner's band along its front.
-    part((0.0, -1.95, 2.6, 0.8), (y, y + 1.4), walls);
-    part((0.0, -1.95, 2.5, 0.7), (y + 1.4, y + 1.52), roof);
-    part((0.0, -1.15, 2.6, 0.012), (y + 1.05, y + 1.18), color);
-    // The tank on its roof, banded.
-    part((0.0, -2.0, 0.65, 0.6), (y + 1.52, y + 2.4), roof);
-    part((0.0, -2.0, 0.66, 0.61), (y + 2.1, y + 2.22), color);
-    // The stacks: a broad foot, a tall shaft, a band and a dark rim at the top, and red lamps.
-    let top = units::REFINERY_STACK_TOP;
-    for (sx, sz) in units::REFINERY_STACKS {
-        part((sx, sz, 0.22, 0.22), (y + 1.4, y + 1.9), walls);
-        part((sx, sz, STACK_HALF, STACK_HALF), (y + 1.9, y + top), roof);
-        part(
-            (sx, sz, STACK_HALF + 0.01, STACK_HALF + 0.01),
-            (y + top - 0.55, y + top - 0.45),
-            color,
-        );
-        part(
-            (sx, sz, STACK_HALF + 0.02, STACK_HALF + 0.02),
-            (y + top - 0.06, y + top),
-            BUILDING_DOOR,
-        );
-        for side in [-1.0, 1.0] {
-            let lamp = (sx + side * (STACK_HALF + 0.03), sz, 0.03, 0.03);
-            part(lamp, (y + top - 0.23, y + top - 0.17), RED_LAMP);
-        }
-    }
-    // The pads, striped round their edges, each with a chute into the hall at its back: each
-    // turned along its own way out, where the original's are, back in the model as made.
-    let [stretch_x, _, stretch_z] = unit.stretch();
-    let (half_x, half_z) = units::REFINERY_PAD_HALF;
-    let (half_x, half_z) = (half_x / stretch_x, half_z / stretch_z);
-    for pad in 0..units::REFINERY_PAD_TURNS.len() {
-        let ((px, pz), (out_x, out_z)) = units::refinery_pad(unit.house, pad);
-        let (px, pz) = (px / stretch_x, pz / stretch_z);
-        let (out_x, out_z) = (out_x / stretch_x, out_z / stretch_z);
-        let length = out_x.hypot(out_z);
-        let (out_x, out_z) = (out_x / length, out_z / length);
-        let heading = out_z.atan2(out_x);
-        turned_part((px, pz, half_z, half_x, heading), (y, y + 0.05), STRIPE);
-        turned_part(
-            (px, pz, half_z - 0.06, half_x - 0.06, heading),
-            (y + 0.05, y + 0.06),
-            DECK,
-        );
-        let chute = (px - out_x * (half_z + 0.5), pz - out_z * (half_z + 0.5));
-        let chute_part = |half_width| (chute.0, chute.1, 0.5, half_width, heading);
-        turned_part(chute_part(0.32), (y, y + 0.7), BUILDING_DOOR);
-        turned_part(chute_part(0.36), (y + 0.7, y + 0.78), color);
-    }
-    // The lamps along each side of its middle pad.
-    for (lx, lz) in REFINERY_LAMPS {
-        let lamp = (
-            lx / stretch_x,
-            lz / stretch_z,
-            LAMP_HALF / stretch_x,
-            LAMP_HALF / stretch_z,
-        );
-        turned_part(
-            (lamp.0, lamp.1, lamp.2, lamp.3, 0.0),
-            (y, y + 0.02),
-            RED_LAMP,
-        );
-    }
-}
-
-/// Where the lamps along a refinery's middle pad are, as (across, ahead) of its middle, as the
-/// Atreides' model has them, and how far each way one reaches.
-const REFINERY_LAMPS: [(f32, f32); 6] = [
-    (47.3, 58.1),
-    (47.7, 83.3),
-    (49.3, 112.6),
-    (-48.4, 56.3),
-    (-48.9, 81.6),
-    (-49.5, 111.9),
-];
-const LAMP_HALF: f32 = 4.0;
-
 /// A unit's model, a replica's swelling or shrinking as it comes or fades.
 fn draw_unit_model(canvas: &mut Canvas, game: &Game, unit: &Unit) {
     let drawn = canvas.objects.len();
-    draw_unit_shape(canvas, game, unit);
+    let [r, g, b, _] = team_color(unit.looks());
+    original::draw(canvas, unit, [r, g, b], game.battle_time());
     let scale = unit.projection_scale();
     if scale != 1.0 {
         for vertex in &mut canvas.objects[drawn..] {
@@ -4323,384 +2863,6 @@ fn draw_unit_model(canvas: &mut Canvas, game: &Game, unit: &Unit) {
         }
     }
 }
-
-fn draw_unit_shape(canvas: &mut Canvas, game: &Game, unit: &Unit) {
-    let [r, g, b, _] = team_color(unit.looks());
-    let color = [r, g, b];
-    if original::draw(canvas, unit, color, game.battle_time()) {
-        return;
-    }
-    if unit.role == Role::Mcv {
-        models::draw_mcv(canvas, unit, unit.house, game.battle_time(), color);
-        return;
-    }
-    match unit.kind {
-        UnitKind::Infantry => models::draw_infantry(canvas, unit, game.battle_time(), color),
-        UnitKind::Vehicle | UnitKind::Aircraft => {
-            models::draw_machine(canvas, unit, game.battle_time(), color);
-        }
-        UnitKind::Building => {
-            let drawn = canvas.objects.len();
-            if unit.role == Role::Helipad {
-                draw_helipad(canvas, unit, color);
-            } else if unit.role == Role::Refinery {
-                draw_refinery(canvas, unit, color);
-            } else if unit.role == Role::Wall {
-                draw_wall(canvas, unit);
-            } else {
-                let open = game.launcher_open(unit);
-                draw_building(canvas, unit, color, game.battle_time(), open);
-            }
-            lay_on_grid(canvas, drawn, unit);
-        }
-        UnitKind::Tower if unit.role.pops_up() => {
-            models::draw_or_pop_up_turret(canvas, unit, color, house_paint(unit.house).0)
-        }
-        UnitKind::Tower => {
-            let drawn = canvas.objects.len();
-            draw_tower(canvas, unit, color);
-            stretch_drawn(canvas, drawn, unit, 0.0);
-        }
-    }
-}
-
-/// A tower made in its own size, its head turned to its heading.
-fn draw_tower(canvas: &mut Canvas, unit: &Unit, color: [f32; 3]) {
-    let (forward_x, forward_z) = (unit.heading.cos(), unit.heading.sin());
-    let ahead = |by: f32| (unit.x + forward_x * by, unit.z + forward_z * by);
-    let mut part = |footprint, heights, color| draw_turned_box(canvas, footprint, heights, color);
-    let wall_of = |half: f32| (unit.x, unit.z, half, half, 0.0);
-    let wall = wall_of(0.5);
-    let head_base = units::TUBE_HEIGHT - 0.2;
-    let (wall_color, head_color) = house_paint(unit.house);
-    part(wall, (unit.y, unit.y + head_base), wall_color);
-    let head = (unit.x, unit.z, 0.3, 0.3, unit.heading);
-    let top_of_head = (unit.y + head_base, unit.y + head_base + 0.34);
-    part(head, top_of_head, head_color);
-    let band = (unit.x, unit.z, 0.31, 0.31, unit.heading);
-    part(band, (top_of_head.0, top_of_head.0 + 0.06), color);
-    let (ahead_x, ahead_z) = ahead(0.4);
-    let height = (
-        unit.y + units::TUBE_HEIGHT - 0.06,
-        unit.y + units::TUBE_HEIGHT + 0.06,
-    );
-    if unit.role == Role::HkFlameTurret {
-        // One fat nozzle, with the color of fire on its way out.
-        let nozzle = (ahead_x, ahead_z, 0.3, 0.1, unit.heading);
-        part(nozzle, height, FIRE_COLOR);
-        return;
-    }
-    if unit.role == Role::AtPillbox {
-        // One machine gun on a low parapet of sandbags.
-        part(wall_of(0.62), (unit.y, unit.y + 0.3), SANDBAGS);
-        let gun = (ahead_x, ahead_z, 0.32, 0.035, unit.heading);
-        part(gun, height, GUNMETAL);
-        return;
-    }
-    // A searchlight on the roof, turning with the head.
-    let roof = unit.y + head_base + 0.34;
-    let (lamp_x, lamp_z) = ahead(0.05);
-    part(
-        (lamp_x, lamp_z, 0.08, 0.07, unit.heading),
-        (roof, roof + 0.12),
-        SEARCHLIGHT_HOUSING,
-    );
-    let (lens_x, lens_z) = ahead(0.135);
-    part(
-        (lens_x, lens_z, 0.006, 0.055, unit.heading),
-        (roof + 0.015, roof + 0.105),
-        SEARCHLIGHT_LENS,
-    );
-    if unit.role == Role::HkGunTurret {
-        // Two machine guns side by side on a breech block.
-        let right = (-forward_z, forward_x);
-        let (breech_x, breech_z) = ahead(0.14);
-        let breech = (
-            breech_x,
-            breech_z,
-            0.12,
-            units::TUBE_SPREAD + 0.06,
-            unit.heading,
-        );
-        let gun_height = unit.y + units::TUBE_HEIGHT;
-        part(breech, (gun_height - 0.08, gun_height + 0.07), GUNMETAL);
-        for side in [-units::TUBE_SPREAD, units::TUBE_SPREAD] {
-            let (x, z) = ahead(0.45);
-            let barrel = (
-                x + right.0 * side,
-                z + right.1 * side,
-                0.25,
-                0.03,
-                unit.heading,
-            );
-            part(barrel, (gun_height - 0.03, gun_height + 0.03), GUNMETAL);
-        }
-        return;
-    }
-    for side in [-units::TUBE_SPREAD, units::TUBE_SPREAD] {
-        draw_tube(canvas, unit, side, color.map(|c| c * 0.5));
-    }
-}
-
-/// A square tube of a rocket turret, hinged at its back end and raised to its pitch.
-fn draw_tube(canvas: &mut Canvas, unit: &Unit, side: f32, color: [f32; 3]) {
-    const HALF: f32 = 0.11;
-    /// How far behind its hinge a launcher tube reaches.
-    const BACK: f32 = 0.3;
-    let (sin, cos) = unit.heading.sin_cos();
-    let (rise, out) = unit.tube_pitch.sin_cos();
-    // A point given along the tube, across it to the right, and up from its middle.
-    let point = |along: f32, across: f32, up: f32| {
-        let ahead = units::TUBE_HINGE + along * out - up * rise;
-        let right = side + across;
-        (
-            unit.x + cos * ahead - sin * right,
-            unit.y + units::TUBE_HEIGHT + along * rise + up * out,
-            unit.z + sin * ahead + cos * right,
-        )
-    };
-    let length = units::TUBE_LENGTH;
-    let way = [cos * out, rise, sin * out];
-    let across = [-sin, 0.0, cos];
-    let up = [-cos * rise, out, -sin * rise];
-    let flip = |v: [f32; 3]| v.map(|c| -c);
-    let faces = [
-        (
-            (-BACK, HALF, -HALF),
-            (length, HALF, -HALF),
-            (length, HALF, HALF),
-            (-BACK, HALF, HALF),
-            across,
-            color,
-        ),
-        (
-            (-BACK, -HALF, HALF),
-            (length, -HALF, HALF),
-            (length, -HALF, -HALF),
-            (-BACK, -HALF, -HALF),
-            flip(across),
-            color,
-        ),
-        (
-            (-BACK, -HALF, HALF),
-            (length, -HALF, HALF),
-            (length, HALF, HALF),
-            (-BACK, HALF, HALF),
-            up,
-            color,
-        ),
-        (
-            (-BACK, -HALF, -HALF),
-            (length, -HALF, -HALF),
-            (length, HALF, -HALF),
-            (-BACK, HALF, -HALF),
-            flip(up),
-            color,
-        ),
-        // The open end, dark inside.
-        (
-            (length, -HALF, -HALF),
-            (length, HALF, -HALF),
-            (length, HALF, HALF),
-            (length, -HALF, HALF),
-            way,
-            color.map(|c| c * 0.25),
-        ),
-        (
-            (-BACK, -HALF, -HALF),
-            (-BACK, HALF, -HALF),
-            (-BACK, HALF, HALF),
-            (-BACK, -HALF, HALF),
-            flip(way),
-            color,
-        ),
-    ];
-    for (a, b, c, d, normal, color) in faces {
-        let at = |(along, side, height): (f32, f32, f32)| point(along, side, height);
-        canvas.solid_quad([at(a), at(b), at(c), at(d)], normal, (color, color));
-    }
-}
-
-/// Where a knee lies between a hip and a foot, given as (ahead, up) with the leg bending
-/// forward. Out of reach, the leg goes straight towards the foot.
-pub fn knee_of(hip: (f32, f32), foot: (f32, f32), thigh: f32, shin: f32) -> (f32, f32) {
-    let (dx, dy) = (foot.0 - hip.0, foot.1 - hip.1);
-    let span = dx.hypot(dy).clamp(0.0001, thigh + shin);
-    let length = dx.hypot(dy).max(0.0001);
-    let (along_x, along_y) = (dx / length, dy / length);
-    let along = (thigh * thigh - shin * shin + span * span) / (2.0 * span);
-    let out = (thigh * thigh - along * along).max(0.0).sqrt();
-    // A leg going down has its forward side to the left of that way.
-    (
-        hip.0 + along_x * along - along_y * out,
-        hip.1 + along_y * along + along_x * out,
-    )
-}
-
-/// Stretches what was just drawn of a building to the original's size, and turns it to line up
-/// with the map's grid squares.
-fn lay_on_grid(canvas: &mut Canvas, drawn: usize, unit: &Unit) {
-    stretch_drawn(canvas, drawn, unit, unit.facing.turn());
-}
-
-/// Stretches what was just drawn of a unit to the original's size about where it stands, and
-/// turns it this far.
-fn stretch_drawn(canvas: &mut Canvas, drawn: usize, unit: &Unit, turn: f32) {
-    let [stretch_x, stretch_y, stretch_z] = unit.stretch();
-    let (sin, cos) = turn.sin_cos();
-    for vertex in &mut canvas.objects[drawn..] {
-        let (dx, dz) = (
-            (vertex.x - unit.x) * stretch_x,
-            (vertex.z - unit.z) * stretch_z,
-        );
-        vertex.x = unit.x + dx * cos - dz * sin;
-        vertex.z = unit.z + dx * sin + dz * cos;
-        vertex.y = unit.y + (vertex.y - unit.y) * stretch_y;
-        let [nx, ny, nz] = vertex.normal;
-        let [nx, ny, nz] = unit_vector([nx / stretch_x, ny / stretch_y, nz / stretch_z]);
-        vertex.normal = [nx * cos - nz * sin, ny, nx * sin + nz * cos];
-    }
-}
-
-/// A square of wall in its house's colors: a post, and a stretch of wall from it out to each
-/// side another wall joins it on.
-fn draw_wall(canvas: &mut Canvas, unit: &Unit) {
-    const POST: f32 = 0.25;
-    const THICK: f32 = 0.2;
-    const TOP: f32 = 0.9;
-    let (x, z, y) = (unit.x, unit.z, unit.y);
-    let (walls, roof) = house_paint(unit.house);
-    draw_turned_box(canvas, (x, z, POST, POST, 0.0), (y, y + 1.0), roof);
-    for (side, &(dx, dz)) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)]
-        .iter()
-        .enumerate()
-    {
-        if unit.wall_joins[side] {
-            let (half_x, half_z) = if dx != 0.0 {
-                (0.25, THICK)
-            } else {
-                (THICK, 0.25)
-            };
-            let arm = (x + dx * 0.25, z + dz * 0.25, half_x, half_z, 0.0);
-            draw_turned_box(canvas, arm, (y, y + TOP), walls);
-        }
-    }
-}
-
-/// A barracks, factory, hangar, palace or outpost, with its door on its south side, in its
-/// house's colors with touches of its side's. `open` is how far a palace's launcher is.
-fn draw_building(canvas: &mut Canvas, unit: &Unit, color: [f32; 3], time: f32, open: f32) {
-    let (x, z, y) = (unit.x, unit.z, unit.y);
-    let (walls, roof) = house_paint(unit.house);
-    let mut part = |footprint: (f32, f32, f32, f32), heights, color| {
-        let (x, z, half_x, half_z) = footprint;
-        let turned = (x, z, half_x, half_z, 0.0);
-        draw_turned_box(canvas, turned, heights, color);
-    };
-    let (half_z, door_half, door_top) = match unit.role {
-        Role::Barracks => {
-            part((x, z, 1.0, 0.7), (y, y + 0.5), walls);
-            part((x, z, 1.0, 0.35), (y + 0.5, y + 0.68), roof);
-            (0.7, 0.15, 0.35)
-        }
-        Role::Factory => {
-            let [pipe_x, pipe_z] = units::FACTORY_PIPE;
-            let top = units::FACTORY_PIPE_TOP;
-            part((x + pipe_x, z + pipe_z, 0.13, 0.13), (y, y + top), roof);
-            let band = (x + pipe_x, z + pipe_z, 0.14, 0.14);
-            part(band, (y + top - 0.25, y + top - 0.15), color);
-            part((x, z, 1.05, 0.85), (y, y + 0.85), walls);
-            (0.85, 0.45, 0.55)
-        }
-        // A keep between four corner turrets.
-        Role::Palace(Faction::Atreides) => {
-            part((x, z, 1.15, 0.95), (y, y + 0.7), walls);
-            part((x, z, 0.6, 0.5), (y + 0.7, y + 1.5), roof);
-            for (side_x, side_z) in [(-1.0, -0.8), (1.0, -0.8), (-1.0, 0.8), (1.0, 0.8)] {
-                part((x + side_x, z + side_z, 0.2, 0.2), (y, y + 1.1), walls);
-            }
-            (0.95, 0.3, 0.45)
-        }
-        // A stepped pyramid.
-        Role::Palace(Faction::Harkonnen) => {
-            for (half, from, to, paint) in [
-                (1.95, 0.0, 1.0, walls),
-                (1.45, 1.0, 2.2, roof),
-                (1.0, 2.2, 3.4, walls),
-                (0.62, 3.4, 4.6, roof),
-            ] {
-                part((x, z, half, half), (y + from, y + to), paint);
-                part(
-                    (x, z, half + 0.01, half + 0.01),
-                    (y + to - 0.09, y + to),
-                    color,
-                );
-            }
-            // A rocket that rises out of the top as the hatches over it slide apart.
-            let rise = open * 1.2;
-            part((x, z, 0.12, 0.12), (y + 3.6 + rise, y + 4.3 + rise), HATCH);
-            part((x, z, 0.07, 0.07), (y + 4.3 + rise, y + 4.55 + rise), color);
-            for side in [-1.0, 1.0] {
-                let (rail_x, rail_z) = (x + side * 0.2, z);
-                part(
-                    (rail_x, rail_z, 0.03, 0.03),
-                    (y + 3.8 + rise, y + 4.5 + rise),
-                    HATCH,
-                );
-                let slide = 0.31 + 0.3 * open;
-                part((x, z + side * slide, 0.6, 0.3), (y + 4.6, y + 4.7), HATCH);
-            }
-            (1.95, 0.4, 0.7)
-        }
-        // A squat block under a mast with a dish going round.
-        Role::Outpost => {
-            part((x, z, 1.15, 1.15), (y, y + 0.7), walls);
-            part((x, z, 0.5, 0.5), (y + 0.7, y + 1.0), roof);
-            part((x, z, 0.08, 0.08), (y + 1.0, y + 1.65), HATCH);
-            (1.15, 0.25, 0.4)
-        }
-        // A long hall under two thin spires.
-        Role::Palace(Faction::Ordos) => {
-            part((x, z, 1.3, 0.7), (y, y + 0.8), walls);
-            part((x, z, 1.1, 0.45), (y + 0.8, y + 1.0), roof);
-            for side in [-0.8, 0.8] {
-                part((x + side, z, 0.1, 0.1), (y + 1.0, y + 2.2), walls);
-            }
-            (0.7, 0.35, 0.5)
-        }
-        _ => {
-            part((x, z, 1.1, 0.9), (y, y + 0.6), walls);
-            part((x, z, 0.9, 0.9), (y + 0.6, y + 0.76), roof);
-            part((x, z, 0.55, 0.9), (y + 0.76, y + 0.86), walls);
-            (0.9, 0.75, 0.5)
-        }
-    };
-    let door = (x, z + half_z + 0.01, door_half, 0.01);
-    part(door, (y, y + door_top), BUILDING_DOOR);
-    let lintel = (x, z + half_z + 0.012, door_half + 0.06, 0.012);
-    part(lintel, (y + door_top, y + door_top + 0.07), color);
-    let banner = (x, z + half_z + 0.012, 0.09, 0.012);
-    part(banner, (y + door_top + 0.1, y + door_top + 0.34), color);
-    if unit.role == Role::Outpost {
-        // The radar dish, turning. It stands above anything the door's side can hide.
-        let spin = time * RADAR_TURNS;
-        let beam = (x, z, 0.62, 0.05, spin);
-        draw_turned_box(canvas, beam, (y + 1.65, y + 1.76), HATCH);
-        let dish = (
-            x + spin.cos() * 0.58,
-            z + spin.sin() * 0.58,
-            0.05,
-            0.3,
-            spin,
-        );
-        draw_turned_box(canvas, dish, (y + 1.55, y + 1.95), color);
-    }
-}
-
-/// How fast an outpost's radar goes round, in radians per second.
-const RADAR_TURNS: f32 = 2.0;
-/// The cold steel of a palace's rocket and an outpost's radar.
-const HATCH: [f32; 3] = [0.55, 0.56, 0.6];
 
 /// A box turned to any heading: (x, z, half length, half width, heading). The air reaches its
 /// foot less, so its sides darken towards it.
@@ -4747,26 +2909,10 @@ fn draw_turned_box(
     canvas.solid_quad(flat(base), [0.0, -1.0, 0.0], (foot, foot));
 }
 
-fn draw_selected_ring(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
-    const SIDES: usize = 16;
+fn draw_selected_ring(canvas: &mut Canvas, game: &Game, unit: &Unit) {
     let terrain = battlefield::terrain(game.battle_map);
     let updates = game.battle_time() * units::UPDATES_PER_SECOND;
-    if original::draw_halo(&mut canvas.decals, terrain, unit, rings(unit), updates) {
-        return;
-    }
-    let radius = unit.radius() + 4.525;
-    let thickness = (2.0 * ui_scale(game.height)).max(1.0);
-    let point = |i: usize| {
-        let (sin, cos) = (i as f32 / SIDES as f32 * TAU).sin_cos();
-        (
-            unit.x + radius * cos,
-            unit.y + OVER_GROUND,
-            unit.z + radius * sin,
-        )
-    };
-    for i in 0..SIDES {
-        canvas.deep_line(view, point(i), point(i + 1), thickness, SELECTED_RING);
-    }
+    original::draw_halo(&mut canvas.decals, terrain, unit, rings(unit), updates);
 }
 
 /// What a selected thing's halo shows: its health, what a harvester carries or an APC has on
@@ -4925,7 +3071,7 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
             let armed = weapon.is_some();
             let ready = armed && game.recharge(0) == Some(0.0);
             // The disc's button of its palace's superweapon, grey while it charges and green
-            // while it waits for where to strike; or else a symbol.
+            // while it waits for where to strike.
             if let Some(layer) =
                 weapon.and_then(|weapon| original::superweapon_icon(weapon, !ready))
             {
@@ -4936,15 +3082,6 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
                     [1.0; 4]
                 };
                 canvas.picture_tinted((cx, cy), half, layer, tint);
-            } else {
-                let color = if !ready {
-                    QUIET
-                } else if game.aiming_strike {
-                    SELECTED_RING
-                } else {
-                    GOLD
-                };
-                draw_radiation_symbol(canvas, cx, cy, cell.w * 0.7, color);
             }
             if let Some(left) = game.recharge(0).filter(|&left| armed && left > 0.0) {
                 let seconds = (left.ceil() as i32).to_string();
@@ -4981,7 +3118,14 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
             canvas.picture_tinted((cx, cy), half, layer, tint);
         } else {
             let symbol = if can_make { GOLD } else { GOLD_DIM };
-            draw_tab_symbol(canvas, game.build_tab, (cx, cy), cell.w * 0.5, symbol, None);
+            draw_symbol(
+                canvas,
+                tab_symbol(game.build_tab),
+                (cx, cy),
+                cell.w * 0.5,
+                symbol,
+                None,
+            );
             let label = makes.map_or(format!("{letter}{}", i + 1), |role| {
                 short_name(role).to_string()
             });
@@ -5062,7 +3206,14 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
         }
         // The tabs' symbols turn round as their models' own runs play.
         let turning = enabled.then(|| game.screen_elapsed());
-        draw_tab_symbol(canvas, kind, middle, tab.w * 0.7, color, turning);
+        draw_symbol(
+            canvas,
+            tab_symbol(kind),
+            middle,
+            tab.w * 0.7,
+            color,
+            turning,
+        );
     }
 }
 
@@ -5158,34 +3309,22 @@ pub fn making_dim_wedges(
         .collect()
 }
 
-/// Draws one of the original sidebar's symbols, this big, once the disc's are read. Returns
-/// whether it was drawn.
+/// Draws one of the original sidebar's symbols, this big.
 fn draw_symbol(
     canvas: &mut Canvas,
     symbol: Symbol,
-    (cx, cy): (f32, f32),
+    at: (f32, f32),
     size: f32,
     c: Color,
     turning: Option<f32>,
-) -> bool {
+) {
     // Glowing in its own pictures as the original's sidebar has it, dimmer when greyed out.
     let tint = if c == QUIET || c == GOLD_DIM {
         DIMMED_SYMBOL
     } else {
         1.0
     };
-    let at = (cx, cy);
-    if original::draw_turning_symbol(&mut canvas.vertices, symbol, at, size, tint, turning) {
-        return true;
-    }
-    let Some(faces) = original_symbol(symbol) else {
-        return false;
-    };
-    let half = size / 2.0;
-    for face in faces {
-        canvas.triangle(face.map(|(x, y)| (cx + x * half, cy + y * half)), c);
-    }
-    true
+    original::draw_turning_symbol(&mut canvas.vertices, symbol, at, size, tint, turning);
 }
 
 /// The symbol of one of the sidebar's command buttons, as the original's has it.
@@ -5213,84 +3352,6 @@ fn tab_symbol(tab: BuildTab) -> Symbol {
     }
 }
 
-/// The original sidebar's symbol for a tab, turning this many seconds into its animation if
-/// it is given one; without the disc, small vector pictures built from the same triangles as
-/// everything else.
-fn draw_tab_symbol(
-    canvas: &mut Canvas,
-    tab: BuildTab,
-    (cx, cy): (f32, f32),
-    size: f32,
-    c: Color,
-    turning: Option<f32>,
-) {
-    // The disc's own, once it is read.
-    let symbol = tab_symbol(tab);
-    if draw_symbol(canvas, symbol, (cx, cy), size, c, turning) {
-        return;
-    }
-    let u = size / 10.0;
-    match tab {
-        BuildTab::Infantry => {
-            // A soldier: head, body, legs, and a rifle held across.
-            canvas.circle(cx, cy - 3.6 * u, 1.2 * u, c);
-            canvas.line((cx, cy - 2.4 * u), (cx, cy + 1.0 * u), 1.6 * u, c);
-            canvas.line((cx, cy + 0.8 * u), (cx - 1.6 * u, cy + 4.6 * u), 1.1 * u, c);
-            canvas.line((cx, cy + 0.8 * u), (cx + 1.6 * u, cy + 4.6 * u), 1.1 * u, c);
-            canvas.line(
-                (cx - 2.8 * u, cy + 0.2 * u),
-                (cx + 3.6 * u, cy - 2.6 * u),
-                0.8 * u,
-                c,
-            );
-        }
-        BuildTab::Vehicles => {
-            // A tank: tracks, hull, turret and barrel.
-            canvas.rect(cx - 4.6 * u, cy + 1.2 * u, 9.2 * u, 2.2 * u, c);
-            canvas.rect(cx - 3.8 * u, cy - 0.6 * u, 7.6 * u, 1.4 * u, c);
-            canvas.rect(cx - 2.0 * u, cy - 2.6 * u, 3.8 * u, 1.7 * u, c);
-            canvas.line(
-                (cx + 1.6 * u, cy - 1.8 * u),
-                (cx + 5.0 * u, cy - 2.6 * u),
-                0.7 * u,
-                c,
-            );
-        }
-        BuildTab::Buildings => {
-            // A factory: walls under a sawtooth roof, with a chimney.
-            let (left, right, top, bottom) =
-                (cx - 4.4 * u, cx + 4.4 * u, cy - 0.4 * u, cy + 4.0 * u);
-            canvas.rect(left, top, right - left, bottom - top, c);
-            let tooth = (right - left) / 3.0;
-            for i in 0..3 {
-                let x = left + i as f32 * tooth;
-                canvas.triangle([(x, top), (x + tooth, top), (x + tooth, top - 2.2 * u)], c);
-            }
-            canvas.rect(left + 0.6 * u, top - 4.0 * u, 1.3 * u, 4.0 * u, c);
-        }
-        BuildTab::Upgrades => {
-            // An arrow pointing up.
-            canvas.triangle(
-                [
-                    (cx, cy - 4.4 * u),
-                    (cx + 3.6 * u, cy - 0.4 * u),
-                    (cx - 3.6 * u, cy - 0.4 * u),
-                ],
-                c,
-            );
-            canvas.rect(cx - 1.4 * u, cy - 0.4 * u, 2.8 * u, 4.6 * u, c);
-        }
-        BuildTab::Starport => {
-            // A star.
-            for turn in 0..4 {
-                let (sin, cos) = (turn as f32 * FRAC_PI_4).sin_cos();
-                let tip = |r: f32| (cx + cos * r * u, cy + sin * r * u);
-                canvas.line(tip(-4.4), tip(4.4), 1.1 * u, c);
-            }
-        }
-    }
-}
-
 /// A cell of the Upgrades menu: the disc's picture of the building, or of the pad a refinery
 /// gains, grey while it cannot be upgraded; what the upgrade costs; and how far along it is.
 fn draw_upgrade_cell(canvas: &mut Canvas, game: &Game, cell: Button, role: Role) {
@@ -5301,18 +3362,6 @@ fn draw_upgrade_cell(canvas: &mut Canvas, game: &Game, cell: Button, role: Role)
     if let Some(layer) = original_upgrade_icon(role, game.faction_of(game.player), !can) {
         let half = cell.w / 2.0 - border_px(game.height) * 2.0;
         canvas.picture((cx, cy), half, layer);
-    } else {
-        let symbol = if can { GOLD } else { GOLD_DIM };
-        draw_tab_symbol(
-            canvas,
-            BuildTab::Upgrades,
-            (cx, cy),
-            cell.w * 0.5,
-            symbol,
-            None,
-        );
-        let (x, y) = (cell.x + 6.0 * s, cell.y + 14.0 * s);
-        canvas.text_left(short_name(role), x, y, chat_px(game), TEXT);
     }
     if let Some(progress) = game.upgrade_progress(role) {
         for wedge in making_dim_wedges((cell.x, cell.y, cell.w, cell.h), progress) {
@@ -5348,14 +3397,6 @@ fn draw_starport_cell(canvas: &mut Canvas, game: &Game, cell: Button, entry: Ent
             if let Some(layer) = original_icon(role, game.faction_of(game.player), !can) {
                 let half = cell.w / 2.0 - border_px(game.height) * 2.0;
                 canvas.picture((cx, cy), half, layer);
-            } else {
-                canvas.text_left(
-                    short_name(role),
-                    cell.x + 6.0 * s,
-                    cell.y + 14.0 * s,
-                    px,
-                    TEXT,
-                );
             }
             let affordable = price <= game.player_money();
             let color = if can && affordable { TEXT } else { QUIET };
@@ -5379,7 +3420,7 @@ fn draw_starport_cell(canvas: &mut Canvas, game: &Game, cell: Button, entry: Ent
 }
 
 /// The console over the screen's upper half, see-through, in the system's monospace font, or
-/// our own built-in one where the system gives none: the line being typed at its bottom, and
+/// the disc's lettering where the system gives none: the line being typed at its bottom, and
 /// above it what was typed and answered before, as many as fit.
 fn draw_console(canvas: &mut Canvas, game: &Game) {
     let px = chat_px(game);
@@ -5406,7 +3447,7 @@ fn draw_console(canvas: &mut Canvas, game: &Game) {
         }
         match console_font() {
             Some(font) => canvas.mono_letters(font, text, (x, cy), px, color),
-            None => canvas.text_mono(text, x, cy, px, color),
+            None => canvas.text_left(text, x, cy, px, color),
         }
     }
 }
@@ -5772,20 +3813,15 @@ fn draw_ally_in_campaign(canvas: &mut Canvas, game: &Game) {
     canvas.text_centered(&text, middle, y + h / 2.0, px, color);
 }
 
-/// A mini-house's logo from the disc, or without it its shape, `r` across from its middle, or
-/// "None".
+/// A mini-house's logo from the disc, `r` across from its middle, or "None".
 fn draw_ally(canvas: &mut Canvas, ally: Ally, cx: f32, cy: f32, r: f32, px: f32) {
-    if let Some(layer) = ally_logo(ally).and_then(original::logo) {
-        canvas.picture((cx, cy), r * ALLY_LOGO_SHARE, layer);
-        return;
-    }
-    match ally {
-        Ally::None => canvas.text_centered("None", cx, cy, px, QUIET),
-        Ally::Tleilaxu => canvas.polygon(cx, cy, r, 3, -FRAC_PI_2, TEXT),
-        Ally::Ix => canvas.polygon(cx, cy, r, 4, FRAC_PI_4, TEXT),
-        Ally::Guild => canvas.polygon(cx, cy, r, 4, 0.0, TEXT),
-        Ally::Fremen => canvas.polygon(cx, cy, r, 6, 0.0, TEXT),
-        Ally::Sardaukar => canvas.star((cx, cy), (r, r * 0.42), 5, -FRAC_PI_2, TEXT),
+    match ally_logo(ally) {
+        Some(name) => {
+            if let Some(layer) = original::logo(name) {
+                canvas.picture((cx, cy), r * ALLY_LOGO_SHARE, layer);
+            }
+        }
+        None => canvas.text_centered("None", cx, cy, px, QUIET),
     }
 }
 
@@ -6117,170 +4153,6 @@ mod thread_tests {
 }
 
 #[cfg(test)]
-mod size_tests {
-    use super::*;
-    use crate::units::Facing;
-
-    /// How big what was drawn of a unit comes out, as (along, up, across) in its own frame:
-    /// along its heading for a machine, and across and back from its front for a building.
-    fn drawn_size(canvas: &Canvas, unit: &Unit, turn: f32) -> [f32; 3] {
-        let (sin, cos) = turn.sin_cos();
-        let local: Vec<[f32; 3]> = canvas
-            .objects
-            .iter()
-            .map(|v| {
-                let (dx, dz) = (v.x - unit.x, v.z - unit.z);
-                [dx * cos + dz * sin, v.y - unit.y, dz * cos - dx * sin]
-            })
-            .collect();
-        let span = |axis: usize| {
-            let lo = local.iter().map(|p| p[axis]).fold(f32::MAX, f32::min);
-            let hi = local.iter().map(|p| p[axis]).fold(f32::MIN, f32::max);
-            (lo, hi)
-        };
-        let ((x_lo, x_hi), (y_lo, y_hi), (z_lo, z_hi)) = (span(0), span(1), span(2));
-        // What stands on the ground is as tall as its top; what flies, as thick as it is.
-        let up = if unit.kind.flies() { y_hi - y_lo } else { y_hi };
-        [x_hi - x_lo, up, z_hi - z_lo]
-    }
-
-    fn assert_original_size(role: Role, house: Faction, drawn: [f32; 3]) {
-        let wanted = role.original_size(house);
-        for (axis, (drawn, wanted)) in drawn.into_iter().zip(wanted).enumerate() {
-            assert!(
-                (drawn / wanted - 1.0).abs() < 0.03,
-                "{role:?} of {house:?}, axis {axis}: drawn {drawn}, the original's {wanted}"
-            );
-        }
-    }
-
-    #[test]
-    fn machines_come_out_as_big_as_the_originals() {
-        let roles = [
-            Role::HkAssault,
-            Role::AtRepairUnit,
-            Role::Mcv,
-            Role::Harvester,
-            Role::AtTrike,
-            Role::HkBuzzsaw,
-            Role::HkFlame,
-            Role::HkDevastator,
-            Role::OrDustScout,
-            Role::OrLaserTank,
-            Role::OrKobra,
-            Role::OrApc,
-            Role::AtApc,
-            Role::HkInkVine,
-            Role::HkMissile,
-            Role::AtMongoose,
-            Role::AtMinotaurus,
-            Role::AdvCarryall,
-            Role::Carryall,
-            Role::HkAdp,
-            Role::AtAdp,
-            Role::AtOrni,
-            Role::HkGunship,
-            Role::OrAdp,
-            Role::OrEits,
-        ];
-        for role in roles {
-            let mut unit = Unit::for_test(0.0, 0.0, role.kind());
-            (unit.role, unit.kind, unit.altitude, unit.heading) = (role, role.kind(), 0.0, 0.0);
-            let mut canvas = Canvas::default();
-            if role == Role::Mcv {
-                models::draw_mcv(&mut canvas, &unit, unit.house, 0.0, [1.0; 3]);
-            } else {
-                models::draw_machine(&mut canvas, &unit, 0.0, [1.0; 3]);
-            }
-            assert_original_size(role, unit.house, drawn_size(&canvas, &unit, 0.0));
-        }
-    }
-
-    #[test]
-    fn towers_the_pad_and_a_deployed_mcv_come_out_as_big_as_the_originals() {
-        for role in [
-            Role::AtRocketTurret,
-            Role::HkFlameTurret,
-            Role::HkGunTurret,
-            Role::AtPillbox,
-            Role::OrGasTurret,
-            Role::OrPopUpTurret,
-        ] {
-            let mut unit = Unit::for_test(0.0, 0.0, role.kind());
-            (unit.role, unit.kind, unit.heading, unit.popped) = (role, role.kind(), 0.0, 1.0);
-            let mut canvas = Canvas::default();
-            if role.pops_up() {
-                models::draw_or_pop_up_turret(&mut canvas, &unit, [1.0; 3], [1.0; 3]);
-            } else {
-                draw_tower(&mut canvas, &unit, [1.0; 3]);
-                stretch_drawn(&mut canvas, 0, &unit, 0.0);
-            }
-            // Square on the grid, which lies along the world's axes.
-            let turn = 0.0;
-            let [_, up, _] = drawn_size(&canvas, &unit, turn);
-            // Its squares are what it stands on: its guns may reach out past them.
-            canvas.objects.retain(|v| v.y < 1.0);
-            let [across, _, ahead] = drawn_size(&canvas, &unit, turn);
-            assert_original_size(role, unit.house, [across, up, ahead]);
-        }
-        let mut pad = Unit::for_test(0.0, 0.0, UnitKind::Building);
-        pad.role = Role::Helipad;
-        let mut canvas = Canvas::default();
-        draw_helipad(&mut canvas, &pad, [1.0; 3]);
-        lay_on_grid(&mut canvas, 0, &pad);
-        let drawn = drawn_size(&canvas, &pad, pad.facing.turn());
-        assert_original_size(Role::Helipad, pad.house, drawn);
-        for house in [Faction::Atreides, Faction::Harkonnen, Faction::Ordos] {
-            let mut mcv = Unit::for_test(0.0, 0.0, UnitKind::Building);
-            (mcv.role, mcv.house, mcv.deployed, mcv.heading) = (Role::Mcv, house, true, 0.0);
-            let mut canvas = Canvas::default();
-            models::draw_mcv(&mut canvas, &mcv, house, 0.0, [1.0; 3]);
-            let (cols, rows) = Role::Mcv.plot_size(house);
-            let yard = [
-                rows as f32 * battlefield::CELL_SIDE,
-                107.0,
-                cols as f32 * battlefield::CELL_SIDE,
-            ];
-            for (drawn, wanted) in drawn_size(&canvas, &mcv, 0.0).into_iter().zip(yard) {
-                assert!(
-                    (drawn / wanted - 1.0).abs() < 0.03,
-                    "{house:?}: {drawn} {wanted}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn buildings_come_out_as_big_as_the_originals_on_their_grid_squares() {
-        let houses = [Faction::Atreides, Faction::Harkonnen, Faction::Ordos];
-        for house in houses {
-            for role in [
-                Role::Barracks,
-                Role::Factory,
-                Role::Hanger,
-                Role::Refinery,
-                Role::Outpost,
-                Role::Palace(house),
-            ] {
-                for facing in [Facing::LeftBottom, Facing::RightTop] {
-                    let mut unit = Unit::for_test(0.0, 0.0, UnitKind::Building);
-                    (unit.role, unit.house, unit.facing) = (role, house, facing);
-                    let mut canvas = Canvas::default();
-                    if role == Role::Refinery {
-                        draw_refinery(&mut canvas, &unit, [1.0; 3]);
-                    } else {
-                        draw_building(&mut canvas, &unit, [1.0; 3], 0.0, 0.0);
-                    }
-                    lay_on_grid(&mut canvas, 0, &unit);
-                    let drawn = drawn_size(&canvas, &unit, facing.turn());
-                    assert_original_size(role, house, drawn);
-                }
-            }
-        }
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -6371,7 +4243,7 @@ mod tests {
     }
 
     #[test]
-    fn an_invisible_unit_is_painted_with_the_discs_shimmer_and_seen_through_or_else_marked() {
+    fn an_invisible_unit_is_painted_with_the_discs_shimmer_and_seen_through() {
         let corner = |u| WorldVertex {
             picture: [u, 0.5, 2.0],
             ..WorldVertex::shiny((0.0, 0.0, 0.0), [0.0, 1.0, 0.0], [0.3, 0.2, 0.1], 0.0)
@@ -6381,7 +4253,7 @@ mod tests {
         canvas
             .objects
             .extend([corner(0.25), corner(0.75), corner(1.0)]);
-        cloak_model(&mut canvas, 1, Some(9));
+        cloak_model(&mut canvas, 1, 9);
         assert_eq!(canvas.objects.len(), 1, "what was drawn before stays");
         assert_eq!(canvas.decals.len(), 3);
         for (vertex, u) in canvas.decals.iter().zip([0.25, 0.75, 1.0]) {
@@ -6393,12 +4265,28 @@ mod tests {
             assert_eq!(vertex.level, original::SEEN_THROUGH);
             assert_eq!([vertex.r, vertex.g, vertex.b], [1.0; 3]);
         }
-        let mut canvas = Canvas::default();
-        canvas
-            .objects
-            .extend([corner(0.25), corner(0.75), corner(1.0)]);
-        cloak_model(&mut canvas, 0, None);
-        assert!(canvas.decals.is_empty());
-        assert!(canvas.objects.iter().all(|v| v.stain == CLOAKED));
+    }
+
+    #[test]
+    fn machines_off_the_screen_are_left_out_or_only_cast_their_shadow() {
+        let game = Game::new(1280.0, 720.0);
+        let view = battlefield::View::new(game.camera, game.width, game.height);
+        let (cx, cz) = view.ground_at(640.0, 360.0).unwrap();
+        let at = |x: f32, z: f32| {
+            let mut tank = Unit::for_test(x, z, UnitKind::Vehicle);
+            tank.y = 0.0;
+            seen_by(&game, &view, &tank)
+        };
+        assert_eq!(at(cx, cz), Seen::OnScreen);
+        assert_eq!(at(cx + 22630.0, cz), Seen::Unseen);
+        // Just past the screen's edge the sun comes from, it throws its shadow back onto it.
+        let [sx, _, sz] = sun_of(&game);
+        let long = sx.hypot(sz);
+        let leaving = (0..2000).map(|step| {
+            let away = step as f32 * 2.0;
+            at(cx + sx / long * away, cz + sz / long * away)
+        });
+        let first_off = leaving.into_iter().find(|&seen| seen != Seen::OnScreen);
+        assert_eq!(first_off, Some(Seen::ShadowOnly));
     }
 }

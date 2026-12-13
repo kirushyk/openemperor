@@ -1396,11 +1396,13 @@ pub struct Body {
 /// (0x4b1687); past that, a new one takes the place of one by chance.
 const MOTES_AT_MOST: usize = 2000;
 
-/// Whose model gives off particles: a unit's, or a dead soldier's, by its id.
+/// Whose model gives off particles: a unit's, a dead soldier's, or the construction model of
+/// what is going up, by its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Giver {
     Unit(u32),
     Body(u32),
+    Site(u32),
 }
 
 /// A unit's model as it is at a time of the battle, or a dead soldier's as far into his death
@@ -2445,12 +2447,13 @@ impl Combat {
 
     /// Runs the particle systems of these models: see `run_model_particles`.
     fn run_particles_of(&mut self, models: &ModelParticles, units: &[Unit], now: f32, dt: f32) {
-        // What is still going up gives off nothing until it is up.
-        let units: HashMap<u32, &Unit> = units
+        // What is going up gives off its construction model's, such as its welding's sparks,
+        // and nothing of its own until it is up.
+        let (sites, units): (HashMap<u32, &Unit>, HashMap<u32, &Unit>) = units
             .iter()
-            .filter(|unit| unit.alive && !unit.is_under_construction())
+            .filter(|unit| unit.alive)
             .map(|unit| (unit.id, unit))
-            .collect();
+            .partition(|(_, unit)| unit.is_under_construction());
         let bodies: HashMap<u32, &Body> = self
             .bodies
             .iter()
@@ -2459,11 +2462,16 @@ impl Combat {
         let posing = |giver: Giver| match giver {
             Giver::Unit(id) => units.get(&id).map(|&unit| Posing::Unit(unit, now)),
             Giver::Body(id) => bodies.get(&id).map(|&body| Posing::Body(body)),
+            Giver::Site(id) => sites
+                .get(&id)
+                .filter(|unit| (models.plays_construction)(unit))
+                .map(|&unit| Posing::Unit(unit, now)),
         };
         let givers = units
             .keys()
             .map(|&id| Giver::Unit(id))
-            .chain(bodies.keys().map(|&id| Giver::Body(id)));
+            .chain(bodies.keys().map(|&id| Giver::Body(id)))
+            .chain(sites.keys().map(|&id| Giver::Site(id)));
         for giver in givers {
             let Some(posed) = posing(giver) else {
                 continue;
@@ -2529,12 +2537,13 @@ impl Combat {
     fn bite_with_drills(&mut self, units: &[Unit], dt: f32) {
         const SPARKS_PER_SECOND: f32 = 90.0;
         const DUST_PER_SECOND: f32 = 120.0;
-        if !units.iter().any(Unit::drill_is_biting) {
+        let biting = |u: &&Unit| u.drill_is_biting() && !plays_construction(u);
+        if !units.iter().any(|u| biting(&u)) {
             return;
         }
         let dust = dust_color();
         let mut random = self.random | 1;
-        for unit in units.iter().filter(|u| u.drill_is_biting()) {
+        for unit in units.iter().filter(biting) {
             let bite = unit.drill_bite();
             let mut next = || next_random(&mut random);
             for _ in 0..(SPARKS_PER_SECOND * dt + next()) as usize {
@@ -4386,7 +4395,7 @@ crate::save::saved! {
     struct DebrisPiece { debris, at, before, ways, ways_before, velocity, spin, left, since }
     struct Ragdoll { unit, joints, velocities, rest, age }
     struct Body { unit, wound, second, age }
-    enum Giver { Unit(id), Body(id) }
+    enum Giver { Unit(id), Body(id), Site(id) }
     struct Emitter { giver, system, part, wait }
     struct Mote { system, position, velocity, way, slowed, fallen, life, moves, held }
     struct Launch { weapon, shooter, from, to, age }
@@ -4542,6 +4551,41 @@ mod tests {
             combat.run_particles_of(&model, &units, n as f32 * update, update);
         }
         assert!(combat.motes.is_empty());
+    }
+
+    #[test]
+    fn what_goes_up_gives_off_its_construction_models_particles_then_its_own_afresh() {
+        let model = ModelParticles {
+            plays_construction: |_| true,
+            ..emitting_model()
+        };
+        let mut combat = Combat::default();
+        let mut units = vec![Unit::for_test(100.0, 100.0, UnitKind::Building)];
+        units[0].id = 7;
+        units[0].start_construction();
+        let update = 1.0 / UPDATES_PER_SECOND;
+        let givers = |combat: &Combat| -> Vec<Giver> {
+            combat
+                .emitters
+                .iter()
+                .map(|emitter| emitter.giver)
+                .collect()
+        };
+        combat.run_particles_of(&model, &units, 0.0, update);
+        assert_eq!(givers(&combat), [Giver::Site(7); 2]);
+        assert_eq!(combat.motes.len(), 3);
+        units[0].constructing = 0.0;
+        combat.run_particles_of(&model, &units, update, update);
+        assert_eq!(
+            givers(&combat),
+            [Giver::Unit(7); 2],
+            "its own, started anew"
+        );
+        // Without a construction model to play, nothing until it is up.
+        units[0].start_construction();
+        let mut combat = Combat::default();
+        combat.run_particles_of(&emitting_model(), &units, 0.0, update);
+        assert!(combat.motes.is_empty() && combat.emitters.is_empty());
     }
 
     #[test]

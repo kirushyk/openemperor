@@ -290,6 +290,21 @@ and 100, made at `0x4b1764`) only where it is, half its size and its color, with
 its picture among the system's frames copied beside it (`0x4b30ff`), and nothing to turn it
 by; each shows square to the screen.
 
+A building going up is welded by its `_HC` model's own systems: 18 `!D1light` sparks an update
+from each `#part…` node its `Construct` run has started them on. Not every model has them: on
+the disc the turrets, windtraps, walls and sub-houses' buildings have none, nor do the Atreides
+barracks, outpost, hangar and starport, the Harkonnen outpost, factory, smelter and palace, and
+the Ordos refinery; the helipads have a flash (`!Dlight`) only.
+
+## Which model a building going up is drawn with
+
+A model is loaded by its name, the suffix of its piece of wall (`0x602e20`: none, `_End`,
+`_Middle`, `_Corner`, `_TJoin`, `_Cross`) and `_HC` or `_H0` to `_H3` (`0x4f8680`), and one not on
+the disc leaves its place empty (`0x4fc54f`). A joined piece of wall whose `_HC` is empty is drawn
+as the plain wall's, and anything else whose is, as its whole model (`0x4fa928`). Only the plain
+wall's runs are kept, for all its pieces (`0x4fc5a1`). The disc has `_HC` models of the plain wall
+and the corner.
+
 The picture loader reads a figure only from the two characters right after a `!`, and only if
 both are digits (`0x41c973`): `!05halfblack` has 5, while `!%01fire` and `!5flash` have none.
 

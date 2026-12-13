@@ -1993,6 +1993,18 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             ))
         })
         .collect();
+    // A joined piece of wall with no construction model goes up as the plain one does
+    // (0x4fa928), and every piece plays the plain one's runs.
+    for (_, [plain, joined @ ..]) in WALLS {
+        let Some(single) = constructing.get(plain).cloned() else {
+            continue;
+        };
+        for piece in joined {
+            let shape = constructing.entry(piece).or_insert_with(|| single.clone());
+            shape.sequences.clone_from(&single.sequences);
+            shape.sounds.clone_from(&single.sounds);
+        }
+    }
     let particles = number_particles(
         shapes
             .values_mut()
@@ -5954,6 +5966,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn everything_put_up_plays_its_construction_model_on_the_disc_walls_joined_anyhow_too() {
+        if read_original().is_none() {
+            return;
+        }
+        for &(role, only, name) in MODELS {
+            let built = matches!(role.kind(), UnitKind::Building | UnitKind::Tower);
+            if !built || matches!(role, Role::Prop(_)) {
+                continue;
+            }
+            let mut building = Unit::for_test(0.0, 0.0, role.kind());
+            (building.role, building.house) = (role, only.unwrap_or(Faction::Atreides));
+            building.start_construction();
+            assert!(plays_assembly(&building), "{name}");
+        }
+        for (house, _) in WALLS {
+            for joined in 0..16 {
+                let mut wall = Unit::for_test(0.0, 0.0, UnitKind::Building);
+                (wall.role, wall.house) = (Role::Wall, house);
+                wall.wall_joins = std::array::from_fn(|side| joined >> side & 1 == 1);
+                wall.start_construction();
+                assert!(plays_assembly(&wall), "{house:?} {:?}", wall.wall_joins);
+                let shape = shape_of(&wall).unwrap();
+                assert_eq!(frame(shape, &wall, 3.0), 0, "Construct's first");
+                wall.constructing /= 2.0;
+                assert_eq!(frame(shape, &wall, 3.0), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn a_barracks_on_the_disc_is_welded_on_its_parts_while_it_goes_up_and_an_mcvs_yard_too() {
+        if read_original().is_none() {
+            return;
+        }
+        // How many sparks' systems something going up starts, and stops again, on its parts.
+        let welding = |unit: Unit| {
+            let frames = (unit.constructing * FRAMES_PER_SECOND) as usize;
+            let postures: Vec<Unit> = (0..=frames)
+                .map(|frame| {
+                    let mut unit = unit;
+                    unit.constructing -= frame as f32 / FRAMES_PER_SECOND;
+                    unit.constructing = unit.constructing.max(0.001);
+                    unit
+                })
+                .collect();
+            let (mut starts, mut stops, mut before) = (0, 0, None);
+            for unit in &postures {
+                let posing = Posing::Unit(unit, 0.0);
+                let (cues, now) = particle_cues(posing, before);
+                before = now;
+                for cue in cues {
+                    if particles(cue.system).unwrap().system.picture != "!D1light" {
+                        continue;
+                    }
+                    if !cue.starts {
+                        stops += 1;
+                        continue;
+                    }
+                    starts += 1;
+                    let ((x, _, z), _) = particle_nozzle(posing, cue.system, cue.part).unwrap();
+                    assert!((x - unit.x).hypot(z - unit.z) < 100.0, "on it: {x}, {z}");
+                }
+            }
+            (starts, stops)
+        };
+        let mut barracks = Unit::for_test(500.0, 500.0, UnitKind::Building);
+        (barracks.role, barracks.house) = (Role::Barracks, Faction::Harkonnen);
+        barracks.start_construction();
+        assert_eq!(welding(barracks), (19, 19));
+        // The disc's Atreides barracks has no welding.
+        barracks.house = Faction::Atreides;
+        assert_eq!(welding(barracks), (0, 0));
+        let mut mcv = Unit::for_test(500.0, 500.0, UnitKind::Vehicle);
+        (mcv.role, mcv.house) = (Role::Mcv, Faction::Ordos);
+        mcv.deployment = Deployment::Drilling;
+        mcv.constructing = crate::units::YARD_ASSEMBLES;
+        assert!(welding(mcv).0 > 0);
     }
 
     #[test]

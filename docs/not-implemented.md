@@ -230,7 +230,8 @@ and its warhead's share against each armour from `[WarheadTypes]`, and each turr
   at its `Speed` to its `MaxRange` and hurts each unit it goes through once, by its shot's
   `Damage`, friends by `FriendlyDamageAmount`. Its width, half a tile beyond touching, is ours:
   the rules give none, and how GAME.EXE spreads a continuous shot's damage over time was not
-  traced.
+  traced. Its model plays from its first frame as it leaves the gun and gives off its own flashes
+  and sand, as the disc has them.
 - **The worm rider** comes and goes in place of its Fedaykin, the same unit. Not done: the
   worm's rising and sinking runs (GAME.EXE waits for them), the thumper's own look and sound,
   and GAME.EXE's retry when the worm has no room to come up; ours always has.

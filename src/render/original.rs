@@ -3651,7 +3651,7 @@ fn particles(number: u32) -> Option<&'static Particles> {
     ORIGINAL.get()?.particles.get(number as usize)
 }
 
-/// A unit's or a dead soldier's model, and the frame it is at now.
+/// A unit's, a dead soldier's or a shot's model, and the frame it is at now.
 fn frame_of(posing: Posing) -> Option<(&'static Shape, usize)> {
     match posing {
         Posing::Unit(unit, time) => {
@@ -3661,6 +3661,10 @@ fn frame_of(posing: Posing) -> Option<(&'static Shape, usize)> {
         Posing::Body(body) => {
             let shape = shape_of(&body.unit)?;
             Some((shape, body_frame(shape, body)))
+        }
+        Posing::Shot(shot) => {
+            let shape = shot_shape(shot.gun())?;
+            Some((shape, shot_frame(shape, shot.flown())))
         }
     }
 }
@@ -3712,14 +3716,21 @@ fn particle_cues(posing: Posing, before: Option<u32>) -> Cues {
     (cues, Some(now as u32))
 }
 
-/// Where a part of a unit's or a dead soldier's model is on the battlefield now, and the way
+/// Where a part of a unit's, a dead soldier's or a shot's model is on the battlefield now, and the way
 /// its particle systems give off their particles from it, as GAME.EXE has it (0x410510): out of
 /// its middle, along its -z. None if its model has no such system on that part.
 fn particle_nozzle(posing: Posing, system: u32, part: u32) -> Option<(Point, Point)> {
     let (shape, frame) = frame_of(posing)?;
-    let unit = match posing {
-        Posing::Unit(unit, _) => *unit,
-        Posing::Body(body) => sunk(body),
+    let (pitch, swing, (body, head)) = match posing {
+        Posing::Unit(unit, _) => (unit.tube_pitch, unit.gun_turn, places(shape, unit)),
+        Posing::Body(body) => {
+            let unit = sunk(body);
+            (unit.tube_pitch, unit.gun_turn, places(shape, &unit))
+        }
+        Posing::Shot(shot) => {
+            let body = facing_along(shot.position, shot.direction);
+            (0.0, 0.0, (body, body))
+        }
     };
     shape
         .emissions
@@ -3728,10 +3739,7 @@ fn particle_nozzle(posing: Posing, system: u32, part: u32) -> Option<(Point, Poi
         .then_some(())?;
     let index = part as usize;
     let part = shape.parts.get(index)?;
-    let world = pose(shape, unit.tube_pitch, unit.gun_turn, frame)
-        .into_iter()
-        .nth(index)?;
-    let (body, head) = places(shape, &unit);
+    let world = pose(shape, pitch, swing, frame).into_iter().nth(index)?;
     let (place, from) = if part.head {
         (head, shape.pivot.unwrap_or_default())
     } else {
@@ -4632,15 +4640,22 @@ pub(super) fn draw_shot(
     gun: Gun,
     flown: f32,
 ) -> bool {
-    let Some(shape) = gun_look(gun)
-        .and_then(|look| look.bullet)
-        .and_then(|name| ORIGINAL.get()?.shapes.get(name))
-    else {
+    let Some(shape) = shot_shape(gun) else {
         return false;
     };
-    let frame = played(shape, "Move", flown).unwrap_or(0);
+    let frame = shot_frame(shape, flown);
     draw_effect_shape(canvas, shape, at, (dx, dy, dz), frame, flown);
     true
+}
+
+/// The disc's model of what a gun fires.
+fn shot_shape(gun: Gun) -> Option<&'static Shape> {
+    ORIGINAL.get()?.shapes.get(gun_look(gun)?.bullet?)
+}
+
+/// Which frame of its model's flight a shot is at, this many seconds in.
+fn shot_frame(shape: &Shape, flown: f32) -> usize {
+    played(shape, "Move", flown).unwrap_or(0)
 }
 
 /// Draws a gun's muzzle flash or its shot's hit with the disc's model of it, playing it once.
@@ -4699,19 +4714,22 @@ fn played(shape: &Shape, name: &str, seconds: f32) -> Option<usize> {
     ))
 }
 
+/// Where a model at a point with its front along a way is.
+fn facing_along((x, y, z): Point, (dx, dy, dz): Point) -> Place {
+    let rise = dy.clamp(-1.0, 1.0).asin();
+    Place::turned([x, y, z], dz.atan2(dx)).pitched([0.0; 3], rise)
+}
+
 /// Draws a shot's, a flash's or a hit's model at a point, its front along a way, at a frame.
 fn draw_effect_shape(
     canvas: &mut Canvas,
     shape: &Shape,
     at: Point,
-    (dx, dy, dz): Point,
+    way: Point,
     frame: usize,
     seconds: f32,
 ) {
-    let (x, y, z) = at;
-    let heading = dz.atan2(dx);
-    let rise = dy.clamp(-1.0, 1.0).asin();
-    let body = Place::turned([x, y, z], heading).pitched([0.0; 3], rise);
+    let body = facing_along(at, way);
     let posed = Posed {
         body,
         head: body,
@@ -7558,6 +7576,49 @@ mod tests {
         assert_eq!(flash.blend, Blend::Added, "not marked @");
         let landing = flashes.len();
         assert!(landing >= 4, "its landing and centre lights");
+    }
+
+    #[test]
+    fn a_sonic_wave_grows_from_its_first_frame_and_gives_off_its_models_flashes_and_sand() {
+        let Some(original) = read_original() else {
+            return;
+        };
+        for (role, kind) in [
+            (Role::AtSonicTank, UnitKind::Vehicle),
+            (Role::FrAdvFremen, UnitKind::Infantry),
+        ] {
+            let mut shooter = Unit::for_test(1000.0, 1000.0, kind);
+            (shooter.role, shooter.weapon, shooter.id) = (role, WeaponKind::Sonic, 1);
+            let mut enemy = Unit::for_test(1100.0, 1000.0, UnitKind::Vehicle);
+            (enemy.owner, enemy.id) = (1, 2);
+            enemy.weapon = WeaponKind::Unarmed;
+            let mut units = vec![shooter, enemy];
+            let mut combat = crate::weapons::Combat::default();
+            let teams = crate::units::Relations::of_teams(&[0, 1]);
+            for _ in 0..100 {
+                combat.advance(&mut units, &teams, &Terrain::open(), 0.01);
+                if !combat.missiles.is_empty() {
+                    break;
+                }
+            }
+            let wave = combat.missiles.first().expect("a wave on its way");
+            let shape = shot_shape(wave.gun()).expect("lsonic");
+            assert_eq!(shot_frame(shape, wave.flown()), 0, "{role:?}");
+            let (cues, _) = particle_cues(Posing::Shot(wave), None);
+            let given_off: Vec<&str> = cues
+                .iter()
+                .filter(|cue| cue.starts)
+                .map(|cue| &*original.particles[cue.system as usize].system.picture)
+                .collect();
+            assert!(given_off.contains(&"!%FFlash"), "{given_off:?}");
+            assert!(given_off.contains(&"!%09@sand"), "{given_off:?}");
+            for cue in &cues {
+                let ((x, _, z), _) = particle_nozzle(Posing::Shot(wave), cue.system, cue.part)
+                    .expect("on its model");
+                let (wx, _, wz) = wave.position;
+                assert!((x - wx).hypot(z - wz) < 40.0, "on the wave");
+            }
+        }
     }
 
     #[test]

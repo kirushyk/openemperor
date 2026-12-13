@@ -6,7 +6,7 @@
 
 use crate::battlefield::{self, CELL_SIDE, Terrain, next_random};
 use crate::game::{Faction, TeamColor};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::{PI, TAU};
 
 use crate::units::{
@@ -886,6 +886,10 @@ pub struct Missile {
     place: Option<Point>,
     shooter: Shooter,
     fuel: f32,
+    /// How many seconds it has been flying.
+    flown: f32,
+    /// Its number among the missiles fired, none other's in the battle.
+    number: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -918,7 +922,7 @@ impl Missile {
 
     /// How many seconds it has been flying.
     pub fn flown(&self) -> f32 {
-        MISSILE_FUEL_SECONDS - self.fuel
+        self.flown
     }
 }
 
@@ -1397,20 +1401,22 @@ pub struct Body {
 const MOTES_AT_MOST: usize = 2000;
 
 /// Whose model gives off particles: a unit's, a dead soldier's, or the construction model of
-/// what is going up, by its id.
+/// what is going up, by its id; or a sonic wave's, by its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Giver {
     Unit(u32),
     Body(u32),
     Site(u32),
+    Shot(u32),
 }
 
-/// A unit's model as it is at a time of the battle, or a dead soldier's as far into his death
-/// as he has got.
+/// A unit's model as it is at a time of the battle, a dead soldier's as far into his death as
+/// he has got, or a shot's as far as it has flown.
 #[derive(Clone, Copy, Debug)]
 pub enum Posing<'a> {
     Unit(&'a Unit, f32),
     Body(&'a Body),
+    Shot(&'a Missile),
 }
 
 /// One of the models' particle systems, by its number, started or stopped on a part of a
@@ -1686,6 +1692,8 @@ pub enum Made {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Combat {
     pub missiles: Vec<Missile>,
+    /// How many missiles have been fired, which numbers them.
+    missiles_fired: u32,
     pub shells: Vec<Shell>,
     pub beams: Vec<Beam>,
     pub flares: Vec<Flare>,
@@ -2449,19 +2457,27 @@ impl Combat {
     fn run_particles_of(&mut self, models: &ModelParticles, units: &[Unit], now: f32, dt: f32) {
         // What is going up gives off its construction model's, such as its welding's sparks,
         // and nothing of its own until it is up.
-        let (sites, units): (HashMap<u32, &Unit>, HashMap<u32, &Unit>) = units
+        let (sites, units): (BTreeMap<u32, &Unit>, BTreeMap<u32, &Unit>) = units
             .iter()
             .filter(|unit| unit.alive)
             .map(|unit| (unit.id, unit))
             .partition(|(_, unit)| unit.is_under_construction());
-        let bodies: HashMap<u32, &Body> = self
+        let bodies: BTreeMap<u32, &Body> = self
             .bodies
             .iter()
             .map(|body| (body.unit.id, body))
             .collect();
+        // Of what is fired only a sonic wave gives off its model's: the rest have trails of ours.
+        let shots: BTreeMap<u32, &Missile> = self
+            .missiles
+            .iter()
+            .filter(|missile| missile.is_sonic())
+            .map(|missile| (missile.number, missile))
+            .collect();
         let posing = |giver: Giver| match giver {
             Giver::Unit(id) => units.get(&id).map(|&unit| Posing::Unit(unit, now)),
             Giver::Body(id) => bodies.get(&id).map(|&body| Posing::Body(body)),
+            Giver::Shot(number) => shots.get(&number).map(|&shot| Posing::Shot(shot)),
             Giver::Site(id) => sites
                 .get(&id)
                 .filter(|unit| (models.plays_construction)(unit))
@@ -2471,7 +2487,8 @@ impl Combat {
             .keys()
             .map(|&id| Giver::Unit(id))
             .chain(bodies.keys().map(|&id| Giver::Body(id)))
-            .chain(sites.keys().map(|&id| Giver::Site(id)));
+            .chain(sites.keys().map(|&id| Giver::Site(id)))
+            .chain(shots.keys().map(|&number| Giver::Shot(number)));
         for giver in givers {
             let Some(posed) = posing(giver) else {
                 continue;
@@ -3151,7 +3168,10 @@ impl Combat {
                             place: target.is_none().then_some(to),
                             shooter,
                             fuel,
+                            flown: 0.0,
+                            number: self.missiles_fired,
                         });
+                        self.missiles_fired += 1;
                     }
                 }
                 units[i].second_tube = !units[i].second_tube;
@@ -3351,7 +3371,10 @@ impl Combat {
                 place: rocket.place,
                 shooter: Shooter::of(devastator),
                 fuel: MISSILE_FUEL_SECONDS,
+                flown: 0.0,
+                number: self.missiles_fired,
             });
+            self.missiles_fired += 1;
         }
         self.walker_rockets = waiting;
     }
@@ -3500,7 +3523,10 @@ impl Combat {
                     place: None,
                     shooter: Shooter::of(&mine),
                     fuel: MISSILE_FUEL_SECONDS,
+                    flown: 0.0,
+                    number: self.missiles_fired,
                 });
+                self.missiles_fired += 1;
             }
             self.random = random;
             // Gone in the burst, in pieces.
@@ -3544,9 +3570,8 @@ impl Combat {
             // Once it is past its homing delay it chases, as fast as its bullet turns: one
             // that does not home keeps going straight the way it was fired.
             let bullet = missile.shooter.bullet;
-            let flown = MISSILE_FUEL_SECONDS - missile.fuel;
             if let Some(goal) = heading_for
-                && (bullet.homing_delay <= 0.0 || flown >= bullet.homing_delay)
+                && (bullet.homing_delay <= 0.0 || missile.flown >= bullet.homing_delay)
             {
                 missile.direction = turn_towards(
                     missile.direction,
@@ -3559,6 +3584,7 @@ impl Combat {
             let step = bullet.speed.unwrap_or(MISSILE_SPEED) * dt;
             missile.position = (x + dx * step, y + dy * step, z + dz * step);
             missile.fuel -= dt;
+            missile.flown += dt;
             if missile.weapon == WeaponKind::Sonic {
                 pass_through(units, &missile, (x, y, z), step, teams);
                 if missile.fuel > 0.0 {
@@ -4374,7 +4400,7 @@ crate::save::saved! {
     struct Shooter { id, owner, color, power, bullet, gun }
     enum Warhead { Lmg, Hmg, Cal50, Gun80mm, Flame, Howitzer, Heat, AntiAir, HeatAir, HeatInf, Laser, PopUp, DevPlasma, DevRocket, Deviate, Sound, Stab, Death, DeathHandSplat, Whole }
     struct Bullet { damage, warhead, reload, speed, turn, homing_delay, blast, falls_off, friendly, laser }
-    struct Missile { position, direction, weapon, target_id, place, shooter, fuel }
+    struct Missile { position, direction, weapon, target_id, place, shooter, fuel, flown, number }
     struct Shell { start, landing, elapsed, duration, arc, weapon, hurts_all, shooter }
     struct Beam { from, to, life, repair }
     struct Spray { from, heading, reach, half_angle, gas, life }
@@ -4395,7 +4421,7 @@ crate::save::saved! {
     struct DebrisPiece { debris, at, before, ways, ways_before, velocity, spin, left, since }
     struct Ragdoll { unit, joints, velocities, rest, age }
     struct Body { unit, wound, second, age }
-    enum Giver { Unit(id), Body(id), Site(id) }
+    enum Giver { Unit(id), Body(id), Site(id), Shot(number) }
     struct Emitter { giver, system, part, wait }
     struct Mote { system, position, velocity, way, slowed, fallen, life, moves, held }
     struct Launch { weapon, shooter, from, to, age }
@@ -4406,7 +4432,7 @@ crate::save::saved! {
     struct Splat { at, age }
     struct Noise { unit, made }
     enum Made { Fired { second }, Died { wound, second }, Shield { up }, Projected }
-    struct Combat { missiles, shells, beams, flares, sprays, blasts, particles, wisps, flamelets, gas_clouds, walker_rockets, tornados, tornado_wait, tornado_random, eruptions, streaks, effects, wrecks, ragdolls, bodies, shatters, debris, random, launches, spectacles, stains, shows_heard, splats, ruins, noises, emitters, posed, motes, motes_since }
+    struct Combat { missiles, missiles_fired, shells, beams, flares, sprays, blasts, particles, wisps, flamelets, gas_clouds, walker_rockets, tornados, tornado_wait, tornado_random, eruptions, streaks, effects, wrecks, ragdolls, bodies, shatters, debris, random, launches, spectacles, stains, shows_heard, splats, ruins, noises, emitters, posed, motes, motes_since }
 }
 
 #[cfg(test)]
@@ -4490,7 +4516,7 @@ mod tests {
             },
             nozzle: |posing, _, _| match posing {
                 Posing::Unit(unit, _) => Some(((unit.x, unit.y + 10.0, unit.z), (1.0, 0.0, 0.0))),
-                Posing::Body(_) => None,
+                Posing::Body(_) | Posing::Shot(_) => None,
             },
             system: |number| [&THROWN, &HELD].get(number as usize).copied(),
             has_systems: |_| true,
@@ -6430,6 +6456,8 @@ mod tests {
             place: None,
             shooter: Shooter::of(&units[0]),
             fuel: 181.0,
+            flown: 0.0,
+            number: 0,
         });
         let mut lowest = f32::MAX;
         while let Some(missile) = combat.missiles.first() {
@@ -8439,6 +8467,8 @@ mod tests {
             place: None,
             shooter: Shooter::of(shooter),
             fuel: MISSILE_FUEL_SECONDS,
+            flown: 0.0,
+            number: 0,
         };
         // Off to the side of where it points.
         let mut target = target_at(400.0, 2915.0);
@@ -8717,6 +8747,26 @@ mod tests {
         );
         assert_eq!(lost(4), 0.0, "off its line");
         assert_eq!(lost(0), 0.0, "never its sender");
+    }
+
+    #[test]
+    fn a_sonic_wave_counts_its_flight_from_the_gun_so_its_model_grows_from_its_first_frame() {
+        for (role, tiles) in [(Role::AtSonicTank, 10.0), (Role::FrAdvFremen, 5.0)] {
+            let mut units = sonic_line();
+            units[0].role = role;
+            let mut combat = Combat::default();
+            combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
+            assert_eq!(combat.missiles[0].flown(), 0.0, "{role:?}");
+            units[0].weapon = WeaponKind::Unarmed;
+            let mut longest = 0.0_f32;
+            while let Some(wave) = combat.missiles.iter().find(|shot| shot.number == 0) {
+                longest = longest.max(wave.flown());
+                run(&mut combat, &mut units, 0.05);
+            }
+            // 20 an update, as far as it reaches.
+            let reach = tiles * CELL_SIDE / 20.0 / UPDATES_PER_SECOND;
+            assert!((longest - reach).abs() <= 0.06, "{role:?} flew {longest}");
+        }
     }
 
     #[test]

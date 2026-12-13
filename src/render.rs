@@ -2657,7 +2657,7 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
         draw_mote(canvas, game, view, mote);
     }
     // The starport's frigate, as the disc has it.
-    if let Some(frigate) = game.frigate.as_ref() {
+    for frigate in game.frigates() {
         let [r, g, b, _] = team_color(frigate.color);
         original::draw_frigate(canvas, frigate, [r, g, b], game.battle_time());
     }
@@ -3161,7 +3161,7 @@ fn draw_health_bar(canvas: &mut Canvas, game: &Game, view: &battlefield::View, u
 fn draw_pips(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
     let pips = match (unit.rockets_left(), unit.role.rocket_load()) {
         (Some(left), Some(load)) if left < load => Some((left, load)),
-        _ if unit.owner == 0 && unit.role.carries_infantry() => {
+        _ if unit.owner == game.player && unit.role.carries_infantry() => {
             let aboard = unit.passengers.iter().flatten().count() as u8;
             (aboard > 0).then_some((aboard, units::APC_ROOM as u8))
         }
@@ -3191,7 +3191,10 @@ fn draw_pips(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &
 /// "Primary" over the player's selected building that makes the units of its kind, once there
 /// is more than one of them.
 fn draw_primary(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
-    if !unit.selected || unit.owner != 0 || !units::is_primary_of_several(&game.units, unit) {
+    if !unit.selected
+        || unit.owner != game.player
+        || !units::is_primary_of_several(&game.units, unit)
+    {
         return;
     }
     let Some((x, y)) = view.project(unit.x, unit.pick_height() + 45.25, unit.z) else {
@@ -4946,7 +4949,7 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
             canvas.text_centered("Ready", cx, cell.y + cell.h - 12.0 * s, chat_px(game), GOLD);
         } else if let Some(role) = makes {
             // Its price, dimmed while there is not that much money.
-            let house = made.map_or(game.faction_of(0), |(_, house)| house);
+            let house = made.map_or(game.faction_of(game.player), |(_, house)| house);
             let price = format!("${}", role.cost(house));
             let affordable = role.cost(house) <= game.player_money();
             let color = if can_make && affordable { TEXT } else { QUIET };
@@ -5237,7 +5240,7 @@ fn draw_upgrade_cell(canvas: &mut Canvas, game: &Game, cell: Button, role: Role)
     let (cx, cy) = (cell.x + cell.w / 2.0, cell.y + cell.h / 2.0);
     let can = game.can_upgrade(role);
     let cost = role.upgrade_cost().unwrap_or(0);
-    if let Some(layer) = original_upgrade_icon(role, game.faction_of(0), !can) {
+    if let Some(layer) = original_upgrade_icon(role, game.faction_of(game.player), !can) {
         let half = cell.w / 2.0 - border_px(game.height) * 2.0;
         canvas.picture((cx, cy), half, layer);
     } else {
@@ -5284,7 +5287,7 @@ fn draw_starport_cell(canvas: &mut Canvas, game: &Game, cell: Button, entry: Ent
             let offer = market.offers.iter().find(|offer| offer.role == role);
             let (price, stock) = offer.map_or((0, 0), |offer| (offer.price, offer.stock));
             let can = stock > 0 && market.frigate.is_none();
-            if let Some(layer) = original_icon(role, game.faction_of(0), !can) {
+            if let Some(layer) = original_icon(role, game.faction_of(game.player), !can) {
                 let half = cell.w / 2.0 - border_px(game.height) * 2.0;
                 canvas.picture((cx, cy), half, layer);
             } else {

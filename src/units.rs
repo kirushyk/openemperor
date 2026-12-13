@@ -5858,16 +5858,19 @@ impl Unit {
         })
     }
 
-    /// Whether the player can select it, and so give it orders.
-    pub fn is_selectable(&self) -> bool {
+    /// Whether a player can select it, and so give it orders.
+    pub fn is_selectable(&self, player: usize) -> bool {
         // Walls never are, as the original's `Selectable`.
-        self.owner == 0 && self.theft.is_none() && self.role != Role::Wall && !self.is_stricken()
+        self.owner == player
+            && self.theft.is_none()
+            && self.role != Role::Wall
+            && !self.is_stricken()
     }
 
     /// Whether a box or the select-all key takes it. Buildings, towers among them, are only
     /// ever picked by a single click of their own.
-    pub fn is_selected_in_groups(&self) -> bool {
-        self.is_selectable() && !self.kind.is_building()
+    pub fn is_selected_in_groups(&self, player: usize) -> bool {
+        self.is_selectable(player) && !self.kind.is_building()
     }
 
     /// A lone player's unit standing at a point, ready to fire with bullets.
@@ -5981,14 +5984,17 @@ pub enum Stance {
     Neutral,
 }
 
-/// How each owner stands towards each other, one way. An owner not in it stands neutral
-/// towards all, and all towards it.
+/// How each owner stands towards each other, one way, and which owners people play, the rest
+/// being the computer's. An owner not in it stands neutral towards all, and all towards it.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Relations(Vec<Vec<Stance>>);
+pub struct Relations {
+    stances: Vec<Vec<Stance>>,
+    people: Vec<usize>,
+}
 
 impl Relations {
     /// Each owner on the team its place holds: friends with those on its own, and the
-    /// enemy of the rest.
+    /// enemy of the rest. The first is played by a person.
     pub fn of_teams(teams: &[usize]) -> Self {
         let towards = |a| {
             let stance = |b| {
@@ -6000,17 +6006,34 @@ impl Relations {
             };
             teams.iter().map(stance).collect()
         };
-        Self(teams.iter().map(towards).collect())
+        Self {
+            stances: teams.iter().map(towards).collect(),
+            people: vec![0],
+        }
+    }
+
+    /// The owners people play, in the order they sit in.
+    pub fn people(&self) -> &[usize] {
+        &self.people
+    }
+
+    pub fn set_people(&mut self, people: Vec<usize>) {
+        self.people = people;
+    }
+
+    /// Whether a person plays an owner, and not the computer.
+    pub fn is_played(&self, owner: usize) -> bool {
+        self.people.contains(&owner)
     }
 
     /// How many owners it holds.
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.stances.len()
     }
 
     /// How `a` stands towards `b`.
     pub fn stance(&self, a: usize, b: usize) -> Stance {
-        self.0
+        self.stances
             .get(a)
             .and_then(|towards| towards.get(b))
             .copied()
@@ -6019,7 +6042,10 @@ impl Relations {
 
     /// `a` stands so towards `b` from now on; an owner stays its own friend.
     pub fn set(&mut self, a: usize, b: usize, stance: Stance) {
-        if let Some(held) = self.0.get_mut(a).and_then(|towards| towards.get_mut(b))
+        if let Some(held) = self
+            .stances
+            .get_mut(a)
+            .and_then(|towards| towards.get_mut(b))
             && a != b
         {
             *held = stance;
@@ -6029,13 +6055,13 @@ impl Relations {
     /// Adds an owner, as GAME.EXE makes a side (0x53b220): its own friend, neutral towards
     /// all the others, as they are towards it. Gives the new owner's number.
     pub fn add(&mut self) -> usize {
-        let added = self.0.len();
-        for towards in &mut self.0 {
+        let added = self.stances.len();
+        for towards in &mut self.stances {
             towards.push(Stance::Neutral);
         }
         let mut towards = vec![Stance::Neutral; added + 1];
         towards[added] = Stance::Friend;
-        self.0.push(towards);
+        self.stances.push(towards);
         added
     }
 }
@@ -11956,7 +11982,7 @@ impl Worms {
 // What of this goes into a saved game: see `crate::save`.
 crate::save::saved! {
     enum Stance { Friend, Enemy, Neutral }
-    struct Relations(a)
+    struct Relations { stances, people }
     enum UnitKind { Infantry, Vehicle, Aircraft, Tower, Building }
     enum Gender { Male, Female }
     enum Prop { Barrel, Drum, FactoryFrigate, Spotlight, GreenSmoke, CrawlerWreck, HarvesterWreck, BuggyWreck, HungFigure, Scenery(a) }
@@ -12749,7 +12775,7 @@ mod tests {
             assert_eq!(flame.len(), 1);
             assert_eq!(flame[0].color, color);
             assert_eq!(flame[0].weapon, WeaponKind::Flame);
-            assert!(!flame[0].is_selected_in_groups());
+            assert!(!flame[0].is_selected_in_groups(0));
         }
     }
 
@@ -12765,7 +12791,7 @@ mod tests {
             assert_eq!(towers[0].color, color);
             assert_eq!(towers[0].weapon, WeaponKind::TowerRockets);
             assert_eq!(towers[0].health, UnitKind::Tower.max_health());
-            assert!(!towers[0].is_selected_in_groups());
+            assert!(!towers[0].is_selected_in_groups(0));
         }
     }
 
@@ -13968,7 +13994,7 @@ mod tests {
         run_theft(&mut units, &terrain, 1.0);
         assert_eq!((units[1].x, units[1].z), spot);
         assert!((units[0].x - spot.0).hypot(units[0].z - spot.1) < 0.04525);
-        assert!(!units[1].is_selectable());
+        assert!(!units[1].is_selectable(0));
     }
 
     #[test]
@@ -14295,8 +14321,8 @@ mod tests {
                 let building = building.expect("all four");
                 assert!(terrain.can_walk(building.x, building.z));
                 assert_eq!(building.weapon, WeaponKind::Unarmed);
-                assert_eq!(building.is_selectable(), owner == 0);
-                assert!(!building.is_selected_in_groups());
+                assert_eq!(building.is_selectable(0), owner == 0);
+                assert!(!building.is_selected_in_groups(0));
             }
         }
         let mut engineer = unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry);
@@ -14931,7 +14957,7 @@ mod tests {
         tank.selected = true;
         tank.strike_with_hawk();
         assert!(
-            !tank.selected && !tank.is_selectable(),
+            !tank.selected && !tank.is_selectable(0),
             "nobody can tell it anything"
         );
         let mut units = [tank];
@@ -14957,7 +14983,7 @@ mod tests {
         units[0].x = width / 2.0;
         units[0].fleeing = 0.04;
         advance(&mut units, terrain, &Relations::of_teams(&TWO_SIDES), 0.05);
-        assert!(units[0].is_selectable());
+        assert!(units[0].is_selectable(0));
         assert!(fled_off_the_map(&units, terrain).is_empty());
     }
 
@@ -14971,7 +14997,7 @@ mod tests {
         let mut enemy = Unit::for_test(MAP_MIDDLE_X - 100.0, 2715.0, UnitKind::Vehicle);
         (enemy.id, enemy.owner) = (3, 1);
         tank.strike_with_chaos();
-        assert!(tank.berserk > 0.0 && !tank.is_selectable());
+        assert!(tank.berserk > 0.0 && !tank.is_selectable(0));
         assert!(
             !tank.can_attack(&enemy, &Relations::of_teams(&TWO_SIDES)),
             "the enemy is left alone"
@@ -14986,7 +15012,7 @@ mod tests {
         units[0].berserk = 0.04;
         advance(&mut units, terrain, &Relations::of_teams(&TWO_SIDES), 0.05);
         assert_eq!(units[0].target, None, "and lets it be once it wears off");
-        assert!(units[0].is_selectable());
+        assert!(units[0].is_selectable(0));
     }
 
     #[test]
@@ -17552,7 +17578,7 @@ mod tests {
             open_ground(),
             &Relations::of_teams(&[0]),
         );
-        assert!(units[0].is_selectable());
+        assert!(units[0].is_selectable(0));
         assert_eq!(units[0].destination, before);
         assert!(!Role::Carryall.goes_where_told());
     }

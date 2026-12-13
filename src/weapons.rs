@@ -3928,7 +3928,7 @@ fn answer_attacker(units: &mut [Unit], victim: usize, attacker_id: u32, teams: &
         && unit.theft.is_none()
         && !unit.deployed
         && !unit.kind.is_building()
-        && (!unit.is_moving() || unit.owner != 0 || is_rescuing);
+        && (!unit.is_moving() || !teams.is_played(unit.owner) || is_rescuing);
     if !is_free {
         return;
     }

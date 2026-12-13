@@ -538,7 +538,7 @@ fn main() {
             if now < mentat_until {
                 continue;
             }
-            if let Some(line) = sounds::spoken(speech, game.faction_of(0)) {
+            if let Some(line) = sounds::spoken(speech, game.faction_of(game.player)) {
                 platform.play_line(&line.samples, line.channels, line.rate);
             }
         }

@@ -598,6 +598,66 @@ struct Route {
     ahead: std::collections::VecDeque<(f32, f32)>,
 }
 
+/// What a person has their side do, naming units by their ids: all that a battle's course takes
+/// from the people who play it, so that carried out at the same moments of two battles started
+/// alike, the same orders keep them alike.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Order {
+    /// A click on the land: those who can go there do, buildings take it for their gathering
+    /// point. `marching` attacks on the way, `holding` has a carryall keep what it holds.
+    Go {
+        units: Vec<u32>,
+        to: (f32, f32),
+        marching: bool,
+        holding: bool,
+    },
+    Attack(Vec<u32>, u32),
+    /// With Control held: on anyone, and on the ground.
+    ForceAttack(Vec<u32>, u32),
+    AttackPlace(Vec<u32>, (f32, f32)),
+    Board(Vec<u32>, u32),
+    Unload(u32),
+    /// Each deploys, or packs up; and the one clicked alone.
+    ToggleDeploy(Vec<u32>),
+    Deploy(u32),
+    Land(Vec<u32>, u32),
+    Dump(Vec<u32>, u32),
+    Harvest(Vec<u32>, (f32, f32)),
+    Stop(Vec<u32>),
+    /// Home with them, which is there.
+    Home(Vec<u32>, (f32, f32)),
+    Guard(Vec<u32>),
+    Waypoint(Vec<u32>, (f32, f32)),
+    Primary(u32),
+    Repair(u32),
+    Sell(u32),
+    Make(Role, Faction),
+    Upgrade(Role),
+    /// One of those being made, or the building on its way, is not wanted.
+    CallOff(Role, Faction),
+    CallOffUpgrade(Role),
+    /// A building is begun, and put down once ready, looking a way.
+    Construct(Role, Faction),
+    Place(Role, units::Plot, Facing),
+    /// A wall of the house's on these squares, one after another.
+    Wall(Faction, Vec<(i32, i32)>),
+    Purchase(Vec<Role>),
+    Strike((f32, f32)),
+    Retreat,
+}
+
+/// What a person has under way that `Game` keeps for the one being seen to: their building and
+/// wall, their starport's market and frigate, and their units' routes.
+#[derive(Clone, Debug)]
+struct Seat {
+    site: Site,
+    site_house: Faction,
+    wall_plan: std::collections::VecDeque<(i32, i32)>,
+    market: Market,
+    frigate: Option<units::Frigate>,
+    routes: Vec<Route>,
+}
+
 /// What the battlefield tells the player out loud, as the original's spoken messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Speech {
@@ -2578,7 +2638,7 @@ impl mission::Battle for Game {
             &mut self.units,
             role,
             owner,
-            Some(house).filter(|_| owner == 0),
+            Some(house).filter(|_| self.teams.is_played(owner)),
         ) {
             self.script_building.push((side, role));
         }
@@ -2906,7 +2966,7 @@ impl mission::Battle for Game {
     fn owner_side(&self, thing: Option<u32>) -> Option<i32> {
         let unit = self.units.iter().find(|u| Some(u.id) == thing && u.alive)?;
         // What has changed hands is its new owner's: a captured outpost the player's.
-        if unit.owner == 0 {
+        if self.teams.is_played(unit.owner) {
             return Some(0);
         }
         self.script_side(unit)
@@ -2918,7 +2978,7 @@ impl mission::Battle for Game {
             return false;
         };
         let hurt = !unit.alive || unit.health < unit.max_health();
-        hurt && (side == 0) == (unit.owner != 0)
+        hurt && (side == 0) != self.teams.is_played(unit.owner)
     }
 
     fn relate(&mut self, a: i32, b: i32, stance: units::Stance) {
@@ -3102,7 +3162,7 @@ impl Game {
             let Some(attacker) = unit.attacked_by.take() else {
                 continue;
             };
-            if unit.owner == 0 {
+            if self.teams.is_played(unit.owner) {
                 self.script_attacks.push((attacker, 0));
             }
             let sides = self.script_side_of.iter().filter(|&&(id, _)| id == unit.id);
@@ -3115,7 +3175,7 @@ impl Game {
     /// player's own for the player's, and for anyone's what is no script side's nor nobody's.
     fn is_counted_for(&self, unit: &Unit, side: i32) -> bool {
         match side {
-            0 => unit.owner == 0,
+            0 => self.teams.is_played(unit.owner),
             _ => {
                 self.script_side_of.contains(&(unit.id, side))
                     || side == mission::SOMEONE_SIDE
@@ -3128,7 +3188,7 @@ impl Game {
     /// Whether a thing is on a script's side: the player's own for the player's.
     fn is_of_side(&self, unit: &Unit, side: i32) -> bool {
         if side == 0 {
-            unit.owner == 0
+            self.teams.is_played(unit.owner)
         } else {
             self.script_side_of.contains(&(unit.id, side))
         }
@@ -3168,14 +3228,16 @@ impl Game {
         }
     }
 
-    /// Whether the computer runs an owner's base and units: always without a script, and with
-    /// one only once the script has handed it a side of that owner's.
+    /// Whether the computer runs an owner's base and units: never those of one a person plays;
+    /// else always without a script, and with one only once the script has handed it a side of
+    /// that owner's.
     fn ai_runs(&self, owner: usize) -> bool {
-        self.script.is_none()
-            || self
-                .script_ai
-                .iter()
-                .any(|&side| self.side_owner(side).is_some_and(|(of, _)| of == owner))
+        !self.teams.is_played(owner)
+            && (self.script.is_none()
+                || self
+                    .script_ai
+                    .iter()
+                    .any(|&side| self.side_owner(side).is_some_and(|(of, _)| of == owner)))
     }
 
     /// Whose a script's side's things are, and in what colour: the player's for the
@@ -3210,7 +3272,7 @@ impl Game {
             .iter()
             .find(|&&(id, _)| id == unit.id)
             .map(|&(_, side)| side)
-            .or((unit.owner == 0).then_some(0))
+            .or(self.teams.is_played(unit.owner).then_some(0))
     }
 }
 
@@ -3285,8 +3347,14 @@ pub struct Game {
     pub key_paused: bool,
     pub stats_open: bool,
     pub battle_kind: BattleKind,
-    /// The team of each owner, player first. Sharing a team is how allies will work.
+    /// How each owner stands towards the others, and which of them people play.
     pub teams: units::Relations,
+    /// The owner the person at this machine plays; while what another person ordered or has
+    /// under way is seen to, theirs: see `sit`.
+    pub player: usize,
+    here: usize,
+    /// What the people other than `player` have under way, by their owners.
+    seats: Vec<(usize, Seat)>,
     /// Set once the battle is decided, and kept for the statistics.
     pub outcome: Option<Outcome>,
     outcome_elapsed: f32,
@@ -3529,6 +3597,9 @@ impl Game {
             stats_open: false,
             battle_kind: BattleKind::Tutorial,
             teams: units::Relations::of_teams(&[0]),
+            player: 0,
+            here: 0,
+            seats: Vec::new(),
             outcome: None,
             outcome_elapsed: 0.0,
             killed: Casualties::default(),
@@ -3657,14 +3728,14 @@ impl Game {
 
     /// Whether the player can see this unit: their own and allies' always, others only in view.
     pub fn shows(&self, unit: &Unit) -> bool {
-        !unit.hidden_from(0, &self.teams)
-            && (units::are_friends(&self.teams, 0, unit.owner)
+        !unit.hidden_from(self.player, &self.teams)
+            && (units::are_friends(&self.teams, self.player, unit.owner)
                 || self.sight_at(unit.x, unit.z) == Sight::Visible)
     }
 
     /// Whether a unit is against the player.
     pub fn is_enemy_of_player(&self, unit: &Unit) -> bool {
-        units::are_enemies(&self.teams, 0, unit.owner)
+        units::are_enemies(&self.teams, self.player, unit.owner)
     }
 
     /// Whether the player has a finished outpost, whose radar sees the whole map and puts
@@ -3673,9 +3744,12 @@ impl Game {
         // Its radar goes out while its owner is short of power; the script's never does, as
         // the original's side flag for it is looked at before the power (0x53ef10).
         self.radar_given
-            || !units::is_short_of_power(&self.units, 0)
+            || !units::is_short_of_power(&self.units, self.player)
                 && self.units.iter().any(|u| {
-                    u.alive && u.owner == 0 && u.role == Role::Outpost && !u.is_under_construction()
+                    u.alive
+                        && u.owner == self.player
+                        && u.role == Role::Outpost
+                        && !u.is_under_construction()
                 })
     }
 
@@ -3719,8 +3793,8 @@ impl Game {
             let seers = || {
                 self.units.iter().filter(|u| {
                     u.alive
-                        && units::are_friends(teams, 0, u.owner)
-                        && units::are_friends(teams, u.owner, 0)
+                        && units::are_friends(teams, self.player, u.owner)
+                        && units::are_friends(teams, u.owner, self.player)
                 })
             };
             fog.update(seers());
@@ -3784,7 +3858,7 @@ impl Game {
     pub fn in_selection_drag(&self, unit: &Unit) -> bool {
         let Some(rectangle) = self
             .selection_ground()
-            .filter(|_| unit.is_selected_in_groups())
+            .filter(|_| unit.is_selected_in_groups(self.player))
         else {
             return false;
         };
@@ -3882,7 +3956,7 @@ impl Game {
         // to all, is (0x4ba100). A sandworm is everyone's enemy.
         let is_offered = |u: &Unit| u.owner != units::NEUTRAL || u.role == Role::SurfaceWorm;
         let (chosen, distance) = self.unit_near_cursor(|u| is_offered(u) && able(u))?;
-        let own = self.unit_near_cursor(Unit::is_selectable);
+        let own = self.unit_near_cursor(|u| u.is_selectable(self.player));
         own.is_none_or(|(own_unit, own_distance)| own_unit == chosen || distance < own_distance)
             .then_some(chosen)
     }
@@ -3891,7 +3965,7 @@ impl Game {
     /// allies make there, in its order, what can be made now or is being made, one to a cell;
     /// and after it, what each other house whose buildings the player has taken makes there.
     pub fn menu(&self, tab: BuildTab) -> Vec<Entry> {
-        let house = self.faction_of(0);
+        let house = self.faction_of(self.player);
         let allies = self.player_allies();
         // What the allies make goes in with its kind: the Ix infiltrator and projector and the
         // NIAB tank are vehicles.
@@ -3974,14 +4048,14 @@ impl Game {
     /// The other houses than the player's whose buildings that make something the player has
     /// taken, in the order of the houses.
     fn houses_taken(&self) -> Vec<Faction> {
-        let own = self.faction_of(0);
+        let own = self.faction_of(self.player);
         [Faction::Atreides, Faction::Harkonnen, Faction::Ordos]
             .into_iter()
             .filter(|&house| {
                 house != own
                     && self.units.iter().any(|u| {
                         u.alive
-                            && u.owner == 0
+                            && u.owner == self.player
                             && u.house == house
                             && (u.role.makes_units() || (u.role == Role::Mcv && u.deployed))
                     })
@@ -4002,7 +4076,7 @@ impl Game {
     /// What a cell of a build menu makes, and of which house.
     pub fn build_make(&self, tab: BuildTab, cell: usize) -> Option<(Role, Faction)> {
         match self.build_entry(tab, cell)? {
-            Entry::Make(role) => Some((role, self.faction_of(0))),
+            Entry::Make(role) => Some((role, self.faction_of(self.player))),
             Entry::MakeOf(role, house) => Some((role, house)),
             _ => None,
         }
@@ -4022,12 +4096,15 @@ impl Game {
     /// the player's starport as the countdown runs out; what it brings is paid back if there
     /// is no starport for it.
     fn run_market(&mut self, dt: f32) {
-        self.market.tick(dt, self.faction_of(0));
+        self.market.tick(dt, self.faction_of(self.player));
         let terrain = battlefield::terrain(self.battle_map);
         if let Some((cargo, left)) = &mut self.market.frigate {
             *left -= dt;
             let starport = self.units.iter().find(|u| {
-                u.alive && u.owner == 0 && u.role == Role::Starport && !u.is_under_construction()
+                u.alive
+                    && u.owner == self.player
+                    && u.role == Role::Starport
+                    && !u.is_under_construction()
             });
             if self.frigate.is_none()
                 && !cargo.is_empty()
@@ -4041,9 +4118,9 @@ impl Game {
             }
             if *left <= 0.0 {
                 let unsent = std::mem::take(cargo);
-                self.money[0] += unsent
+                self.money[self.player] += unsent
                     .iter()
-                    .map(|role| role.cost(self.faction_of(0)))
+                    .map(|role| role.cost(self.faction_of(self.player)))
                     .sum::<i32>();
                 self.market.frigate = None;
             }
@@ -4064,9 +4141,9 @@ impl Game {
             .position(|u| u.alive && u.id == frigate.starport && u.owner == frigate.owner);
         let Some(starport) = starport else {
             let unsent = frigate.turn_back();
-            self.money[0] += unsent
+            self.money[self.player] += unsent
                 .iter()
-                .map(|role| role.cost(self.faction_of(0)))
+                .map(|role| role.cost(self.faction_of(self.player)))
                 .sum::<i32>();
             if frigate.fly(dt) {
                 self.frigate = Some(frigate);
@@ -4084,7 +4161,7 @@ impl Game {
                 self.next_unit_id += 1;
                 self.script_delivered.push(id);
             } else {
-                self.money[0] += role.cost(self.faction_of(0));
+                self.money[self.player] += role.cost(self.faction_of(self.player));
             }
         }
         if still_about {
@@ -4094,11 +4171,11 @@ impl Game {
 
     /// Whether the player has a building of this role that could be upgraded now.
     pub fn can_upgrade(&self, role: Role) -> bool {
-        role.upgrade_tech_level(self.faction_of(0)) <= self.tech()
+        role.upgrade_tech_level(self.faction_of(self.player)) <= self.tech()
             && self
                 .units
                 .iter()
-                .any(|u| u.owner == 0 && u.role == role && u.can_be_upgraded())
+                .any(|u| u.owner == self.player && u.role == role && u.can_be_upgraded())
     }
 
     /// How far along the upgrade of the player's building of this role is, from 0 to 1, if
@@ -4106,14 +4183,19 @@ impl Game {
     pub fn upgrade_progress(&self, role: Role) -> Option<f32> {
         self.units
             .iter()
-            .filter(|u| u.alive && u.owner == 0 && u.role == role)
+            .filter(|u| u.alive && u.owner == self.player && u.role == role)
             .find_map(|u| u.upgrading)
-            .map(|left| 1.0 - left / role.upgrade_seconds(self.faction_of(0)).max(0.001))
+            .map(|left| {
+                1.0 - left
+                    / role
+                        .upgrade_seconds(self.faction_of(self.player))
+                        .max(0.001)
+            })
     }
 
     /// The power the player's buildings make and use.
     pub fn player_power(&self) -> (i32, i32) {
-        units::power(&self.units, 0)
+        units::power(&self.units, self.player)
     }
 
     /// The share of the power the player's buildings make that is to spare, from 0 with none
@@ -4133,7 +4215,7 @@ impl Game {
         let terrain = battlefield::terrain(self.battle_map);
         for building in units::work_on_upgrades(&mut self.units, &mut self.money, dt) {
             let upgraded = self.units[building];
-            if upgraded.owner == 0 {
+            if upgraded.owner == self.player {
                 self.post_chat(format!("{} upgraded", upgraded.name()));
             }
             if upgraded.role == Role::Refinery {
@@ -4154,7 +4236,7 @@ impl Game {
     /// What the player's palace can fire, if they have one and superweapons are allowed. A
     /// captured palace brings the superweapon of the house that built it.
     pub fn superweapon(&self) -> Option<Superweapon> {
-        self.palace_of(0)
+        self.palace_of(self.player)
             .map(|i| self.units[i].role)
             .and_then(|role| match role {
                 Role::Palace(house) => Some(Superweapon::of(house)),
@@ -4198,9 +4280,9 @@ impl Game {
             *charge = Some(weapon.charge_seconds());
         }
         self.units[palace_index].charge_left = weapon.charge_seconds();
-        if owner == 0 {
+        if owner == self.player {
             self.announce(Speech::SuperweaponLaunched(weapon));
-        } else if units::are_enemies(&self.teams, 0, owner) {
+        } else if units::are_enemies(&self.teams, self.player, owner) {
             self.announce(Speech::SuperweaponIncoming(weapon));
         }
     }
@@ -4229,7 +4311,7 @@ impl Game {
             };
             self.recharges[owner] = Some(now);
             self.units[palace].charge_left = now;
-            if owner == 0 {
+            if owner == self.player {
                 if left > 0.0 && now <= 0.0 {
                     self.post_chat(format!("{} ready", weapon.name()));
                     self.announce(Speech::SuperweaponReady(weapon));
@@ -4390,7 +4472,7 @@ impl Game {
                         )
                     }
                 };
-                if owner == 0 {
+                if owner == self.player {
                     self.announce(speech);
                     let name = campaign::territory_name(from);
                     if let Some(text) = campaign::reinforcement_text(text, &name) {
@@ -4450,7 +4532,7 @@ impl Game {
     /// The time to the player's next reinforcements, as GAME.EXE writes it at the foot of the
     /// screen in a battle for a territory (0x4b7d00): minutes and seconds.
     pub fn reinforcement_timer_text(&self) -> Option<String> {
-        let due = self.reinforcements.first()?.next()?;
+        let due = self.reinforcements.get(self.player)?.next()?;
         let now = (self.battle_time * units::UPDATES_PER_SECOND) as i32;
         let seconds = (due - now).max(0) / units::UPDATES_PER_SECOND as i32;
         let left = format!("{}:{:02}", seconds / 60, seconds % 60);
@@ -4462,6 +4544,7 @@ impl Game {
     pub fn build_terms(&self, owner: usize) -> units::BuildTerms {
         owner
             .checked_sub(1)
+            .filter(|_| !self.teams.is_played(owner))
             .and_then(|i| self.strategies.get(i))
             .map_or(units::BuildTerms::NORMAL, |plan| plan.terms)
     }
@@ -4488,10 +4571,10 @@ impl Game {
                     self.script_side_of.push((id, side));
                 }
             }
-            if self.units[new].owner == 0 {
+            if self.units[new].owner == self.player {
                 self.post_chat(format!("{} ready", self.units[new].name()));
                 self.announce(Speech::UnitReady);
-            } else {
+            } else if !self.teams.is_played(self.units[new].owner) {
                 let owner = self.units[new].owner;
                 let rally = self
                     .strategies
@@ -4524,7 +4607,7 @@ impl Game {
             self.next_unit_id += 2;
             units::deliver_harvester(&mut self.units, terrain, (i, true), ids);
             self.script_delivered.push(ids.1);
-            if refinery.owner == 0 {
+            if refinery.owner == self.player {
                 self.post_chat("Harvester on its way".to_string());
             }
         }
@@ -4543,7 +4626,7 @@ impl Game {
             self.next_unit_id += 2;
             units::deliver_harvester(&mut self.units, terrain, (refinery, false), ids);
             self.script_delivered.push(ids.1);
-            if owner == 0 {
+            if owner == self.player {
                 self.post_chat("Harvester on its way".to_string());
             }
         }
@@ -4564,7 +4647,7 @@ impl Game {
                     role.name().to_string()
                 }
             };
-            if owner == 0 {
+            if owner == self.player {
                 self.post_chat(format!("Crate: {what}"));
             }
         }
@@ -4625,7 +4708,7 @@ impl Game {
     /// making one.
     #[cfg(test)]
     pub fn making_progress(&self, role: Role) -> Option<f32> {
-        self.making_progress_of(role, self.faction_of(0))
+        self.making_progress_of(role, self.faction_of(self.player))
     }
 
     /// How much of this role of this house the player's building has made so far.
@@ -4638,7 +4721,7 @@ impl Game {
         }
         self.units
             .iter()
-            .filter(|u| u.alive && u.owner == 0 && u.house == house)
+            .filter(|u| u.alive && u.owner == self.player && u.house == house)
             .find_map(|u| match u.making {
                 Some((making, left)) if making == role => {
                     Some(1.0 - left / role.build_seconds(house).max(0.001))
@@ -4651,7 +4734,7 @@ impl Game {
     /// the one its dimming already shows.
     #[cfg(test)]
     pub fn queue_badge(&self, role: Role) -> Option<usize> {
-        self.queue_badge_of(role, self.faction_of(0))
+        self.queue_badge_of(role, self.faction_of(self.player))
     }
 
     /// The number to show on the button of this role of this house.
@@ -4663,7 +4746,7 @@ impl Game {
         let orders: usize = self
             .units
             .iter()
-            .filter(|u| u.alive && u.owner == 0 && u.house == house)
+            .filter(|u| u.alive && u.owner == self.player && u.house == house)
             .map(|u| u.orders_for(role))
             .sum();
         let shown_by_dimming = usize::from(self.making_progress_of(role, house).is_some());
@@ -4757,7 +4840,8 @@ impl Game {
     /// Selects those of the player's wanted units that show on screen. If they are already
     /// selected, or none are on screen, selects them all across the map.
     fn select_among(&mut self, wanted: impl Fn(&Unit) -> bool) {
-        let wanted = |u: &Unit| u.is_selectable() && wanted(u);
+        let player = self.player;
+        let wanted = |u: &Unit| u.is_selectable(player) && wanted(u);
         let view = self.view();
         let (width, height) = (self.width, self.height);
         let on_screen = |u: &Unit| {
@@ -4798,7 +4882,8 @@ impl Game {
             return;
         }
         let group = &self.control_groups[number - 1];
-        let in_group = |u: &Unit| u.alive && u.is_selectable() && group.contains(&u.id);
+        let player = self.player;
+        let in_group = |u: &Unit| u.alive && u.is_selectable(player) && group.contains(&u.id);
         if !self.units.iter().any(in_group) {
             return;
         }
@@ -4811,7 +4896,7 @@ impl Game {
     /// Whether the player has what makes this: the building it is made in, or for a building a
     /// deployed MCV, and what else it needs standing.
     pub fn can_produce(&self, role: Role) -> bool {
-        self.can_produce_of(role, self.faction_of(0))
+        self.can_produce_of(role, self.faction_of(self.player))
     }
 
     /// Whether the player has a building of this house that can make this role now, with
@@ -4821,7 +4906,7 @@ impl Game {
             && self
                 .units
                 .iter()
-                .any(|u| u.owner == 0 && u.house == house && u.can_make(role))
+                .any(|u| u.owner == self.player && u.house == house && u.can_make(role))
             && role.needs().is_none_or(|needed| self.has_standing(needed))
     }
 
@@ -4839,9 +4924,9 @@ impl Game {
 
     /// Whether the player has a building of this role up and standing.
     fn has_standing(&self, role: Role) -> bool {
-        self.units
-            .iter()
-            .any(|u| u.owner == 0 && u.alive && u.role == role && !u.is_under_construction())
+        self.units.iter().any(|u| {
+            u.owner == self.player && u.alive && u.role == role && !u.is_under_construction()
+        })
     }
 
     /// The mini-houses the player is allied with: in a skirmish, as it was set up; otherwise
@@ -4863,7 +4948,8 @@ impl Game {
         match tab {
             BuildTab::Buildings => matches!(self.site, Site::Ready(_)),
             BuildTab::Vehicles => {
-                self.superweapon().is_some() && self.recharge(0).is_some_and(|left| left <= 0.0)
+                self.superweapon().is_some()
+                    && self.recharge(self.player).is_some_and(|left| left <= 0.0)
             }
             _ => false,
         }
@@ -4871,17 +4957,6 @@ impl Game {
 
     pub fn tab_enabled(&self, tab: BuildTab) -> bool {
         !self.menu(tab).is_empty()
-    }
-
-    /// Deploys the selected units that can, or packs them up, saying so if an MCV cannot deploy
-    /// where it stands.
-    fn toggle_deploy(&mut self) {
-        let terrain = battlefield::terrain(self.battle_map);
-        let before = self.deploy_states();
-        if units::toggle_deploy(&mut self.units, terrain) {
-            self.post_chat(CANNOT_DEPLOY.to_string());
-        }
-        self.answer_deploying(&before);
     }
 
     /// Whether each unit is deployed, and how far along an MCV is with it.
@@ -4897,7 +4972,7 @@ impl Game {
             .units
             .iter()
             .zip(before)
-            .filter(|(u, was)| u.owner == 0 && (u.deployed, u.deployment) != **was)
+            .filter(|(u, was)| u.owner == self.player && (u.deployed, u.deployment) != **was)
             .map(|(u, &(was_deployed, _))| (u, was_deployed))
             .collect();
         let Some(&(_, packing)) = changed.first() else {
@@ -4913,7 +4988,9 @@ impl Game {
         } else {
             Said::Deploying
         };
-        self.reply = Some((said, speakers));
+        if self.is_here() {
+            self.reply = Some((said, speakers));
+        }
     }
 
     /// Moves along the building on its way, while the player has a deployed MCV to build it and
@@ -4922,10 +4999,15 @@ impl Game {
         if let Site::Building(role, left) = self.site
             && self.can_produce(role)
         {
-            let dt = dt * units::work_pace(&self.units, 0);
-            let terms = self.build_terms(0);
-            let left =
-                units::work_and_pay((role, self.site_house), left, dt, &mut self.money[0], terms);
+            let dt = dt * units::work_pace(&self.units, self.player);
+            let terms = self.build_terms(self.player);
+            let left = units::work_and_pay(
+                (role, self.site_house),
+                left,
+                dt,
+                &mut self.money[self.player],
+                terms,
+            );
             self.site = if left > 0.0 {
                 Site::Building(role, left)
             } else if role == Role::Wall {
@@ -4951,10 +5033,10 @@ impl Game {
         };
         let terrain = battlefield::terrain(self.battle_map);
         if !units::cell_is_free(&self.units, terrain, (u, v)) {
-            self.money[0] += Role::Wall.cost(self.site_house);
+            self.money[self.player] += Role::Wall.cost(self.site_house);
             return;
         }
-        let side = (0, self.player_color());
+        let side = (self.player, self.player_color());
         let at = battlefield::grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
         let mut wall = units::new_building(terrain, at, Role::Wall, side, self.next_unit_id);
         wall.join_house(self.site_house);
@@ -4967,7 +5049,7 @@ impl Game {
     /// The color the player's side is drawn in.
     fn player_color(&self) -> TeamColor {
         self.stats_rows()
-            .first()
+            .get(self.player)
             .map_or(TeamColor::Blue, |row| row.color)
     }
 
@@ -4997,7 +5079,7 @@ impl Game {
         };
         self.can_produce(Role::Wall)
             && self.can_wall((u, v))
-            && units::is_near_building_of(&self.units, plot, 0)
+            && units::is_near_building_of(&self.units, plot, self.player)
     }
 
     /// The squares the wall being placed would take, from where it starts to the cursor, once
@@ -5023,9 +5105,8 @@ impl Game {
             return;
         }
         if let Some(route) = self.wall_route() {
-            self.wall_plan = route.into();
             self.wall_start = None;
-            self.site = Site::Building(Role::Wall, Role::Wall.build_seconds(self.site_house));
+            self.order(Order::Wall(self.site_house, route));
         }
     }
 
@@ -5050,11 +5131,7 @@ impl Game {
                 self.site = Site::Placing(role);
                 self.wall_start = None;
             }
-            Site::Idle => {
-                self.site_house = house;
-                self.site = Site::Building(role, role.build_seconds(house));
-                self.announce(Speech::ConstructionStarted);
-            }
+            Site::Idle => self.order(Order::Construct(role, house)),
             Site::Ready(ready) if ready == role => {
                 self.aiming_strike = false;
                 self.site = Site::Placing(role);
@@ -5084,7 +5161,7 @@ impl Game {
     /// Whether this building is done and waiting to be placed.
     #[cfg(test)]
     pub fn is_ready_to_place(&self, role: Role) -> bool {
-        self.is_ready_to_place_of(role, self.faction_of(0))
+        self.is_ready_to_place_of(role, self.faction_of(self.player))
     }
 
     /// Whether this building of this house is done and waiting to be placed.
@@ -5138,7 +5215,7 @@ impl Game {
         let at = self.view().land_at(terrain, x, y)?;
         Some((
             role,
-            role.plot_facing(self.faction_of(0), at, self.placing_facing),
+            role.plot_facing(self.faction_of(self.player), at, self.placing_facing),
         ))
     }
 
@@ -5152,8 +5229,9 @@ impl Game {
             return Vec::new();
         };
         let terrain = battlefield::terrain(self.battle_map);
-        let reachable = self.can_produce(role) && units::is_near_building_of(&self.units, plot, 0);
-        role.plan_squares(self.faction_of(0), plot, self.placing_facing)
+        let reachable =
+            self.can_produce(role) && units::is_near_building_of(&self.units, plot, self.player);
+        role.plan_squares(self.faction_of(self.player), plot, self.placing_facing)
             .map(|(u, v)| {
                 let (x, z) = battlefield::grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
                 let can = reachable
@@ -5161,7 +5239,12 @@ impl Game {
                     && self.sight_at(x, z) != Sight::Unexplored;
                 let square = if !can {
                     PlaceSquare::Blocked
-                } else if role.is_exit(self.faction_of(0), plot, self.placing_facing, (u, v)) {
+                } else if role.is_exit(
+                    self.faction_of(self.player),
+                    plot,
+                    self.placing_facing,
+                    (u, v),
+                ) {
                     PlaceSquare::Exit
                 } else {
                     PlaceSquare::Free
@@ -5199,17 +5282,34 @@ impl Game {
     /// The building about to be placed, on its squares, and whether it can go there.
     pub fn placing_preview(&self) -> Option<(Unit, bool)> {
         let (role, plot) = self.placing_plot()?;
-        let terrain = battlefield::terrain(self.battle_map);
-        let side = (0, self.stats_rows().first()?.color);
-        let mut building =
-            units::new_building(terrain, plot.center(), role, side, self.next_unit_id);
-        building.join_house(self.site_house);
-        building.facing = self.placing_facing;
         let can = self
             .placing_squares()
             .iter()
             .all(|&(_, square)| square != PlaceSquare::Blocked);
-        Some((building, can))
+        Some((self.building_on(role, plot, self.placing_facing), can))
+    }
+
+    /// The player's building ready to be placed, on these squares.
+    fn building_on(&self, role: Role, plot: units::Plot, facing: Facing) -> Unit {
+        let terrain = battlefield::terrain(self.battle_map);
+        let side = (self.player, self.player_color());
+        let mut building =
+            units::new_building(terrain, plot.center(), role, side, self.next_unit_id);
+        building.join_house(self.site_house);
+        building.facing = facing;
+        building
+    }
+
+    /// Whether a building of the player's can go up on these squares, whatever they have seen.
+    fn fits(&self, role: Role, plot: units::Plot, facing: Facing) -> bool {
+        let terrain = battlefield::terrain(self.battle_map);
+        let house = self.faction_of(self.player);
+        self.can_produce(role)
+            && role.plot_facing(house, plot.center(), facing) == plot
+            && units::is_near_building_of(&self.units, plot, self.player)
+            && role
+                .plan_squares(house, plot, facing)
+                .all(|cell| units::cell_is_free(&self.units, terrain, cell))
     }
 
     /// A second click on one of the player's buildings that make units, soon after the first,
@@ -5222,9 +5322,8 @@ impl Game {
             .is_some_and(|(id, at)| id == unit.id && now - at <= DOUBLE_CLICK_SECONDS);
         self.last_pick = Some((unit.id, now));
         let makes = unit.role.makes_units() && unit.kind.is_building();
-        if twice && makes && unit.owner == 0 && !unit.primary {
-            units::make_primary(&mut self.units, picked);
-            self.post_chat(format!("{} is now primary", unit.name()));
+        if twice && makes && unit.owner == self.player && !unit.primary {
+            self.order(Order::Primary(unit.id));
         }
     }
 
@@ -5252,14 +5351,17 @@ impl Game {
                 let unmade = |u: &Unit| {
                     let mut upgraded = *u;
                     upgraded.upgrades = 1;
-                    u.owner == 0 && !u.can_make(role) && upgraded.can_make(role)
+                    u.owner == self.player && !u.can_make(role) && upgraded.can_make(role)
                 };
                 if role.needs_upgraded_maker() && self.units.iter().any(unmade) {
                     return "Needs an upgrade";
                 }
                 match role.made_in().or_else(|| {
-                    role.needs()
-                        .filter(|_| self.units.iter().any(|u| u.owner == 0 && u.can_make(role)))
+                    role.needs().filter(|_| {
+                        self.units
+                            .iter()
+                            .any(|u| u.owner == self.player && u.can_make(role))
+                    })
                 }) {
                     Some(Role::Windtrap) => "Needs a Windtrap",
                     Some(Role::Barracks) => "Needs a Barracks",
@@ -5372,7 +5474,7 @@ impl Game {
     /// The player's building under the cursor, finished or not, that a click would sell.
     fn sellable_under_cursor(&self) -> Option<usize> {
         self.unit_under_cursor()
-            .filter(|&i| self.units[i].owner == 0 && self.units[i].kind.is_building())
+            .filter(|&i| self.units[i].owner == self.player && self.units[i].kind.is_building())
     }
 
     /// Puts a button's click mode on, or off if it is on.
@@ -5405,11 +5507,7 @@ impl Game {
     fn retreat(&mut self) {
         if self.retreat_armed > 0.0 {
             self.retreat_armed = 0.0;
-            self.outcome = Some(Outcome::Defeat);
-            self.announce(Speech::Retreat);
-            self.key_paused = false;
-            self.aiming_strike = false;
-            self.outcome_elapsed = 0.0;
+            self.order(Order::Retreat);
         } else {
             self.retreat_armed = RETREAT_CONFIRM_SECONDS;
             self.post_chat("Retreat all units from the map? Click again to retreat".to_string());
@@ -5420,8 +5518,7 @@ impl Game {
     /// being mended if it is hurt, or stops.
     fn click_repair(&mut self) {
         if let Some(building) = self.sellable_under_cursor() {
-            let unit = &mut self.units[building];
-            unit.repairing = !unit.repairing && unit.health < unit.max_health();
+            self.order(Order::Repair(self.units[building].id));
         }
     }
 
@@ -5433,30 +5530,40 @@ impl Game {
             return;
         };
         let ids: Vec<u32> = self
-            .units
+            .selected_units()
             .iter()
-            .filter(|u| u.selected && u.owner == 0 && !u.kind.is_building())
+            .filter(|u| !u.kind.is_building())
             .map(|u| u.id)
             .collect();
-        if ids.is_empty() {
-            return;
+        if !ids.is_empty() {
+            if !self.routes.iter().any(|route| route.ids == ids) {
+                self.answer(Said::Moving);
+            }
+            self.order(Order::Waypoint(ids, point));
         }
+    }
+
+    /// Adds a waypoint to these units' route, or sends them to it as the first of a new one.
+    fn add_waypoint(&mut self, ids: Vec<u32>, point: (f32, f32)) {
         match self.routes.iter_mut().find(|route| route.ids == ids) {
             Some(route) => {
                 route.ahead.push_back(point);
-                self.speeches.push(Speech::WaypointAdded);
+                if self.is_here() {
+                    self.speeches.push(Speech::WaypointAdded);
+                }
             }
             None => {
                 // Whoever of them was on another route leaves it.
                 self.leave_routes(&ids);
                 let terrain = battlefield::terrain(self.battle_map);
-                units::order_move(&mut self.units, point, terrain, &self.teams);
+                self.with_chosen(&ids, |game| {
+                    units::order_move(&mut game.units, point, terrain, &game.teams);
+                });
                 self.routes.push(Route {
                     ids,
                     ahead: std::collections::VecDeque::new(),
                 });
                 self.announce(Speech::WaypointPlaced);
-                self.answer(Said::Moving);
             }
         }
     }
@@ -5484,14 +5591,9 @@ impl Game {
                 continue;
             };
             // Sent as a click with only them selected would send them.
-            let selected: Vec<bool> = self.units.iter().map(|u| u.selected).collect();
-            for unit in &mut self.units {
-                unit.selected = on_route(unit);
-            }
-            units::order_move(&mut self.units, next, terrain, &self.teams);
-            for (unit, was) in self.units.iter_mut().zip(selected) {
-                unit.selected = was;
-            }
+            self.with_chosen(&ids, |game| {
+                units::order_move(&mut game.units, next, terrain, &game.teams);
+            });
         }
         self.routes.retain(|route| {
             !route.ids.is_empty()
@@ -5519,7 +5621,7 @@ impl Game {
     fn sell(&mut self, building: usize) {
         let sold = self.units.remove(building);
         let money = sold.role.cost(sold.house) / 2;
-        self.money[0] += money;
+        self.money[self.player] += money;
         self.post_chat(format!("{} sold: ${money}", sold.role.name()));
         self.announce(Speech::BuildingSold);
     }
@@ -5529,15 +5631,18 @@ impl Game {
         if !self.can_order_attack_here() {
             return None;
         }
-        // An MCV on the lower ground cannot deploy there, so it offers no deploy cursor.
-        let terrain = battlefield::terrain(self.battle_map);
         self.unit_under_cursor().filter(|&unit| {
             let unit = &self.units[unit];
-            unit.selected
-                && unit.role.can_deploy()
-                && !unit.yard_is_changing()
-                && units::can_deploy_here(unit, terrain)
+            unit.selected && self.can_switch_deployed(unit)
         })
+    }
+
+    /// Whether a unit could deploy where it is, or pack up: an MCV on the lower ground cannot,
+    /// so it offers no deploy cursor.
+    fn can_switch_deployed(&self, unit: &Unit) -> bool {
+        unit.role.can_deploy()
+            && !unit.yard_is_changing()
+            && units::can_deploy_here(unit, battlefield::terrain(self.battle_map))
     }
 
     /// The APC under the cursor that a click would send the selected soldiers into.
@@ -5659,12 +5764,12 @@ impl Game {
             self.selection_anchor = None;
             return;
         }
-        if let Some((mut building, true)) = self.placing_preview() {
-            building.start_construction();
-            self.script_constructed.push(building.id);
-            self.units.push(building);
-            self.next_unit_id += 1;
-            self.site = Site::Idle;
+        if let Some((role, plot)) = self.placing_plot()
+            && let Some((_, true)) = self.placing_preview()
+        {
+            // Ready, and not being placed any more, until the order is carried out.
+            self.site = Site::Ready(role);
+            self.order(Order::Place(role, plot, self.placing_facing));
             self.selection_anchor = None;
             return;
         }
@@ -5676,7 +5781,7 @@ impl Game {
         if self.click_mode == Some(ClickMode::Sell) {
             // It stays down for the next sale until it is let go.
             if let Some(building) = self.sellable_under_cursor() {
-                self.sell(building);
+                self.order(Order::Sell(self.units[building].id));
             }
             self.selection_anchor = None;
             return;
@@ -5705,8 +5810,7 @@ impl Game {
         if self.aiming_strike {
             let target = self.land_under_cursor();
             if let (Some(_), Some(at)) = (self.superweapon(), target) {
-                // Its palace opens to let it out, as the model's runs of moving have it.
-                self.fire_superweapon(0, at);
+                self.order(Order::Strike(at));
                 self.aiming_strike = false;
             }
             self.selection_anchor = None;
@@ -5724,33 +5828,27 @@ impl Game {
         } else if self.selection_is_held() && self.unit_under_cursor().is_none() {
             // A yard putting itself together or folding up is told nothing meanwhile.
         } else if let Some(order) = self.forced_order_under_cursor() {
-            match order {
-                AttackOrder::Unit(unit) => {
-                    units::order_force_attack(&mut self.units, unit, &self.teams)
-                }
-                AttackOrder::Place(place) => units::order_attack_place(&mut self.units, place),
-            }
+            self.order(match order {
+                AttackOrder::Unit(unit) => Order::ForceAttack(self.chosen(), self.units[unit].id),
+                AttackOrder::Place(place) => Order::AttackPlace(self.chosen(), place),
+            });
             self.answer(Said::Attacking);
         } else if let Some(chosen) = self.attackable_under_cursor() {
-            units::order_attack(&mut self.units, chosen, &self.teams);
+            self.order(Order::Attack(self.chosen(), self.units[chosen].id));
             self.answer(Said::Attacking);
         } else if let Some(apc) = self.boardable_under_cursor().filter(|_| !adding) {
-            units::order_board(&mut self.units, apc);
+            self.order(Order::Board(self.chosen(), self.units[apc].id));
         } else if let Some(apc) = self.unloadable_under_cursor().filter(|_| !adding) {
-            let terrain = battlefield::terrain(self.battle_map);
-            units::unload(&mut self.units, terrain, apc);
+            self.order(Order::Unload(self.units[apc].id));
         } else if let Some(unit) = self.deployable_under_cursor().filter(|_| !adding) {
             // So two clicks on one that is not selected yet select it, then switch it.
-            let before = self.deploy_states();
-            units::start_deploying(&mut self.units[unit]);
-            self.answer_deploying(&before);
+            self.order(Order::Deploy(self.units[unit].id));
         } else if let Some(pad) = self.pad_under_cursor().filter(|_| !adding) {
-            units::order_land(&mut self.units, pad);
+            self.order(Order::Land(self.chosen(), self.units[pad].id));
         } else if let Some(refinery) = self.refinery_under_cursor().filter(|_| !adding) {
-            units::order_dump(&mut self.units, refinery);
+            self.order(Order::Dump(self.chosen(), self.units[refinery].id));
         } else if let Some(sand) = self.harvest_here().filter(|_| !adding) {
-            let terrain = battlefield::terrain(self.battle_map);
-            units::order_harvest(&mut self.units, sand, terrain, &self.teams);
+            self.order(Order::Harvest(self.chosen(), sand));
             self.answer(Said::Moving);
         } else if let Some(picked) = self.unit_under_cursor() {
             // A building, tower or not, is always picked on its own.
@@ -5763,29 +5861,12 @@ impl Game {
         } else if adding {
             // Nothing picked, nothing to add.
         } else if let Some(target) = self.land_under_cursor() {
-            let terrain = battlefield::terrain(self.battle_map);
-            // Sent somewhere else, they leave the route and the post they were on.
-            let sent: Vec<u32> = self
-                .units
-                .iter()
-                .filter(|u| u.selected)
-                .map(|u| u.id)
-                .collect();
-            self.leave_routes(&sent);
-            for unit in self.units.iter_mut().filter(|u| u.selected) {
-                unit.guard = None;
-            }
-            if self.click_mode == Some(ClickMode::March) {
-                units::order_march(&mut self.units, target, terrain, &self.teams);
-            } else {
-                units::order_move(&mut self.units, target, terrain, &self.teams);
-            }
-            // With Control held, a carryall takes what it holds there and keeps hold of it.
-            if self.control_held {
-                units::keep_hold(&mut self.units);
-            }
-            units::set_gathering(&mut self.units, target);
-            units::pack_up_and_go(&mut self.units, target);
+            self.order(Order::Go {
+                units: self.chosen(),
+                to: target,
+                marching: self.click_mode == Some(ClickMode::March),
+                holding: self.control_held,
+            });
             self.answer(Said::Moving);
         }
         if self.click_mode == Some(ClickMode::March) {
@@ -5796,7 +5877,8 @@ impl Game {
 
     /// The nearest of the player's units to the cursor, within reach of a click.
     fn unit_under_cursor(&self) -> Option<usize> {
-        self.unit_near_cursor(Unit::is_selectable).map(|(i, _)| i)
+        self.unit_near_cursor(|u| u.is_selectable(self.player))
+            .map(|(i, _)| i)
     }
 
     /// The wanted unit the cursor picks, and how far its middle is. What has its middle within reach comes first, then a machine or a
@@ -5877,7 +5959,7 @@ impl Game {
     }
 
     pub fn player_money(&self) -> i32 {
-        self.money[0]
+        self.money[self.player]
     }
 
     /// Posts a message, scrolling out the oldest if the chat is full.
@@ -5893,6 +5975,9 @@ impl Game {
     }
 
     fn post_chat(&mut self, text: String) {
+        if !self.is_here() {
+            return;
+        }
         self.chat.push(ChatLine {
             text,
             posted_at: self.battle_time,
@@ -5962,7 +6047,7 @@ impl Game {
                     faction: self.faction,
                     color,
                     allies: [Ally::None; 2],
-                    money: self.player_money(),
+                    money: self.money[0],
                 },
                 StatsRow {
                     name: "Enemy".to_string(),
@@ -5978,7 +6063,7 @@ impl Game {
             faction: Some(setup.faction),
             color: setup.color,
             allies: setup.allies,
-            money: self.player_money(),
+            money: self.money[0],
         }];
         for (i, opponent) in setup.opponents[..setup.ai_players as usize]
             .iter()
@@ -6051,7 +6136,7 @@ impl Game {
             }
             // Whoever it has on board dies with it.
             let aboard = unit.passengers.iter().flatten().count() as i32;
-            if unit.owner == 0 {
+            if unit.owner == self.player {
                 self.lost.count(unit);
                 self.lost.infantry += aboard;
                 if unit.role.counts_for_stats() {
@@ -6062,7 +6147,7 @@ impl Game {
                         Speech::UnitLost
                     });
                 }
-            } else if units::are_enemies(&self.teams, 0, unit.owner) {
+            } else if units::are_enemies(&self.teams, self.player, unit.owner) {
                 self.killed.count(unit);
                 self.killed.infantry += aboard;
             }
@@ -6123,8 +6208,9 @@ impl Game {
                 .iter()
                 .filter(|u| u.role.counts_for_losing() && !u.is_replica())
         };
-        let player_left = standing().any(|u| u.owner == 0);
-        let enemies_left = standing().any(|u| units::are_enemies(&self.teams, 0, u.owner));
+        let player_left = standing().any(|u| u.owner == self.player);
+        let enemies_left =
+            standing().any(|u| units::are_enemies(&self.teams, self.player, u.owner));
         if !player_left {
             self.decide(Outcome::Defeat);
         } else if !enemies_left {
@@ -6139,9 +6225,9 @@ impl Game {
         }
         self.outcome = Some(outcome);
         // The side that has won cheers: the player's on a victory, their enemies' on a defeat.
-        let teams = &self.teams;
+        let (teams, player) = (&self.teams, self.player);
         units::cheer(&mut self.units, |owner| {
-            let enemy = units::are_enemies(teams, 0, owner);
+            let enemy = units::are_enemies(teams, player, owner);
             owner < teams.len() && enemy == (outcome == Outcome::Defeat)
         });
         self.announce(match outcome {
@@ -6426,7 +6512,7 @@ impl Game {
         self.start_battle(map, Some(house), BattleKind::Campaign);
         // The first mission's script gives the player what they start with, 10 000 credits.
         if mission == Mission::Start {
-            self.money[0] = 0;
+            self.money[self.player] = 0;
             if let Some(lines) = campaign::start_script(house) {
                 self.start_script(lines);
             }
@@ -6567,7 +6653,7 @@ impl Game {
         script.run(self);
         self.script = Some(script);
         units::join_walls(&mut self.units);
-        if let Some(&Unit { x, z, .. }) = self.units.iter().find(|u| u.owner == 0) {
+        if let Some(&Unit { x, z, .. }) = self.units.iter().find(|u| u.owner == self.player) {
             self.home = (x, z);
             self.camera.look_at(x, z);
         }
@@ -6895,7 +6981,7 @@ impl Game {
         self.aiming_strike = false;
         self.click_mode = None;
         self.routes.clear();
-        self.market = Market::open(self.faction_of(0), self.start_random);
+        self.market = Market::open(self.faction_of(self.player), self.start_random);
         self.frigate = None;
         self.speeches.clear();
         self.last_said.clear();
@@ -7206,15 +7292,15 @@ impl Game {
                 self.console.lines.extend(help);
                 return;
             }
-            ["add", name] => vec![self.ask_to_put(name, 0)],
+            ["add", name] => vec![self.ask_to_put(name, self.player)],
             ["add", name, side] => match side.parse() {
                 Ok(side) => vec![self.ask_to_put(name, side)],
                 Err(_) => vec![format!("{side} is not a side's number")],
             },
             ["info"] => self.selected_info(),
-            ["money"] => vec![self.give_money(None, 0)],
+            ["money"] => vec![self.give_money(None, self.player)],
             ["money", credits] => match credits.parse() {
-                Ok(credits) => vec![self.give_money(Some(credits), 0)],
+                Ok(credits) => vec![self.give_money(Some(credits), self.player)],
                 Err(_) => vec![format!("{credits} is not a number of credits")],
             },
             ["money", credits, side] => match (credits.parse(), side.parse()) {
@@ -7643,6 +7729,316 @@ impl Game {
         });
     }
 
+    /// Whether who is being seen to is the person at this machine, whom alone things are told.
+    fn is_here(&self) -> bool {
+        self.player == self.here
+    }
+
+    /// Sees to another person from now on: `player` is their owner, and what `Seat` holds is
+    /// theirs. Whether a person plays that owner.
+    fn sit(&mut self, owner: usize) -> bool {
+        if owner == self.player {
+            return true;
+        }
+        let Some(at) = self.seats.iter().position(|&(of, _)| of == owner) else {
+            return false;
+        };
+        let (of, seat) = &mut self.seats[at];
+        *of = std::mem::replace(&mut self.player, owner);
+        std::mem::swap(&mut self.site, &mut seat.site);
+        std::mem::swap(&mut self.site_house, &mut seat.site_house);
+        std::mem::swap(&mut self.wall_plan, &mut seat.wall_plan);
+        std::mem::swap(&mut self.market, &mut seat.market);
+        std::mem::swap(&mut self.frigate, &mut seat.frigate);
+        std::mem::swap(&mut self.routes, &mut seat.routes);
+        true
+    }
+
+    /// Does something for each person who plays, in the same order whoever is at this machine.
+    fn for_each_person(&mut self, mut work: impl FnMut(&mut Self)) {
+        for owner in self.teams.people().to_vec() {
+            if self.sit(owner) {
+                work(self);
+            }
+        }
+        self.sit(self.here);
+    }
+
+    /// The starports' frigates about, everyone's.
+    pub fn frigates(&self) -> impl Iterator<Item = &units::Frigate> {
+        let others = self.seats.iter().map(|(_, seat)| &seat.frigate);
+        std::iter::once(&self.frigate).chain(others).flatten()
+    }
+
+    /// Gives an order of the person's at this machine.
+    fn order(&mut self, order: Order) {
+        self.obey(self.player, order);
+    }
+
+    /// The ids of what is selected, for an order to them.
+    fn chosen(&self) -> Vec<u32> {
+        self.selected_units().iter().map(|u| u.id).collect()
+    }
+
+    /// Does something with these units of the player's selected and nothing else, as the
+    /// units' orders are given to what is. What was selected is again, but what let go of it.
+    fn with_chosen(&mut self, ids: &[u32], order: impl FnOnce(&mut Self)) {
+        let was: Vec<u32> = self
+            .units
+            .iter()
+            .filter(|u| u.selected)
+            .map(|u| u.id)
+            .collect();
+        for unit in &mut self.units {
+            unit.selected = unit.owner == self.player && ids.contains(&unit.id);
+        }
+        order(self);
+        let is_here = self.is_here();
+        for unit in &mut self.units {
+            let (was, chosen) = (was.contains(&unit.id), ids.contains(&unit.id));
+            unit.selected = match (was, chosen) {
+                _ if !is_here => was,
+                (true, true) => unit.selected,
+                (true, false) => true,
+                (false, true) => false,
+                // Come of the order, as a soldier let out may be.
+                (false, false) => unit.selected,
+            };
+        }
+    }
+
+    /// Where a living thing of this id is among the units.
+    fn index_of(&self, id: u32) -> Option<usize> {
+        self.units.iter().position(|u| u.id == id && u.alive)
+    }
+
+    /// Where a building of the player's of this id is among the units.
+    fn own_building(&self, id: u32) -> Option<usize> {
+        self.index_of(id)
+            .filter(|&i| self.units[i].owner == self.player && self.units[i].kind.is_building())
+    }
+
+    /// Carries out an order of the person who plays this owner.
+    fn obey(&mut self, owner: usize, order: Order) {
+        if !self.sit(owner) {
+            return;
+        }
+        self.carry_out(order);
+        self.sit(self.here);
+    }
+
+    fn carry_out(&mut self, order: Order) {
+        let terrain = battlefield::terrain(self.battle_map);
+        match order {
+            Order::Go {
+                units,
+                to,
+                marching,
+                holding,
+            } => self.with_chosen(&units, |game| {
+                // Sent somewhere else, they leave the route and the post they were on.
+                game.leave_routes(&units);
+                for unit in game.units.iter_mut().filter(|u| u.selected) {
+                    unit.guard = None;
+                }
+                if marching {
+                    units::order_march(&mut game.units, to, terrain, &game.teams);
+                } else {
+                    units::order_move(&mut game.units, to, terrain, &game.teams);
+                }
+                // With Control held, a carryall takes what it holds there and keeps hold of it.
+                if holding {
+                    units::keep_hold(&mut game.units);
+                }
+                units::set_gathering(&mut game.units, to);
+                units::pack_up_and_go(&mut game.units, to);
+            }),
+            Order::Attack(units, at) => self.with_chosen(&units, |game| {
+                if let Some(at) = game.index_of(at) {
+                    units::order_attack(&mut game.units, at, &game.teams);
+                }
+            }),
+            Order::ForceAttack(units, at) => self.with_chosen(&units, |game| {
+                if let Some(at) = game.index_of(at) {
+                    units::order_force_attack(&mut game.units, at, &game.teams);
+                }
+            }),
+            Order::AttackPlace(units, at) => self.with_chosen(&units, |game| {
+                units::order_attack_place(&mut game.units, at);
+            }),
+            Order::Board(units, apc) => self.with_chosen(&units, |game| {
+                if let Some(apc) = game.index_of(apc) {
+                    units::order_board(&mut game.units, apc);
+                }
+            }),
+            Order::Unload(apc) => self.with_chosen(&[apc], |game| {
+                if let Some(apc) = game.index_of(apc).filter(|&apc| game.units[apc].selected) {
+                    units::unload(&mut game.units, terrain, apc);
+                }
+            }),
+            Order::ToggleDeploy(units) => self.with_chosen(&units, |game| {
+                let before = game.deploy_states();
+                if units::toggle_deploy(&mut game.units, terrain) {
+                    game.post_chat(CANNOT_DEPLOY.to_string());
+                }
+                game.answer_deploying(&before);
+            }),
+            Order::Deploy(id) => {
+                let before = self.deploy_states();
+                if let Some(index) = self.index_of(id).filter(|&index| {
+                    let unit = &self.units[index];
+                    unit.owner == self.player && self.can_switch_deployed(unit)
+                }) {
+                    units::start_deploying(&mut self.units[index]);
+                }
+                self.answer_deploying(&before);
+            }
+            Order::Land(units, pad) => self.with_chosen(&units, |game| {
+                if let Some(pad) = game.index_of(pad) {
+                    units::order_land(&mut game.units, pad);
+                }
+            }),
+            Order::Dump(units, refinery) => self.with_chosen(&units, |game| {
+                if let Some(refinery) = game.index_of(refinery) {
+                    units::order_dump(&mut game.units, refinery);
+                }
+            }),
+            Order::Harvest(units, at) => self.with_chosen(&units, |game| {
+                units::order_harvest(&mut game.units, at, terrain, &game.teams);
+            }),
+            Order::Stop(units) => self.with_chosen(&units, |game| {
+                units::order_stop(&mut game.units);
+            }),
+            Order::Home(units, home) => self.with_chosen(&units, |game| {
+                units::order_home(&mut game.units, home, terrain, &game.teams);
+            }),
+            Order::Guard(units) => self.with_chosen(&units, |game| {
+                units::toggle_guard(&mut game.units);
+                let on = game.hud_small_lit(GUARD_BUTTON);
+                game.announce(if on {
+                    Speech::GuardOn
+                } else {
+                    Speech::GuardOff
+                });
+            }),
+            Order::Waypoint(units, at) => self.add_waypoint(units, at),
+            Order::Primary(id) => {
+                if let Some(building) = self.own_building(id) {
+                    units::make_primary(&mut self.units, building);
+                    self.post_chat(format!("{} is now primary", self.units[building].name()));
+                }
+            }
+            Order::Repair(id) => {
+                if let Some(building) = self.own_building(id) {
+                    let unit = &mut self.units[building];
+                    unit.repairing = !unit.repairing && unit.health < unit.max_health();
+                }
+            }
+            Order::Sell(id) => {
+                if let Some(building) = self.own_building(id) {
+                    self.sell(building);
+                }
+            }
+            Order::Make(role, house) => {
+                if units::start_making(&mut self.units, role, self.player, Some(house)) {
+                    self.announce(if role.kind() == UnitKind::Infantry {
+                        Speech::Training
+                    } else {
+                        Speech::Building
+                    });
+                }
+            }
+            Order::Upgrade(role) => {
+                // Paid for while it goes on, as what is made is.
+                if units::start_upgrade(&mut self.units, self.player, role) {
+                    self.announce(Speech::Upgrading);
+                }
+            }
+            Order::CallOff(role, house) => self.call_off(role, house),
+            Order::CallOffUpgrade(role) => {
+                let money = &mut self.money[self.player];
+                units::cancel_upgrade(&mut self.units, self.player, role, money);
+            }
+            Order::Construct(role, house) => {
+                if self.site == Site::Idle && role != Role::Wall && self.can_produce_of(role, house)
+                {
+                    self.site_house = house;
+                    self.site = Site::Building(role, role.build_seconds(house));
+                    self.announce(Speech::ConstructionStarted);
+                }
+            }
+            Order::Place(role, plot, facing) => {
+                if self.is_ready_to_place_of(role, self.site_house) && self.fits(role, plot, facing)
+                {
+                    let mut building = self.building_on(role, plot, facing);
+                    building.start_construction();
+                    self.script_constructed.push(building.id);
+                    self.units.push(building);
+                    self.next_unit_id += 1;
+                    self.site = Site::Idle;
+                }
+            }
+            Order::Wall(house, route) => {
+                if matches!(self.site, Site::Idle | Site::Placing(Role::Wall)) && !route.is_empty()
+                {
+                    self.site_house = house;
+                    self.wall_plan = route.into();
+                    self.site = Site::Building(Role::Wall, Role::Wall.build_seconds(house));
+                }
+            }
+            Order::Purchase(roles) => {
+                let wanted = std::mem::take(&mut self.market.order);
+                for role in roles {
+                    self.market.add(role);
+                }
+                if self.market.purchase(&mut self.money[self.player]) {
+                    self.post_chat("Starport order placed".to_string());
+                } else {
+                    self.market.order = wanted;
+                }
+            }
+            Order::Strike(at) => {
+                // Its palace opens to let it out, as the model's runs of moving have it. All
+                // who are struck hear of it, so it is told as to the one at this machine.
+                let owner = self.player;
+                self.sit(self.here);
+                if self.recharge(owner) == Some(0.0) {
+                    self.fire_superweapon(owner, at);
+                }
+            }
+            Order::Retreat => {
+                self.outcome = Some(Outcome::Defeat);
+                self.announce(Speech::Retreat);
+                self.key_paused = false;
+                self.aiming_strike = false;
+                self.outcome_elapsed = 0.0;
+            }
+        }
+    }
+
+    /// Calls off one of those of a role of a house being made or waiting, or the building of
+    /// it on its way. What was paid for it so far comes back.
+    fn call_off(&mut self, role: Role, house: Faction) {
+        if self.site_of(role) && self.site_house == house {
+            self.money[self.player] += match self.site {
+                Site::Building(_, left) => {
+                    units::paid_for(role, house, left, self.build_terms(self.player))
+                }
+                // Nothing is paid for a wall until it is placed.
+                _ if role == Role::Wall => 0,
+                _ => role.cost(house),
+            };
+            self.site = Site::Idle;
+            if role == Role::Wall {
+                self.wall_plan.clear();
+            }
+        } else {
+            let maker = (self.player, Some(house));
+            let money = &mut self.money[self.player];
+            units::cancel_making(&mut self.units, role, maker, money);
+        }
+    }
+
     fn advance_world(&mut self, dt: f32) {
         let terrain = battlefield::terrain(self.battle_map);
         self.keep_teams_abreast();
@@ -7729,12 +8125,14 @@ impl Game {
                 units::settle_power(&mut self.units);
                 self.listen_to_the_base();
                 units::work_on_repairs(&mut self.units, &mut self.money, dt);
-                self.run_market(dt);
-                self.follow_routes();
+                self.for_each_person(|game| {
+                    game.run_market(dt);
+                    game.follow_routes();
+                });
                 self.retreat_armed = (self.retreat_armed - dt).max(0.0);
                 self.work_on_making(dt);
                 self.work_on_upgrades(dt);
-                self.work_on_site(dt);
+                self.for_each_person(|game| game.work_on_site(dt));
                 self.deliver_harvesters(dt);
                 self.drop_crates(dt);
             }
@@ -7886,6 +8284,9 @@ impl Game {
     /// Has this said out loud, unless it was said only a moment ago.
     /// Whether it was said, not having been just now.
     fn announce(&mut self, speech: Speech) -> bool {
+        if !self.is_here() {
+            return false;
+        }
         let now = self.battle_time;
         let recent = self
             .last_said
@@ -7908,7 +8309,7 @@ impl Game {
                     self.announce(Speech::WormSign);
                     mission::Battle::raise_radar_alert(self, at);
                 }
-                units::WormNews::Ate(0, at) => {
+                units::WormNews::Ate(owner, at) if owner == self.player => {
                     self.announce(Speech::WormAttack);
                     mission::Battle::raise_radar_alert(self, at);
                 }
@@ -7922,7 +8323,11 @@ impl Game {
     fn listen_to_the_base(&mut self) {
         let mut attacked = (false, false);
         let mut finished = false;
-        for unit in self.units.iter().filter(|u| u.owner == 0 && u.alive) {
+        for unit in self
+            .units
+            .iter()
+            .filter(|u| u.owner == self.player && u.alive)
+        {
             let Some(&before) = self.health_seen.get(&unit.id) else {
                 continue;
             };
@@ -7937,13 +8342,13 @@ impl Game {
         let built: Vec<u32> = self
             .units
             .iter()
-            .filter(|u| u.owner == 0 && u.kind.is_building() && u.is_under_construction())
+            .filter(|u| u.owner == self.player && u.kind.is_building() && u.is_under_construction())
             .map(|u| u.id)
             .collect();
         for unit in self
             .units
             .iter()
-            .filter(|u| u.owner == 0 && u.kind.is_building())
+            .filter(|u| u.owner == self.player && u.kind.is_building())
         {
             let was_going_up = self.health_seen.get(&unit.id).is_some()
                 && self.constructing_seen.contains(&unit.id);
@@ -7955,7 +8360,7 @@ impl Game {
         self.health_seen = self
             .units
             .iter()
-            .filter(|u| u.owner == 0 && u.alive)
+            .filter(|u| u.owner == self.player && u.alive)
             .map(|u| (u.id, u.health))
             .collect();
         if attacked.0 {
@@ -7970,7 +8375,7 @@ impl Game {
         }
         // The power gauge takes the side's level as the battle starts, and plays PowerDown as
         // it drops below powered, PowerUp as it comes back (0x4cfcb6).
-        let short = !units::is_powered(&self.units, 0);
+        let short = !units::is_powered(&self.units, self.player);
         match self.was_short_of_power {
             Some(false) if short => {
                 self.ui_sounds.push(POWER_DOWN);
@@ -8047,31 +8452,16 @@ impl Game {
                     && let Some(Action::BuildCell(cell)) = self.hovered()
                 {
                     // On a build button it calls off one of those, and the selection stands.
-                    // What was paid for it so far comes back.
-                    if let Some(Entry::Upgrade(role)) = self.build_entry(self.build_tab, cell) {
-                        units::cancel_upgrade(&mut self.units, 0, role, &mut self.money[0]);
-                    }
-                    if let Some(Entry::Order(role)) = self.build_entry(self.build_tab, cell) {
-                        self.market.take_off(role);
+                    match self.build_entry(self.build_tab, cell) {
+                        Some(Entry::Upgrade(role)) => self.order(Order::CallOffUpgrade(role)),
+                        Some(Entry::Order(role)) => self.market.take_off(role),
+                        _ => {}
                     }
                     if let Some((role, house)) = self.build_make(self.build_tab, cell) {
                         if self.site == Site::Placing(Role::Wall) && role == Role::Wall {
-                            // Nothing is paid for a wall until it is placed.
                             self.call_off_wall();
-                        } else if self.site_of(role) && self.site_house == house {
-                            self.money[0] += match self.site {
-                                Site::Building(_, left) => {
-                                    units::paid_for(role, house, left, self.build_terms(0))
-                                }
-                                _ => role.cost(house),
-                            };
-                            self.site = Site::Idle;
-                            if role == Role::Wall {
-                                self.wall_plan.clear();
-                            }
                         } else {
-                            let maker = (0, Some(house));
-                            units::cancel_making(&mut self.units, role, maker, &mut self.money[0]);
+                            self.order(Order::CallOff(role, house));
                         }
                     }
                 } else if self.site == Site::Placing(Role::Wall) {
@@ -8173,7 +8563,9 @@ impl Game {
                     self.selection_anchor = None;
                 }
                 (Screen::InGame, Key::Tab) => self.stats_open = !self.stats_open,
-                (Screen::InGame, Key::Char('d' | 'D')) if !self.key_paused => self.toggle_deploy(),
+                (Screen::InGame, Key::Char('d' | 'D')) if !self.key_paused => {
+                    self.order(Order::ToggleDeploy(self.chosen()))
+                }
                 // The camera turns left or right about what it looks at, and back as it was.
                 (Screen::InGame, Key::Char(',' | '<')) if !self.key_paused => {
                     self.camera.turn_step(-1.0);
@@ -8183,10 +8575,13 @@ impl Game {
                 }
                 (Screen::InGame, Key::Char('/' | '?')) if !self.key_paused => self.camera.reset(),
                 (Screen::InGame, Key::Char('s' | 'S')) if !self.key_paused => {
-                    units::order_stop(&mut self.units);
+                    self.order(Order::Stop(self.chosen()));
                 }
                 (Screen::InGame, Key::Char('z' | 'Z')) if !self.key_paused => {
-                    let any = self.units.iter().any(|u| u.selected && u.owner == 0);
+                    let any = self
+                        .units
+                        .iter()
+                        .any(|u| u.selected && u.owner == self.player);
                     self.click_mode = any.then_some(ClickMode::March);
                 }
                 (Screen::InGame, Key::Char('a' | 'A')) if !self.key_paused => {
@@ -8199,12 +8594,13 @@ impl Game {
                     let kept: Vec<(u32, Role)> = self
                         .selected_units()
                         .iter()
-                        .filter(|u| u.is_selected_in_groups())
+                        .filter(|u| u.is_selected_in_groups(self.player))
                         .map(|u| (u.id, u.role))
                         .collect();
                     if !kept.is_empty() {
+                        let player = self.player;
                         self.select_among(|u| {
-                            u.is_selected_in_groups()
+                            u.is_selected_in_groups(player)
                                 && kept.iter().any(|&(_, role)| role == u.role)
                         });
                         // Those it went by stay, off screen too, so the next press finds all
@@ -8222,13 +8618,7 @@ impl Game {
                     self.follow_with_camera();
                 }
                 (Screen::InGame, Key::Char('h' | 'H')) if !self.key_paused => {
-                    let home = self.home();
-                    units::order_home(
-                        &mut self.units,
-                        home,
-                        battlefield::terrain(self.battle_map),
-                        &self.teams,
-                    );
+                    self.order(Order::Home(self.chosen(), self.home()));
                     self.answer(Said::Moving);
                 }
                 (_, Key::Escape) => self.go_back(),
@@ -8352,13 +8742,7 @@ impl Game {
                 self.toggle_mode(ClickMode::Route);
             }
             Action::HudSmall(GUARD_BUTTON) if self.in_battle => {
-                units::toggle_guard(&mut self.units);
-                let on = self.hud_small_lit(GUARD_BUTTON);
-                self.announce(if on {
-                    Speech::GuardOn
-                } else {
-                    Speech::GuardOff
-                });
+                self.order(Order::Guard(self.chosen()));
             }
             Action::HudSmall(RETREAT_BUTTON) if self.in_battle && self.outcome.is_none() => {
                 self.retreat();
@@ -8390,28 +8774,17 @@ impl Game {
             if self.player_money() <= 0 {
                 self.announce(Speech::InsufficientFunds);
             }
-            if units::start_making(&mut self.units, role, 0, Some(house)) {
-                self.announce(if role.kind() == UnitKind::Infantry {
-                    Speech::Training
-                } else {
-                    Speech::Building
-                });
-            }
+            self.order(Order::Make(role, house));
         } else if let Some(Entry::Upgrade(role)) = self.build_entry(self.build_tab, cell) {
-            // Paid for while it goes on, as what is made is.
-            if units::start_upgrade(&mut self.units, 0, role) {
-                self.announce(Speech::Upgrading);
-            }
+            self.order(Order::Upgrade(role));
         } else if let Some(Entry::Order(role)) = self.build_entry(self.build_tab, cell) {
             self.market.add(role);
         } else if self.build_entry(self.build_tab, cell) == Some(Entry::Purchase) {
-            if self.market.purchase(&mut self.money[0]) {
-                self.post_chat("Starport order placed".to_string());
-            }
+            self.order(Order::Purchase(self.market.order.clone()));
         } else if self.build_entry(self.build_tab, cell) == Some(Entry::CancelOrder) {
             self.market.order.clear();
         } else if self.build_entry(self.build_tab, cell) == Some(Entry::Superweapon)
-            && self.recharge(0) == Some(0.0)
+            && self.recharge(self.player) == Some(0.0)
         {
             self.aiming_strike = true;
         }
@@ -8831,7 +9204,7 @@ battle_state! {
         script_updates, scene_playing, script_frozen, script_clock, script_sides, script_random,
         script_side_of, script_owners, script_hunting, script_chickens, script_threats, script_constructed, script_delivered, script_timer, script_building, script_attacks, script_leaving, script_ai,
         script_ordered, script_teams, script_tips, script_colors, radar_given, radar_alert,
-        frigate, worms, mission_lines, units, carried, following, site, site_house,
+        player, here, frigate, worms, mission_lines, units, carried, following, site, site_house,
         opponent_random, placing_facing, wall_plan, start_random, home, strategies, combat,
         routes, market, health_seen, was_short_of_power, constructing_seen, retreat_armed,
         recharges, control_groups, next_unit_id, build_tab, money, refineries_served,
@@ -8839,7 +9212,7 @@ battle_state! {
         battle_time, cash_due, side_starts, reinforcements,
     ],
     not: [
-        screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
+        seats, screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
         cut_buildings, console, name_focused, dropdown_open, map_folder, map_scroll, color_open, focused,
         key_paused, stats_open, minimap_dragging, pip, ui_sounds, reply, last_pick, placing_press, wall_start,
         aiming_strike, click_mode, speeches, last_said, selection_anchor, press_point,
@@ -12517,7 +12890,7 @@ mod tests {
         let id = game.units[i].id;
         game.units[i].strike_with_hawk();
         assert!(
-            !game.units[i].is_selectable(),
+            !game.units[i].is_selectable(0),
             "nobody can tell it anything"
         );
         (game.units[i].x, game.units[i].z) = (10.0, game.units[i].z);
@@ -13134,7 +13507,7 @@ mod tests {
         let on_ground: Vec<(f32, f32)> = game
             .units
             .iter()
-            .filter(|u| u.owner == 0 && u.is_selected_in_groups() && !u.kind.is_building())
+            .filter(|u| u.owner == 0 && u.is_selected_in_groups(0) && !u.kind.is_building())
             .filter(near)
             .map(|u| game.camera.across_and_down(u.x, u.z))
             .collect();
@@ -16369,7 +16742,7 @@ mod tests {
         let everyone = game
             .units
             .iter()
-            .filter(|u| u.is_selectable() && !u.kind.is_building())
+            .filter(|u| u.is_selectable(0) && !u.kind.is_building())
             .count();
         assert!(everyone > FIRST_GROUP, "including the group off screen");
         game.handle(Event::KeyDown(Key::Char('a')));
@@ -16422,7 +16795,7 @@ mod tests {
         let everyone = game
             .units
             .iter()
-            .filter(|u| u.is_selectable() && !u.kind.is_building())
+            .filter(|u| u.is_selectable(0) && !u.kind.is_building())
             .count();
         for unit in game.units.iter_mut().filter(|u| u.owner == 0) {
             unit.x += 22630.0;
@@ -17913,7 +18286,7 @@ mod tests {
         let players = game
             .units
             .iter()
-            .filter(|u| u.is_selected_in_groups())
+            .filter(|u| u.is_selected_in_groups(0))
             .count();
         assert!(players > FIRST_GROUP, "there is a second group");
         assert_eq!(
@@ -18886,7 +19259,7 @@ mod tests {
         let mut soldiers = game
             .units
             .iter()
-            .filter(|u| u.is_selected_in_groups())
+            .filter(|u| u.is_selected_in_groups(0))
             .map(|u| u.id);
         (soldiers.next().unwrap(), soldiers.next().unwrap())
     }
@@ -20322,7 +20695,7 @@ mod tests {
         assert_eq!(game.player_allies(), [Ally::Tleilaxu, Ally::Ix]);
         game.money[1..].fill(0);
         game.units[0].selected = true;
-        game.toggle_deploy();
+        game.order(Order::ToggleDeploy(game.chosen()));
         for _ in 0..200 {
             game.update(0.1);
         }
@@ -20489,7 +20862,7 @@ mod tests {
             [(End, 0), (Middle, 0), (Middle, 0), (Middle, 0), (End, 2)]
         );
         assert!(
-            built.iter().all(|w| !w.is_selectable()),
+            built.iter().all(|w| !w.is_selectable(0)),
             "walls are never picked"
         );
         // Nobody stands on a wall's square, and walls alone do not keep a side in the battle.

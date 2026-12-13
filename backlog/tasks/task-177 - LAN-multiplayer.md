@@ -1,10 +1,10 @@
 ---
 id: TASK-177
 title: LAN multiplayer
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-23T14:33:00Z'
-updated_date: '2026-11-23T15:23:00Z'
+updated_date: '2026-12-13T10:33:00Z'
 labels: []
 dependencies: []
 ordinal: 177000
@@ -18,7 +18,11 @@ GAME.EXE plays over a LAN (CLANWrapper, 0x1fc6d4-0x1fc88c; UDP transport 0x1fbff
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Two copies on one network can play a skirmish together
+- [ ] #1 A player can host a game on the LAN from the Multiplayer menu and another can see it listed and join its lobby
+- [ ] #2 The lobby shows who is in it and lets houses, colors and the host's settings be chosen, and starts once everyone has accepted
+- [ ] #3 Two copies joined through a lobby play the same skirmish, kept in step by orders, and say so if they fall out of step
+- [ ] #4 Everything between them goes over TLS by the system's own library, with no crate
+- [ ] #5 An automated test has one side create a lobby and another join it over the real connection, and they play on together
 <!-- AC:END -->
 
 ## Implementation Notes

@@ -76,7 +76,7 @@ finding the local address.
 | `0x9c0e0` | `0x9c62c` | 42 | Interface script tokens (check boxes, labels) | No |
 | `0x192850` | `0x192f50` | 28 | Kinds of object saved and loaded (`CGObjectList::Load`) | No |
 | `0x40ee9d` (branches) | | 3 | How a model's picture is blended, by its flags at `+0x14`: neither `0x80` nor `0x200`, alpha over what is behind; `0x200`, added whole (D3D `ONE`/`ONE`, `0x40eee7`); `0x80`, multiplied (`ZERO`/`SRCCOLOR`) | Yes: an effect's set-off part with a picture not marked `@` is added whole (`Shows::Added`) |
-| `0x7cb00`, `0x7cef7`, `0x9e4e8`, `0x12380f`, `0x1897b7` | | 20–50 | Network and co-op messages, Westwood Online events | No (TASK-177) |
+| `0x7cb00`, `0x7cef7`, `0x9e4e8`, `0x12380f`, `0x1897b7` | | 20–50 | Network and co-op messages, Westwood Online events | Our own in `src/net.rs` ([network-protocol.md](network-protocol.md)) |
 | `0x1a3f98`, `0x1a4193`, `0x1a4587` | | 35–85 | DirectDraw error names | Not wanted |
 
 ## Data files it reads
@@ -143,7 +143,7 @@ only that subsystem uses, and *Code* where the code refers to it.
 | The Emperor Worm | `unitBigWorm.cpp` `0x222760` | `0x166ee8` | None | TASK-34 |
 | Tech levels, starport | Rules `TechLevel` `0x215e5c`, `0x220a18` | `0x13bcd6` | Starport done; tech levels not | TASK-27 |
 | Low power | `PowerDown` `0x1f7744` | `0xcfcd9` | Our guess | TASK-28 |
-| LAN, Westwood Online, replays | `CLANWrapper` `0x1fc6d4`, `game.rec` `0x20e0d4` | `0x11e636` | None | TASK-177 |
+| LAN, Westwood Online, replays | `CLANWrapper` `0x1fc6d4`, `game.rec` `0x20e0d4` | `0x11e636` | `src/net.rs` | LAN by our own protocol, no replays (TASK-177) |
 | Debug and diagnostics | `xanadu.log` `0x1e3e44`, `debugstream.ini` `0x1f597c`, memory checks `0x1e2a64` | | Not wanted | |
 
 ## What we have that the map confirms

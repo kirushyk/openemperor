@@ -15,6 +15,7 @@ mod maps;
 mod mission;
 #[cfg(target_os = "macos")]
 mod music;
+mod net;
 mod planet;
 mod platform;
 mod render;
@@ -479,6 +480,11 @@ fn main() {
         }
         let now = Instant::now();
         let seconds = (now - last).as_secs_f32();
+        // A battle with others runs alike only once all have the disc's models to go by.
+        #[cfg(target_os = "macos")]
+        {
+            game.files_read = !mounted || render::original_is_read();
+        }
         game.update(seconds);
         last = now;
         // What is heard on the battlefield, as the disc's models play it.

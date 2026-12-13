@@ -11989,6 +11989,7 @@ crate::save::saved! {
     struct Scenery(a)
     struct Extra(a)
     enum Role { AtInfantry, Scout, AtSniper, Engineer, AtKindjal, HkAssault, AtRepairUnit, Mcv, Harvester, HkInkVine, HkMissile, AtMongoose, AtMinotaurus, AdvCarryall, Carryall, HkAdp, AtAdp, AtOrni, HkGunship, OrAdp, OrEits, HkLightInf, HkTrooper, OrSaboteur, OrMortar, AtTrike, HkBuzzsaw, HkFlame, HkDevastator, OrDustScout, OrLaserTank, OrKobra, OrApc, AtApc, HkFlamer, OrChemical, AtRocketTurret, HkFlameTurret, HkGunTurret, AtPillbox, OrGasTurret, OrPopUpTurret, Outpost, Barracks, Factory, Hanger, Helipad, Refinery, Palace(a), Wall, Prop(a), Windtrap, LaWindtrap, Smelter, Starport, TlFleshVat, IxResCentre, GuPalace, ImBarracks, FrCamp, FrFremen, FrAdvFremen, Civilian(a), HkGeneral, Extra(a), ImSardaukar, TlContaminator, IxInfiltrator, GuMaker, GuNiabTank, OrDeviator, IxProjector, OrAaTrooper, AtSonicTank, ImAdvSardaukar, TlLeech, WormRider, SurfaceWorm }
+    struct Plot { u, v, cols, rows }
     enum Facing { LeftBottom, LeftTop, RightTop, RightBottom }
     enum Deployment { Idle, Turning, Drilling, Packing }
     enum Teleport { Ready, Leaving { to, since }, Arriving(a), Asleep(a) }

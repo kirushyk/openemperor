@@ -1156,6 +1156,7 @@ fn canvas_of(game: &Game) -> Canvas {
         | Screen::NewUnits
         | Screen::LoadGame
         | Screen::SaveGame
+        | Screen::Lobby
         | Screen::InGame => {
             if game.in_battle {
                 draw_battle(&mut canvas, game);
@@ -1203,7 +1204,8 @@ fn canvas_of(game: &Game) -> Canvas {
                 | Screen::Briefing
                 | Screen::NewUnits
                 | Screen::LoadGame
-                | Screen::SaveGame => None,
+                | Screen::SaveGame
+                | Screen::Lobby => None,
                 _ if scene => None,
                 _ => Some(TITLE),
             };
@@ -1214,6 +1216,10 @@ fn canvas_of(game: &Game) -> Canvas {
                 if game.key_paused {
                     canvas.rect(0.0, 0.0, game.width, game.height, DIM);
                     canvas.text_centered("Paused", cx, game.height / 2.0, 12.0 * s, GOLD);
+                }
+                if game.is_waiting_for_others() {
+                    let waiting = "Waiting for the others";
+                    canvas.text_centered(waiting, cx, game.height / 2.0, 6.0 * s, GOLD);
                 }
                 if game.stats_open {
                     draw_diplomacy(&mut canvas, game);
@@ -1248,6 +1254,7 @@ fn canvas_of(game: &Game) -> Canvas {
                 Screen::Briefing => draw_briefing(&mut canvas, game),
                 Screen::NewUnits => draw_new_units(&mut canvas, game),
                 Screen::LoadGame | Screen::SaveGame => draw_load_save(&mut canvas, game),
+                Screen::Lobby => draw_lobby(&mut canvas, game),
                 _ => {}
             }
             for b in buttons(game.screen, game.width, game.height) {
@@ -1574,6 +1581,57 @@ fn draw_loading(canvas: &mut Canvas, game: &Game) {
 /// The load and save screen, laid out as the original's `loadsave.xbf`: its title, its panel,
 /// the box with the name of the game to load or save, and the list of saved games with its
 /// scroll bar. Its buttons are drawn with the rest.
+/// The games on the network, on the load and save screen's scene, under the player's name.
+fn draw_lobby(canvas: &mut Canvas, game: &Game) {
+    let s = ui_scale(game.height);
+    let px = small_text_px(game.height);
+    let border = border_px(game.height);
+    let layout = game::load_save_layout(game.width, game.height);
+    let title_y = game::LOAD_SAVE_TITLE * game.height;
+    canvas.text_centered("MULTIPLAYER", game.width / 2.0, title_y, 8.0 * s, GOLD);
+    canvas.bordered_rect(layout.panel, border, GOLD, PANEL);
+
+    let (x, y, _, h) = layout.name;
+    canvas.bordered_rect(layout.name, border, BORDER, BUTTON);
+    let (text_x, cy) = (x + 12.0 * s, y + h / 2.0);
+    let name = &game.skirmish.commander;
+    canvas.text_left(name, text_x, cy, px, TEXT);
+    if game.screen_elapsed().fract() < 0.5 {
+        let caret_x = text_x + font::text_width(name) * px;
+        canvas.rect(caret_x, cy - 4.0 * px, px, 8.0 * px, GOLD);
+    }
+
+    canvas.bordered_rect(layout.list, border, BORDER, BUTTON);
+    let (lx, ly, lw, lh) = layout.list;
+    let row = game::load_save_row_height(game.height);
+    if game.games_found().is_empty() {
+        let middle = lx + lw / 2.0;
+        canvas.text_centered("Looking for games...", middle, ly + row / 2.0, px, QUIET);
+    }
+    for b in buttons(game.screen, game.width, game.height) {
+        let Action::PickGame(row) = b.action else {
+            continue;
+        };
+        let Some(found) = game.games_found().get(row) else {
+            continue;
+        };
+        if game.is_picked_game(found) {
+            canvas.rect(b.x, b.y, b.w, b.h, SAVE_PICKED);
+        } else if game.hovered() == Some(b.action) {
+            canvas.rect(b.x, b.y, b.w, b.h, SAVE_HOVERED);
+        }
+        let (notice, row_y) = (&found.notice, b.y + b.h / 2.0);
+        canvas.text_left(&notice.name, b.x + 12.0 * s, row_y, px, TEXT);
+        let note = format!("{} {}/{}", notice.map, notice.players, notice.most);
+        let note_x = b.x + b.w - 12.0 * s - font::text_width(&note) * px;
+        canvas.text_left(&note, note_x, row_y, px, QUIET);
+    }
+    if let Some(notice) = &game.lobby_notice {
+        let below = ly + lh + 60.0 * s;
+        canvas.text_centered(notice, game.width / 2.0, below, px, GOLD);
+    }
+}
+
 fn draw_load_save(canvas: &mut Canvas, game: &Game) {
     let s = ui_scale(game.height);
     let px = small_text_px(game.height);
@@ -1668,7 +1726,7 @@ fn menu_scene(game: &Game) -> Option<original::MenuScene> {
         Screen::Credits => MenuScene::Credits,
         Screen::FactionSelect => MenuScene::Houses,
         Screen::SkirmishSetup => MenuScene::Skirmish,
-        Screen::SaveGame => MenuScene::LoadSave,
+        Screen::SaveGame | Screen::Lobby => MenuScene::LoadSave,
         Screen::LoadGame => MenuScene::Load,
         Screen::Briefing => MenuScene::Briefing(game.campaign.as_ref()?.house),
         Screen::NewUnits => MenuScene::NewUnits,
@@ -5516,7 +5574,18 @@ fn draw_opponents(canvas: &mut Canvas, game: &Game) {
                     b.h - border * 2.0,
                     fill,
                 );
-                canvas.text_centered(opponent.kind.label(), cx, cy, px, text_on(opponent.color));
+                // A person's side has their name, and a tick once they are content.
+                let ink = text_on(opponent.color);
+                match game.member_in_slot(slot) {
+                    Some(member) => {
+                        let widest = (b.w - border * 4.0) / font::text_width(&member.name).max(1.0);
+                        canvas.text_centered(&member.name, cx, cy, px.min(widest), ink);
+                        if member.accepted {
+                            canvas.circle(b.x + 10.0 * s, b.y + 10.0 * s, 6.0 * s, GOLD);
+                        }
+                    }
+                    None => canvas.text_centered(opponent.kind.label(), cx, cy, px, ink),
+                }
             }
             Action::CycleOpponentFaction(slot) => {
                 draw_faction(
@@ -5563,6 +5632,11 @@ fn draw_skirmish_setup(canvas: &mut Canvas, game: &Game) {
     let setup = &game.skirmish;
 
     canvas.text_centered("Game Setup", game.width / 2.0, 80.0 * s, 6.0 * s, GOLD);
+    if let Some(session) = &game.session {
+        // Who is in it can tell by it that they are all in the same.
+        let code = format!("Game {}", session.code());
+        canvas.text_centered(&code, game.width / 2.0, 1040.0 * s, px, QUIET);
+    }
     draw_minimap(canvas, game);
     draw_opponents(canvas, game);
 
@@ -5643,7 +5717,21 @@ fn draw_skirmish_setup(canvas: &mut Canvas, game: &Game) {
                     fill,
                 );
             }
-            Action::StartBattle => draw_button(canvas, game, b),
+            // The host of a game starts it once all accept; a guest only accepts it.
+            Action::StartBattle => {
+                let label = match &game.session {
+                    Some(session) if session.is_host() && !session.room.is_ready() => "Waiting",
+                    Some(session) if !session.is_host() => {
+                        let me = session.room.members.get(session.me);
+                        match me.is_some_and(|me| me.accepted) {
+                            true => "Accepted",
+                            false => "Accept",
+                        }
+                    }
+                    _ => b.label,
+                };
+                draw_button(canvas, game, game::Button { label, ..b });
+            }
             Action::CycleFaction => {
                 canvas.text_centered(setup.faction.label(), cx, b.y - 24.0 * s, px, TEXT);
                 draw_faction(canvas, game, setup.faction, button_circle(b), edge);

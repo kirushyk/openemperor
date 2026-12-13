@@ -142,3 +142,39 @@ The layouts of the users' and channels' structures inside `0x2002` and `0x200d`;
 Online lobby and its server's messages; which order type is which command; the loading messages'
 fields; voice and chat inside a battle; who wins when one of two co-op players has lost everything.
 
+## What ours speaks instead
+
+Nothing of the above goes between two copies of OpenEmperor; `src/net.rs` has its own protocol, of
+the same shape where the shape is what players see.
+
+**Finding a game.** A host answers on the first free UDP port of 48927–48934. Who looks for games
+sends `OpenEmperor?` to all of these every 2000 ms, by broadcast and to its own machine, and is
+answered with the host's name, map, how many are in of how many, a TCP port and the SHA-256 of the
+host's certificate. This is all that goes unencrypted.
+
+**The link** is TLS 1.3 over TCP by macOS's Network and Security frameworks (`shim/macos_tls.m`).
+The host makes a P-256 key and a certificate signed by itself for each game, kept in memory alone.
+A guest takes no certificate but the one whose fingerprint was announced. The announcement itself
+is not signed, so the first four bytes of the fingerprint show on everyone's setup screen as
+`Game 1A2B3C4D`: they are the same for all unless somebody stands between. Guests talk to the host
+alone, each message a 32-bit length and its bytes as `save.rs` writes a saved game's.
+
+**Setting up.** A guest says its version, name and a sum of what its game is played with: the maps,
+the system and processor (whose sums of fractions may differ) and the options that bear on a
+battle. The host refuses who differs. A guest then asks for a side (`Wish`) and accepts; the host
+tells all how the whole room is after each change, which takes back every acceptance. The host
+starts once all have accepted, with the seed; each loads, and the battle begins when all have.
+
+**In a battle** it is lockstep as the original's, but passed on by the host. The battle goes in
+steps of 1/60 s at the host's pace, four to a turn. Each sends its orders for the turn two ahead;
+the host puts everyone's together and sends them to all. An order is an `Order` of `game.rs`, carried
+out by `Game::obey` for the side it came from, and only with that side's units. Every eighth turn
+each sends a sum of its units, money and chances too; if they differ, all are told that the games
+are out of step, and the battle ends. A stall is shown after 5 s, and who says nothing for 90 s is
+dropped.
+
+**Leaving.** Who retreats or is gone loses all their side has, in the same turn for all. A host who
+is out goes on passing on the guests' orders for as long as the program runs. If it is gone
+altogether, a single guest plays on alone, and several go back to the lobby.
+
+There is no chat, no joining by an address, and no link on Linux or Windows yet.

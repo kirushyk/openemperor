@@ -525,6 +525,11 @@ pub enum TlsState {
 #[derive(Debug)]
 pub struct TlsLink(NonNull<c_void>);
 
+// SAFETY: the shim guards what a link holds with a lock, and the system's connections and
+// listeners may be used from any thread.
+unsafe impl Sync for TlsLink {}
+unsafe impl Sync for TlsListener {}
+
 impl TlsLink {
     /// Begins a link to the listener with this fingerprint, and to no other.
     pub fn connect(host: &str, port: u16, fingerprint: &Fingerprint) -> Option<Self> {

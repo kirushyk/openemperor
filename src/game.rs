@@ -9,7 +9,8 @@ use crate::hud::{
 };
 use crate::maps;
 use crate::mission::{self, Script};
-use crate::platform::{Event, Key, Modifier};
+use crate::net::{Found, Member, News, Search, Session, Turn, Wish, sum_of};
+use crate::platform::{Event, Fingerprint, Key, Modifier};
 use crate::save::{self, Saved};
 use crate::strategy::Strategy;
 use crate::tok::Token;
@@ -565,6 +566,12 @@ pub enum ConsoleLine {
     Help,
 }
 
+/// How a battle with others runs: so many of its steps to each turn of orders, each step so many
+/// seconds at the pace the original's own is given; and the most steps run in one frame.
+const TURN_STEPS: u32 = 4;
+const STEP_SECONDS: f32 = 1.0 / 60.0;
+const MOST_STEPS: u32 = 4 * TURN_STEPS;
+
 /// What the console's `help` answers.
 const CONSOLE_HELP: [&str; 12] = [
     "add NAME [SIDE]: puts one of the rules' NAME where the map is clicked, for SIDE",
@@ -835,7 +842,10 @@ pub enum Screen {
     Opening(Faction),
     /// The campaign's movies between its battles, this one of `Game::interlude`.
     Interlude(usize),
+    /// Also where a game with others is set up, while `Game::session` holds.
     SkirmishSetup,
+    /// The games on the network, to join one or to have others join one hosted here.
+    Lobby,
     Loading,
     InGame,
     /// Esc on the battlefield. This and the options and credits screens opened from it
@@ -1059,7 +1069,7 @@ pub struct SkirmishConfig {
 impl SkirmishConfig {
     /// Gives slots `from..to` the first colors nobody holds. Colors already held never
     /// change, and with eight colors for eight players one is always free.
-    fn assign_opponent_colors(&mut self, from: usize, to: usize) {
+    pub fn assign_opponent_colors(&mut self, from: usize, to: usize) {
         for i in from..to {
             let held: Vec<TeamColor> = self.opponents[..i].iter().map(|o| o.color).collect();
             if let Some(&free) = TEAM_COLORS
@@ -1204,7 +1214,12 @@ pub const UPDATES_PER_SECOND: [f32; 7] = [8.0, 10.0, 12.0, 15.0, 20.0, 25.0, 30.
 impl Settings {
     /// How many seconds of battle go by for each second that passes.
     pub fn battle_pace(&self) -> f32 {
-        let step = (self.game_speed - 1).clamp(0, UPDATES_PER_SECOND.len() as i32 - 1);
+        Self::pace_of(self.game_speed)
+    }
+
+    /// The same at this step of the Game Speed slider.
+    fn pace_of(game_speed: i32) -> f32 {
+        let step = (game_speed - 1).clamp(0, UPDATES_PER_SECOND.len() as i32 - 1);
         UPDATES_PER_SECOND[step as usize] / units::UPDATES_PER_SECOND
     }
 }
@@ -1280,6 +1295,10 @@ pub enum Action {
     ShowNewUnits,
     /// On to the next of the new units, or back to the one before.
     BrowseNewUnits(bool),
+    /// A row of the lobby's list of games, by its place in it; and its other buttons.
+    PickGame(usize),
+    JoinGame,
+    HostGame,
     /// A row of the load and save screen's list, by its place among those shown.
     SavedGame(usize),
     /// Scrolls that list a row up, or down.
@@ -2080,6 +2099,7 @@ pub fn buttons(screen: Screen, width: f32, height: f32) -> Vec<Button> {
             BACK_ONLY
         }
         Screen::LoadGame | Screen::SaveGame => return load_save_buttons(screen, width, height),
+        Screen::Lobby => return lobby_buttons(width, height),
     };
     let s = ui_scale(height);
     let centered = items.iter().filter(|i| i.2 == Anchor::Center).count() as f32;
@@ -3353,6 +3373,25 @@ pub struct Game {
     /// under way is seen to, theirs: see `sit`.
     pub player: usize,
     here: usize,
+    /// What the people who fight this battle together are called, by owner; none if one
+    /// fights it alone.
+    commanders: Vec<String>,
+    /// The game this copy is in with others, from its setting up to its end here; and one it
+    /// hosted and is done with, which goes on for the guests.
+    pub session: Option<Session>,
+    relay: Option<Session>,
+    /// The player's own choices for a skirmish, while a game they joined has its host's.
+    own_setup: Option<SkirmishConfig>,
+    /// The games on the network, looked for while the lobby shows; the one picked there; and
+    /// what it tells, such as why the last game is no more.
+    pub search: Option<Search>,
+    picked_game: Option<Fingerprint>,
+    pub lobby_notice: Option<String>,
+    /// Seconds not played yet of a battle with others, and the steps left of its turn.
+    turn_seconds: f32,
+    turn_steps: u32,
+    /// Whether the disc's files that bear on a battle are read. One with others waits for it.
+    pub files_read: bool,
     /// What the people other than `player` have under way, by their owners.
     seats: Vec<(usize, Seat)>,
     /// Set once the battle is decided, and kept for the statistics.
@@ -3599,6 +3638,16 @@ impl Game {
             teams: units::Relations::of_teams(&[0]),
             player: 0,
             here: 0,
+            commanders: Vec::new(),
+            session: None,
+            relay: None,
+            own_setup: None,
+            search: None,
+            picked_game: None,
+            lobby_notice: None,
+            turn_seconds: 0.0,
+            turn_steps: 0,
+            files_read: true,
             seats: Vec::new(),
             outcome: None,
             outcome_elapsed: 0.0,
@@ -6069,8 +6118,10 @@ impl Game {
             .iter()
             .enumerate()
         {
+            let person = self.commanders.get(i + 1).cloned();
+            let computer = || format!("AI {} ({})", i + 1, opponent.kind.label());
             rows.push(StatsRow {
-                name: format!("AI {} ({})", i + 1, opponent.kind.label()),
+                name: person.unwrap_or_else(computer),
                 faction: Some(opponent.faction),
                 color: opponent.color,
                 allies: opponent.allies,
@@ -6225,11 +6276,14 @@ impl Game {
         }
         self.outcome = Some(outcome);
         // The side that has won cheers: the player's on a victory, their enemies' on a defeat.
-        let (teams, player) = (&self.teams, self.player);
-        units::cheer(&mut self.units, |owner| {
-            let enemy = units::are_enemies(teams, player, owner);
-            owner < teams.len() && enemy == (outcome == Outcome::Defeat)
-        });
+        // Among several who play, the battle may go on for the others, and nobody does.
+        if self.teams.people().len() == 1 {
+            let (teams, player) = (&self.teams, self.player);
+            units::cheer(&mut self.units, |owner| {
+                let enemy = units::are_enemies(teams, player, owner);
+                owner < teams.len() && enemy == (outcome == Outcome::Defeat)
+            });
+        }
         self.announce(match outcome {
             Outcome::Victory => Speech::Victory,
             Outcome::Defeat => Speech::Defeat,
@@ -6270,6 +6324,7 @@ impl Game {
     }
 
     fn show_battle_stats(&mut self) {
+        self.leave_session();
         self.in_battle = false;
         self.stats_open = false;
         self.set_screen(Screen::BattleStats);
@@ -6280,6 +6335,10 @@ impl Game {
     /// again if that was lost.
     fn leave_battle_stats(&mut self) {
         match self.battle_kind {
+            BattleKind::Skirmish if !self.commanders.is_empty() => {
+                self.leave_session();
+                self.open_lobby(None);
+            }
             BattleKind::Skirmish => self.set_screen(Screen::SkirmishSetup),
             BattleKind::Tutorial => self.set_screen(Screen::SinglePlayerMenu),
             BattleKind::Campaign => {
@@ -6818,6 +6877,7 @@ impl Game {
         self.in_battle = false;
         self.key_paused = false;
         self.stats_open = false;
+        self.leave_session();
         self.set_screen(Screen::MainMenu);
     }
 
@@ -6927,7 +6987,19 @@ impl Game {
         self.scene_playing = false;
         self.camera.open();
         self.in_battle = true;
-        self.pausable = true;
+        self.pausable = self.session.is_none();
+        self.commanders = match &self.session {
+            Some(session) => session
+                .room
+                .members
+                .iter()
+                .map(|m| m.name.clone())
+                .collect(),
+            None => Vec::new(),
+        };
+        self.here = self.session.as_ref().map_or(0, |session| session.me);
+        self.player = self.here;
+        (self.turn_seconds, self.turn_steps) = (0.0, 0);
         self.key_paused = false;
         self.stats_open = false;
         self.battle_time = 0.0;
@@ -6946,9 +7018,11 @@ impl Game {
         self.chat.clear();
         let colors: Vec<TeamColor> = self.stats_rows().iter().map(|row| row.color).collect();
         self.teams = units::Relations::of_teams(&(0..colors.len()).collect::<Vec<_>>());
+        self.teams
+            .set_people((0..self.commanders.len().max(1)).collect());
         self.reported_defeated = vec![false; colors.len()];
         self.units = units::spawn(battlefield::terrain(map), &colors, &mut self.start_random);
-        if let Some(&Unit { x, z, .. }) = self.units.first() {
+        if let Some(&Unit { x, z, .. }) = self.units.iter().find(|u| u.owner == self.player) {
             self.home = (x, z);
             self.camera.look_at(x, z);
         }
@@ -6983,6 +7057,24 @@ impl Game {
         self.routes.clear();
         self.market = Market::open(self.faction_of(self.player), self.start_random);
         self.frigate = None;
+        self.seats = self
+            .teams
+            .people()
+            .iter()
+            .filter(|&&owner| owner != self.player)
+            .map(|&owner| {
+                let house = self.faction_of(owner);
+                let seat = Seat {
+                    site: Site::Idle,
+                    site_house: house,
+                    wall_plan: Default::default(),
+                    market: Market::open(house, self.start_random),
+                    frigate: None,
+                    routes: Vec::new(),
+                };
+                (owner, seat)
+            })
+            .collect();
         self.speeches.clear();
         self.last_said.clear();
         self.health_seen.clear();
@@ -7113,7 +7205,11 @@ impl Game {
     fn set_slider(&mut self, id: SliderId, value: i32) {
         let old_ai_players = self.skirmish.ai_players as usize;
         let value = if id == SliderId::AiPlayers {
-            value.min(self.most_ai_players())
+            let guests = self
+                .session
+                .as_ref()
+                .map_or(0, |s| s.room.members.len() - 1);
+            value.clamp(1.max(guests as i32), self.most_ai_players())
         } else {
             value
         };
@@ -7286,6 +7382,9 @@ impl Game {
             ["exit"] => {
                 self.quit = true;
                 return;
+            }
+            [command, ..] if self.session.is_some() && command != "help" => {
+                vec!["Not in a game with others".to_string()]
             }
             ["help"] => {
                 let help = CONSOLE_HELP.map(|line| (ConsoleLine::Help, line.to_string()));
@@ -7564,8 +7663,37 @@ impl Game {
         } else if self.color_open {
             color_slots(&self.skirmish.available_colors(), self.width, self.height)
         } else {
-            buttons(self.screen, self.width, self.height)
+            let mut all = buttons(self.screen, self.width, self.height);
+            // A battle with others can be neither saved nor left for a saved one.
+            if self.session.is_some() {
+                all.retain(|b| !matches!(b.action, Action::SaveGame | Action::LoadGame));
+            }
+            all
         }
+    }
+
+    /// Whether what a widget of the skirmish's setup does is this player's to do: of a game set
+    /// up with others, a guest sees to their own side alone, and the host to all but the guests'.
+    fn may_set_up(&self, action: Action) -> bool {
+        let Some(session) = &self.session else {
+            return true;
+        };
+        let member = match action {
+            Action::CycleOpponentKind(slot)
+            | Action::CycleOpponentFaction(slot)
+            | Action::CycleOpponentAlly(slot, _) => Some(slot + 1),
+            _ => None,
+        };
+        if session.is_host() {
+            member.is_none_or(|member| member >= session.room.members.len())
+        } else {
+            matches!(action, Action::StartBattle | Action::Back) || member == Some(session.me)
+        }
+    }
+
+    /// Who plays an opponent's side in a game set up with others, if a person does.
+    pub fn member_in_slot(&self, slot: usize) -> Option<&Member> {
+        self.session.as_ref()?.room.members.get(slot + 1)
     }
 
     fn finish_movie(&mut self, faction: Faction) {
@@ -7622,7 +7750,8 @@ impl Game {
             .chain(self.checkboxes())
             .chain(widgets)
             .find(|b| b.contains(x, y))
-            .map(|b| b.action);
+            .map(|b| b.action)
+            .filter(|&action| self.screen != Screen::SkirmishSetup || self.may_set_up(action));
         if found.is_none() && self.screen == Screen::CampaignMap && self.question().is_none() {
             return self.territory_at((x, y)).map(Action::Territory);
         }
@@ -7630,7 +7759,9 @@ impl Game {
     }
 
     pub fn hovered_slider(&self) -> Option<SliderId> {
-        if self.dropdown_open || self.color_open {
+        let is_guest = self.session.as_ref().is_some_and(|s| !s.is_host());
+        if self.dropdown_open || self.color_open || self.screen == Screen::SkirmishSetup && is_guest
+        {
             return None;
         }
         let (x, y) = self.mouse;
@@ -7650,7 +7781,7 @@ impl Game {
     /// Where Back and Escape lead, if anywhere.
     fn parent(&self) -> Option<Screen> {
         match self.screen {
-            Screen::SinglePlayerMenu => Some(Screen::MainMenu),
+            Screen::SinglePlayerMenu | Screen::Lobby => Some(Screen::MainMenu),
             Screen::Options if self.in_battle => Some(Screen::EscapeMenu),
             Screen::Options => Some(Screen::MainMenu),
             Screen::Credits => Some(Screen::Options),
@@ -7708,9 +7839,245 @@ impl Game {
             self.close_lists();
             return;
         }
+        if self.screen == Screen::SkirmishSetup && self.session.is_some() {
+            self.leave_session();
+            self.open_lobby(None);
+            return;
+        }
+        if self.screen == Screen::Lobby {
+            self.leave_session();
+            self.search = None;
+        }
         if let Some(parent) = self.parent() {
             self.set_screen(parent);
         }
+    }
+
+    /// Looks for games on the network, telling this meanwhile.
+    fn open_lobby(&mut self, notice: Option<String>) {
+        self.search = Search::open();
+        self.picked_game = None;
+        self.lobby_notice = notice;
+        self.set_screen(Screen::Lobby);
+    }
+
+    /// The games found, as many as the lobby's list shows.
+    pub fn games_found(&self) -> &[Found] {
+        let found = self.search.as_ref().map_or(&[][..], |search| &search.found);
+        &found[..found.len().min(SAVE_ROWS)]
+    }
+
+    pub fn is_picked_game(&self, found: &Found) -> bool {
+        self.picked_game == Some(found.notice.fingerprint)
+    }
+
+    /// A sum of what a battle is played with besides its setup: everyone's must be alike.
+    fn data_sum(&self) -> u64 {
+        let maps: Vec<(String, usize)> = maps::list()
+            .iter()
+            .map(|map| (map.name.clone(), map.players))
+            .collect();
+        let system = format!("{} {}", std::env::consts::OS, std::env::consts::ARCH);
+        sum_of(&save::bytes_of(&(maps, system, self.cut_buildings.clone())))
+    }
+
+    fn host_game(&mut self) {
+        let (speed, data) = (self.settings.game_speed, self.data_sum());
+        // The room of one left before closes, if it was still open.
+        self.leave_session();
+        self.session = Session::host(self.skirmish.clone(), speed, data);
+        if self.session.is_some() {
+            self.search = None;
+            self.set_screen(Screen::SkirmishSetup);
+        } else {
+            self.lobby_notice = Some("Cannot host a game here".to_string());
+        }
+    }
+
+    /// Asks to join the game picked. Once its host lets this player in, its room shows.
+    fn join_game(&mut self) {
+        let Some(found) = self.games_found().iter().find(|g| self.is_picked_game(g)) else {
+            return;
+        };
+        let (found, data) = (found.clone(), self.data_sum());
+        self.leave_session();
+        self.session = Session::join(&found, self.skirmish.clone(), data);
+        self.lobby_notice = Some(match self.session {
+            Some(_) => format!("Joining {}...", found.notice.name),
+            None => "Cannot connect to the host".to_string(),
+        });
+    }
+
+    /// Is in a game with others no more. One it hosts goes on for the guests, if it has begun.
+    fn leave_session(&mut self) {
+        if let Some(mut session) = self.session.take()
+            && session.is_host()
+            && session.is_playing()
+        {
+            session.retire();
+            self.relay = Some(session);
+        }
+        if !self.in_battle
+            && let Some(own) = self.own_setup.take()
+        {
+            self.skirmish = own;
+        }
+    }
+
+    /// The host starts the game once all have accepted it; a guest accepts it, or not after all.
+    fn start_or_accept(&mut self) {
+        let seed = self.start_random;
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        if session.is_host() {
+            if session.start(seed) {
+                self.start_battle(self.skirmish.map, None, BattleKind::Skirmish);
+            }
+        } else if let Some(member) = session.room.members.get(session.me) {
+            session.accept(!member.accepted);
+        }
+    }
+
+    /// Sees to the network: the games looked for, the one this copy is in with others, and one
+    /// it only passes the guests' orders on in.
+    fn service_network(&mut self) {
+        if let Some(search) = &mut self.search {
+            search.service();
+        }
+        if let Some(relay) = &mut self.relay {
+            relay.service();
+            if !relay.has_company() {
+                self.relay = None;
+            }
+        }
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        if session.is_host() && !session.has_started() && session.room.setup != self.skirmish {
+            session.change(self.skirmish.clone());
+        }
+        for news in session.service() {
+            self.hear_news(news);
+        }
+    }
+
+    fn hear_news(&mut self, news: News) {
+        match news {
+            News::Room => {
+                let Some(session) = &self.session else {
+                    return;
+                };
+                let setup = session.room.setup.clone();
+                let own = std::mem::replace(&mut self.skirmish, setup);
+                if !session.is_host() {
+                    self.own_setup.get_or_insert(own);
+                }
+                if self.screen == Screen::Lobby {
+                    self.search = None;
+                    self.set_screen(Screen::SkirmishSetup);
+                }
+            }
+            News::Started(seed) => {
+                self.start_random = seed;
+                self.start_battle(self.skirmish.map, None, BattleKind::Skirmish);
+            }
+            News::OutOfStep => self.end_session("The games are out of step".to_string()),
+            News::Over(why) => {
+                let others_left = self
+                    .teams
+                    .people()
+                    .iter()
+                    .any(|&owner| owner != 0 && owner != self.here && !self.is_defeated(owner));
+                if !self.in_battle || self.screen == Screen::Loading || others_left {
+                    self.end_session(why);
+                    return;
+                }
+                // With nobody else left to keep in step with, the battle goes on alone.
+                self.session = None;
+                self.pausable = true;
+                self.lose_side(0);
+                self.post_chat(why);
+            }
+        }
+    }
+
+    /// The game with others is over before its time: back to the lobby, which says why.
+    fn end_session(&mut self, why: String) {
+        self.in_battle = false;
+        self.stats_open = false;
+        self.leave_session();
+        self.open_lobby(Some(why));
+    }
+
+    /// Takes everything of a side off the battlefield, whose player plays no more.
+    fn lose_side(&mut self, owner: usize) {
+        for unit in self.units.iter_mut().filter(|u| u.owner == owner) {
+            unit.alive = false;
+        }
+    }
+
+    /// Whether a battle with others is under way, which stops for no screen or message here.
+    fn is_shared(&self) -> bool {
+        self.session.as_ref().is_some_and(Session::is_playing)
+    }
+
+    /// Whether the others' orders have not come for so long that the player should know.
+    pub fn is_waiting_for_others(&self) -> bool {
+        self.session.as_ref().is_some_and(Session::is_stalled)
+    }
+
+    /// Plays a battle with others on by this long: in steps as long for all, so many to a
+    /// turn, and before each turn what everyone has ordered for it.
+    fn run_turns(&mut self, seconds: f32) {
+        self.turn_seconds = (self.turn_seconds + seconds).min(TURN_STEPS as f32 * STEP_SECONDS);
+        for _ in 0..MOST_STEPS {
+            let Some(session) = &self.session else {
+                return;
+            };
+            // Fallen behind the others, it goes on without waiting for the time to come.
+            let is_behind = session.turns_ready() > crate::net::DELAY as usize;
+            if self.turn_seconds < STEP_SECONDS && !is_behind {
+                return;
+            }
+            let pace = Settings::pace_of(session.room.speed);
+            if self.turn_steps == 0 {
+                let Some(turn) = self.next_turn() else {
+                    return;
+                };
+                for (member, orders) in turn.orders {
+                    for order in orders {
+                        self.obey(member, order);
+                    }
+                }
+                for member in turn.gone {
+                    self.lose_side(member);
+                }
+                self.turn_steps = TURN_STEPS;
+            }
+            self.turn_steps -= 1;
+            self.turn_seconds = (self.turn_seconds - STEP_SECONDS).max(0.0);
+            self.run_battle(STEP_SECONDS * pace);
+        }
+    }
+
+    fn next_turn(&mut self) -> Option<Turn> {
+        let mut session = self.session.take()?;
+        let turn = session.next_turn(|| self.battle_sum());
+        self.session = Some(session);
+        turn
+    }
+
+    /// A sum of how the battle stands, the same wherever it is played alike.
+    fn battle_sum(&self) -> u64 {
+        let mut units = self.units.clone();
+        for unit in &mut units {
+            // Each sees their own selected.
+            unit.selected = false;
+        }
+        let chances = (self.opponent_random, self.crate_random, self.next_unit_id);
+        let battle = (units, self.money.clone(), chances, self.worms.clone());
+        sum_of(&save::bytes_of(&battle))
     }
 
     /// Moves the battle's world on by `dt`: its units, shots, bases and what the opponents do.
@@ -7772,7 +8139,10 @@ impl Game {
 
     /// Gives an order of the person's at this machine.
     fn order(&mut self, order: Order) {
-        self.obey(self.player, order);
+        match &mut self.session {
+            Some(session) => session.order(order),
+            None => self.obey(self.player, order),
+        }
     }
 
     /// The ids of what is selected, for an order to them.
@@ -7960,7 +8330,10 @@ impl Game {
                 units::cancel_upgrade(&mut self.units, self.player, role, money);
             }
             Order::Construct(role, house) => {
-                if self.site == Site::Idle && role != Role::Wall && self.can_produce_of(role, house)
+                // About to draw a wall is not having one under way.
+                if matches!(self.site, Site::Idle | Site::Placing(Role::Wall))
+                    && role != Role::Wall
+                    && self.can_produce_of(role, house)
                 {
                     self.site_house = house;
                     self.site = Site::Building(role, role.build_seconds(house));
@@ -8007,6 +8380,12 @@ impl Game {
                 }
             }
             Order::Retreat => {
+                if self.teams.people().len() > 1 {
+                    self.lose_side(self.player);
+                }
+                if !self.is_here() {
+                    return;
+                }
                 self.outcome = Some(Outcome::Defeat);
                 self.announce(Speech::Retreat);
                 self.key_paused = false;
@@ -8095,12 +8474,13 @@ impl Game {
             .embody(&mut self.units, terrain, &mut self.next_unit_id);
         self.hear_worms(news);
         units::carry(&mut self.units, &mut self.carried, terrain, &self.teams, dt);
-        if self.screen == Screen::InGame {
+        let is_shared = self.is_shared();
+        if self.screen == Screen::InGame || is_shared {
             self.settle_casualties();
             // The original's tutorial has its enemy do only what its script says.
             let opponents_play = self.battle_kind != BattleKind::Tutorial || self.script.is_none();
             self.charge_superweapons(dt, opponents_play);
-            if self.outcome.is_none() {
+            if self.outcome.is_none() || is_shared {
                 if opponents_play {
                     self.run_opponents();
                     let run: Vec<bool> = (0..=self.strategies.len())
@@ -8139,28 +8519,47 @@ impl Game {
         }
     }
 
+    /// Runs the battle on by this much of its time.
+    fn run_battle(&mut self, dt: f32) {
+        self.battle_time += dt;
+        self.run_script(dt);
+        let battle_time = self.battle_time;
+        self.chat
+            .retain(|line| battle_time - line.posted_at < CHAT_SECONDS);
+        // A script that freezes the game has the world stand still while it runs on.
+        if !self.script_frozen {
+            self.advance_world(dt);
+        }
+        self.update_fog();
+    }
+
     pub fn update(&mut self, dt: f32) {
         self.menu_seconds += dt;
         self.screen_elapsed += dt;
-        if self.in_battle && !self.is_paused() {
-            let dt = dt * self.settings.battle_pace();
-            self.battle_time += dt;
-            self.run_script(dt);
-            let battle_time = self.battle_time;
-            self.chat
-                .retain(|line| battle_time - line.posted_at < CHAT_SECONDS);
-            // A script that freezes the game has the world stand still while it runs on.
-            if !self.script_frozen {
-                self.advance_world(dt);
-            }
-            self.update_fog();
+        self.service_network();
+        if self.is_shared() {
+            self.run_turns(dt);
+        } else if self.in_battle && !self.is_paused() && self.session.is_none() {
+            self.run_battle(dt * self.settings.battle_pace());
         }
         match self.screen {
             Screen::Intro if !self.movie_playing && self.screen_elapsed >= INTRO_SECONDS => {
                 self.set_screen(Screen::MainMenu)
             }
             Screen::Loading if self.screen_elapsed >= LOADING_SECONDS => {
-                self.set_screen(Screen::InGame)
+                // Everyone in it has to have loaded a battle with others.
+                let goes_on = match &mut self.session {
+                    Some(session) => {
+                        if self.files_read {
+                            session.loaded();
+                        }
+                        session.is_playing()
+                    }
+                    None => true,
+                };
+                if goes_on {
+                    self.set_screen(Screen::InGame);
+                }
             }
             Screen::Movie(faction)
                 if !self.movie_playing && self.screen_elapsed >= MOVIE_SECONDS =>
@@ -8553,6 +8952,10 @@ impl Game {
             Event::KeyDown(key) if matches!(self.screen, Screen::LoadGame | Screen::SaveGame) => {
                 self.save_screen_key(key);
             }
+            // The lobby's only field is the player's name.
+            Event::KeyDown(key) if self.screen == Screen::Lobby && key != Key::Escape => {
+                self.edit_name(key);
+            }
             Event::KeyDown(key) => match (self.screen, key) {
                 (Screen::Intro, _) => self.set_screen(Screen::MainMenu),
                 (Screen::Movie(faction), _) => self.finish_movie(faction),
@@ -8685,6 +9088,15 @@ impl Game {
             Action::ShowNewUnits => self.show_new_units(),
             Action::BrowseNewUnits(next) => self.browse_new_units(next),
             Action::SkirmishBattle => self.set_screen(Screen::SkirmishSetup),
+            Action::StartBattle if self.session.is_some() => self.start_or_accept(),
+            Action::Multiplayer => self.open_lobby(None),
+            Action::HostGame => self.host_game(),
+            Action::JoinGame => self.join_game(),
+            Action::PickGame(row) => {
+                if let Some(found) = self.games_found().get(row) {
+                    self.picked_game = Some(found.notice.fingerprint);
+                }
+            }
             Action::StartBattle => self.start_battle(self.skirmish.map, None, BattleKind::Skirmish),
             Action::NameField => self.name_focused = true,
             Action::MapDropdown => {
@@ -8699,6 +9111,11 @@ impl Game {
                 self.map_scroll = 0;
             }
             Action::SelectMap(map) => {
+                let people = self.session.as_ref().map_or(1, |s| s.room.members.len());
+                if maps::list().get(map).is_none_or(|map| map.players < people) {
+                    // There is no room on it for all who have come.
+                    return;
+                }
                 self.skirmish.map = map;
                 let most = self.most_ai_players();
                 if self.skirmish.ai_players > most {
@@ -8714,6 +9131,20 @@ impl Game {
                 self.skirmish.color = color;
                 self.color_open = false;
             }
+            // A guest's own: it has a color, and no kind.
+            Action::CycleOpponentKind(slot) if self.member_in_slot(slot).is_some() => {
+                let free = self.skirmish.available_colors();
+                let side = &mut self.skirmish.opponents[slot];
+                let at = TEAM_COLORS.iter().position(|&c| c == side.color);
+                let after = TEAM_COLORS.iter().cycle().skip(at.map_or(0, |at| at + 1));
+                if let Some(&color) = after
+                    .take(TEAM_COLORS.len())
+                    .find(|&c| free.contains(c) && *c != self.skirmish.color)
+                {
+                    side.color = color;
+                }
+                self.wish(slot);
+            }
             Action::CycleOpponentKind(slot) => {
                 let opponent = &mut self.skirmish.opponents[slot];
                 opponent.kind = opponent.kind.next();
@@ -8721,9 +9152,11 @@ impl Game {
             Action::CycleOpponentFaction(slot) => {
                 let opponent = &mut self.skirmish.opponents[slot];
                 opponent.faction = opponent.faction.next();
+                self.wish(slot);
             }
             Action::CycleOpponentAlly(slot, ally) => {
                 cycle_ally(&mut self.skirmish.opponents[slot].allies, ally);
+                self.wish(slot);
             }
             Action::BuildTab(tab) if self.tab_enabled(tab) => self.build_tab = tab,
             Action::BuildTab(_) => {}
@@ -8757,7 +9190,20 @@ impl Game {
             Action::Answer(yes) => self.answer_save_question(yes),
             Action::Dismiss => self.save_notice = None,
             // Not designed yet: these buttons respond to hover but do nothing.
-            Action::Multiplayer | Action::HudSmall(_) | Action::HudWide(_) => {}
+            Action::HudSmall(_) | Action::HudWide(_) => {}
+        }
+    }
+
+    /// Tells the host of a game what this guest has made of their side, in this slot. A host's
+    /// own changes are told all as they are found.
+    fn wish(&mut self, slot: usize) {
+        let side = self.skirmish.opponents[slot];
+        if let Some(session) = &mut self.session {
+            session.wish(Wish {
+                faction: side.faction,
+                allies: side.allies,
+                color: side.color,
+            });
         }
     }
 
@@ -9010,6 +9456,28 @@ fn load_save_buttons(screen: Screen, width: f32, height: f32) -> Vec<Button> {
     all
 }
 
+/// The lobby's buttons, on the load and save screen's scene: Join, Host and Back where its
+/// Load, Save and Back stand, and a row of its list for each game it shows.
+fn lobby_buttons(width: f32, height: f32) -> Vec<Button> {
+    load_save_buttons(Screen::SaveGame, width, height)
+        .into_iter()
+        .filter_map(|button| {
+            let (action, label) = match button.action {
+                Action::ReadSave => (Action::JoinGame, "Join"),
+                Action::WriteSave => (Action::HostGame, "Host"),
+                Action::SavedGame(row) => (Action::PickGame(row), ""),
+                Action::Back => (Action::Back, button.label),
+                _ => return None,
+            };
+            Some(Button {
+                action,
+                label,
+                ..button
+            })
+        })
+        .collect()
+}
+
 /// The buttons of the load and save screen's message box: Yes and No to its question, OK to
 /// its notice.
 fn save_message_buttons(question: bool, width: f32, height: f32) -> Vec<Button> {
@@ -9204,7 +9672,7 @@ battle_state! {
         script_updates, scene_playing, script_frozen, script_clock, script_sides, script_random,
         script_side_of, script_owners, script_hunting, script_chickens, script_threats, script_constructed, script_delivered, script_timer, script_building, script_attacks, script_leaving, script_ai,
         script_ordered, script_teams, script_tips, script_colors, radar_given, radar_alert,
-        player, here, frigate, worms, mission_lines, units, carried, following, site, site_house,
+        player, here, commanders, frigate, worms, mission_lines, units, carried, following, site, site_house,
         opponent_random, placing_facing, wall_plan, start_random, home, strategies, combat,
         routes, market, health_seen, was_short_of_power, constructing_seen, retreat_armed,
         recharges, control_groups, next_unit_id, build_tab, money, refineries_served,
@@ -9212,7 +9680,8 @@ battle_state! {
         battle_time, cash_due, side_starts, reinforcements,
     ],
     not: [
-        seats, screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
+        seats, session, relay, own_setup, search, picked_game, lobby_notice, turn_seconds,
+        turn_steps, files_read, screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
         cut_buildings, console, name_focused, dropdown_open, map_folder, map_scroll, color_open, focused,
         key_paused, stats_open, minimap_dragging, pip, ui_sounds, reply, last_pick, placing_press, wall_start,
         aiming_strike, click_mode, speeches, last_said, selection_anchor, press_point,
@@ -9476,6 +9945,36 @@ impl Game {
 
 // What of this goes into a saved game: see `crate::save`.
 crate::save::saved! {
+    enum Order {
+        Go { units, to, marching, holding },
+        Attack(units, at),
+        ForceAttack(units, at),
+        AttackPlace(units, at),
+        Board(units, apc),
+        Unload(apc),
+        ToggleDeploy(units),
+        Deploy(unit),
+        Land(units, pad),
+        Dump(units, refinery),
+        Harvest(units, at),
+        Stop(units),
+        Home(units, home),
+        Guard(units),
+        Waypoint(units, at),
+        Primary(building),
+        Repair(building),
+        Sell(building),
+        Make(role, house),
+        Upgrade(role),
+        CallOff(role, house),
+        CallOffUpgrade(role),
+        Construct(role, house),
+        Place(role, plot, facing),
+        Wall(house, route),
+        Purchase(roles),
+        Strike(at),
+        Retreat,
+    }
     enum Faction { Atreides, Harkonnen, Ordos }
     enum TeamColor { Blue, Red, Cyan, Orange, Green, Violet, Yellow, LightPink }
     enum Ally { None, Tleilaxu, Ix, Guild, Fremen, Sardaukar }
@@ -21934,5 +22433,256 @@ mod tests {
         let (next, cash) = cash_delivery(Some(due), due, &mut random);
         assert_eq!(next, None, "then the next is set");
         assert!((10_000..=20_000).contains(&cash), "{cash}");
+    }
+
+    /// Plays copies of the game on side by side until this holds of them, the network between
+    /// them being the real one. Whether it came to.
+    fn play_on(games: &mut [Game], mut until: impl FnMut(&[Game]) -> bool) -> bool {
+        (0..30_000).any(|_| {
+            for game in games.iter_mut() {
+                game.update(TURN_STEPS as f32 * STEP_SECONDS);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            until(games)
+        })
+    }
+
+    /// The first hosts a game under this name, and the rest find and join it, all by the menus.
+    fn games_joined(host: &str, guests: usize) -> Vec<Game> {
+        let mut games: Vec<Game> = (0..=guests)
+            .map(|n| {
+                let mut game = Game::new(W, H).with_start_seed(40 + n as u32);
+                game.set_screen(Screen::MainMenu);
+                game.skirmish.commander = match n {
+                    0 => host.to_string(),
+                    _ => format!("Guest {n}"),
+                };
+                click(&mut game, Action::Multiplayer);
+                game
+            })
+            .collect();
+        click(&mut games[0], Action::HostGame);
+        assert_eq!(games[0].screen, Screen::SkirmishSetup);
+        for n in 1..games.len() {
+            let row = |game: &Game| {
+                let mut found = game.games_found().iter();
+                found.position(|found| found.notice.name == host)
+            };
+            assert!(play_on(&mut games, |games| row(&games[n]).is_some()));
+            let row = row(&games[n]).unwrap();
+            click(&mut games[n], Action::PickGame(row));
+            click(&mut games[n], Action::JoinGame);
+            assert!(play_on(&mut games, |games| {
+                games[n].screen == Screen::SkirmishSetup
+                    && games.iter().take(n + 1).all(|game| {
+                        let session = game.session.as_ref().unwrap();
+                        session.room.members.len() == n + 1
+                    })
+            }));
+        }
+        games
+    }
+
+    /// Leaves no side to the computer.
+    fn fight_alone(games: &mut [Game]) {
+        games[0].skirmish.ai_players = games.len() as i32 - 1;
+        assert!(play_on(games, |games| {
+            games.iter().all(|game| game.skirmish == games[0].skirmish)
+        }));
+    }
+
+    /// Has every guest accept, and the host start, and plays on until all fight.
+    fn start_together(games: &mut [Game]) {
+        for guest in &mut games[1..] {
+            click_widget(guest, Action::StartBattle);
+        }
+        let is_ready = |game: &Game| game.session.as_ref().unwrap().room.is_ready();
+        assert!(play_on(games, |games| games.iter().all(is_ready)));
+        click_widget(&mut games[0], Action::StartBattle);
+        assert!(play_on(games, |games| {
+            games.iter().all(|game| game.screen == Screen::InGame)
+        }));
+    }
+
+    /// Plays so many turns on, the same on every copy.
+    fn play_turns(games: &mut [Game], turns: usize) {
+        for _ in 0..turns {
+            let before: Vec<f32> = games.iter().map(Game::battle_time).collect();
+            assert!(
+                play_on(games, |games| {
+                    let mut times = games.iter().map(Game::battle_time);
+                    let first = times.next().unwrap();
+                    first > before[0] && times.all(|time| time == first)
+                }),
+                "stuck at {before:?}: {:?}",
+                games.iter().map(|g| &g.lobby_notice).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    fn is_alike(games: &[Game]) -> bool {
+        games
+            .iter()
+            .all(|game| game.battle_sum() == games[0].battle_sum())
+    }
+
+    #[test]
+    fn one_hosts_a_game_on_the_network_and_another_joins_and_they_set_it_up_together() {
+        let mut games = games_joined("Setting Up", 1);
+        for game in &games {
+            let room = &game.session.as_ref().unwrap().room;
+            let names: Vec<&str> = room.members.iter().map(|m| m.name.as_str()).collect();
+            assert_eq!(names, ["Setting Up", "Guest 1"]);
+            assert_eq!(game.member_in_slot(0).unwrap().name, "Guest 1");
+            crate::render::build_frame(game);
+        }
+        let codes: Vec<String> = games
+            .iter()
+            .map(|g| g.session.as_ref().unwrap().code())
+            .collect();
+        assert_eq!(codes[0], codes[1]);
+
+        // The guest sees to their own side alone, and the host to the rest.
+        let before = games[0].skirmish.clone();
+        click_widget(&mut games[1], Action::CycleFaction);
+        click_widget(&mut games[0], Action::CycleOpponentFaction(0));
+        click_widget(&mut games[1], Action::CycleOpponentFaction(0));
+        click_widget(&mut games[1], Action::CycleOpponentAlly(0, 1));
+        click_widget(&mut games[1], Action::CycleOpponentKind(0));
+        let wanted = games[1].skirmish.opponents[0];
+        assert!(play_on(&mut games, |games| games[0].skirmish.opponents[0] == wanted));
+        assert_eq!(wanted.faction, before.opponents[0].faction.next());
+        assert_ne!(wanted.color, before.opponents[0].color);
+        assert_eq!(games[0].skirmish.faction, before.faction);
+
+        // A change of the host's reaches the guest, who has to accept it anew.
+        let has_accepted = |game: &Game| game.member_in_slot(0).unwrap().accepted;
+        click_widget(&mut games[0], Action::StartBattle);
+        assert_eq!(games[0].screen, Screen::SkirmishSetup, "not accepted yet");
+        click_widget(&mut games[1], Action::StartBattle);
+        assert!(play_on(&mut games, |games| games.iter().all(has_accepted)));
+        click_widget(&mut games[0], Action::CycleFaction);
+        assert!(play_on(&mut games, |games| {
+            games[1].skirmish == games[0].skirmish && !games.iter().any(has_accepted)
+        }));
+
+        // Gone again, the guest has their own choices back, and the host is alone.
+        games[1].handle(Event::KeyDown(Key::Escape));
+        assert_eq!(games[1].screen, Screen::Lobby);
+        assert_eq!(games[1].skirmish.commander, "Guest 1");
+        assert!(play_on(&mut games, |games| games[0]
+            .member_in_slot(0)
+            .is_none()));
+        // And who hosts no more leaves nobody in their room.
+        let mut games = games_joined("Closing Soon", 1);
+        games[0].handle(Event::KeyDown(Key::Escape));
+        assert!(play_on(&mut games, |games| games[1].screen == Screen::Lobby));
+        assert!(games[1].lobby_notice.is_some());
+    }
+
+    #[test]
+    fn two_who_joined_play_one_battle_in_step_by_the_orders_of_both() {
+        let mut games = games_joined("In Step", 1);
+        games[0].skirmish.ai_players = 2;
+        games[0].skirmish.prebuilt_base = true;
+        games[0].skirmish.units = 12;
+        games[0].skirmish.money = 20_000;
+        assert!(play_on(&mut games, |games| games[1].skirmish == games[0].skirmish));
+        start_together(&mut games);
+        for (owner, game) in games.iter().enumerate() {
+            assert_eq!((game.player, game.teams.people()), (owner, &[0, 1][..]));
+            assert!(!game.is_paused());
+        }
+        play_turns(&mut games, 10);
+        assert!(is_alike(&games));
+
+        // Both build, train and send theirs at each other, each with only theirs selected.
+        for owner in 0..2 {
+            let game = &mut games[owner];
+            let foe = game.units.iter().find(|u| u.owner == 1 - owner).unwrap();
+            let (foe, at) = (foe.id, (foe.x, foe.z));
+            game.select_among(|u| !u.kind.is_building());
+            for unit in &mut game.units {
+                unit.selected = unit.owner == owner && !unit.kind.is_building();
+            }
+            let mine = game.chosen();
+            assert!(!mine.is_empty());
+            game.order(Order::Go {
+                units: mine.clone(),
+                to: at,
+                marching: true,
+                holding: false,
+            });
+            game.order(Order::Attack(mine[..2].to_vec(), foe));
+            // What is not theirs does not listen.
+            game.order(Order::Sell(foe));
+            let house = game.faction_of(owner);
+            game.order(Order::Construct(Role::Windtrap, house));
+            let soldier = Role::survivor(house);
+            game.order(Order::Make(soldier, house));
+        }
+        play_turns(&mut games, 2);
+        // The screens and messages of one do not hold up the other.
+        games[1].handle(Event::KeyDown(Key::Escape));
+        assert_eq!(games[1].screen, Screen::EscapeMenu);
+        play_turns(&mut games, 600);
+        assert!(is_alike(&games));
+        for game in &games {
+            assert!(game.session.is_some(), "{:?}", game.lobby_notice);
+        }
+    }
+
+    #[test]
+    fn battles_that_are_not_alike_any_more_are_told_to_both() {
+        let mut games = games_joined("Out Of Step", 1);
+        start_together(&mut games);
+        games[1].money[0] += 1;
+        assert!(play_on(&mut games, |games| {
+            games.iter().all(|game| game.screen == Screen::Lobby)
+        }));
+        for game in &games {
+            assert_eq!(
+                game.lobby_notice.as_deref(),
+                Some("The games are out of step")
+            );
+        }
+    }
+
+    #[test]
+    fn who_leaves_a_battle_loses_it_and_the_others_play_on() {
+        // The host retires first: its copy passes on what the other two order.
+        let mut games = games_joined("Leaving", 2);
+        fight_alone(&mut games);
+        start_together(&mut games);
+        click_hud(&mut games[0], Action::HudSmall(hud::RETREAT_BUTTON));
+        click_hud(&mut games[0], Action::HudSmall(hud::RETREAT_BUTTON));
+        assert!(play_on(&mut games, |games| games[0].screen == Screen::BattleStats));
+        assert_eq!(games[0].outcome, Some(Outcome::Defeat));
+        assert!(
+            games[1..]
+                .iter()
+                .all(|game| game.is_defeated(0) && game.outcome.is_none())
+        );
+        assert!(play_on(&mut games, |games| {
+            games[1].battle_time() > games[0].battle_time() + 5.0
+        }));
+        // Then one of them goes without a word, and the last has won.
+        games.remove(1);
+        assert!(play_on(&mut games, |games| {
+            games[1].outcome == Some(Outcome::Victory)
+        }));
+        assert!(play_on(&mut games, |games| games[1].screen == Screen::BattleStats));
+        click(&mut games[1], Action::LeaveBattleStats);
+        assert_eq!(games[1].screen, Screen::Lobby);
+        assert_eq!(games[1].skirmish.commander, "Guest 2");
+
+        // With the host gone without a word, the only guest has won.
+        let mut games = games_joined("Vanishing", 1);
+        fight_alone(&mut games);
+        start_together(&mut games);
+        games.remove(0);
+        assert!(play_on(&mut games, |games| {
+            games[0].outcome == Some(Outcome::Victory)
+        }));
     }
 }

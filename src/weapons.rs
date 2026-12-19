@@ -1720,6 +1720,9 @@ impl Combat {
             unit.altitude += wreck.velocity.1 * dt;
             unit.bank += wreck.spin * dt;
             unit.heading += wreck.spin * 0.4 * dt;
+            if !terrain.on_map(unit.x, unit.z) {
+                return false;
+            }
             let ground = terrain.height_at(unit.x, unit.z).max(0.0);
             if unit.y + unit.altitude <= ground {
                 hits.push((*unit, ground));
@@ -4815,6 +4818,20 @@ mod tests {
         run(&mut combat, &mut units, 3.0);
         assert!(combat.wrecks.is_empty());
         assert_eq!(units[0].health, health);
+    }
+
+    #[test]
+    fn a_wreck_falling_off_the_map_is_gone_without_a_blast() {
+        let mut plane = Unit::for_test(10.0, 2715.0, UnitKind::Aircraft);
+        plane.altitude = 500.0;
+        let mut combat = Combat::default();
+        combat.shoot_down(&plane);
+        combat.wrecks[0].velocity = (-100.0, 0.0, 0.0);
+        combat.advance(&mut [], &Relations::of_teams(&TEAMS), flat(), 0.05);
+        assert_eq!(combat.wrecks.len(), 1, "still over the map");
+        combat.advance(&mut [], &Relations::of_teams(&TEAMS), flat(), 0.1);
+        assert!(combat.wrecks.is_empty(), "gone over its edge");
+        assert!(combat.blasts.is_empty(), "with no blast");
     }
 
     /// A unit of a role at a point, for the player, its weapon as the role's.

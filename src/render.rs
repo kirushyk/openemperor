@@ -2451,7 +2451,7 @@ fn draw_primary(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit
 /// A unit's chevrons over it, the disc's for its rank added to what is behind them, as the
 /// original hangs them.
 fn draw_medals(canvas: &mut Canvas, view: &battlefield::View, unit: &Unit) {
-    if let Some((layer, size, top)) = original::chevrons(unit) {
+    if let Some((layer, size, top, over)) = original::chevrons(unit) {
         let y = unit.y + unit.altitude;
         let (Some((x, high)), Some((_, low))) = (
             view.project(unit.x, y + top, unit.z),
@@ -2460,11 +2460,18 @@ fn draw_medals(canvas: &mut Canvas, view: &battlefield::View, unit: &Unit) {
             return;
         };
         let side = low - high;
-        let corner = |(u, v): (f32, f32)| Vertex {
-            u,
-            v,
-            layer: layer as f32,
-            ..Vertex::light((x + (u - 0.5) * side, high + v * side), [1.0; 3])
+        let corner = |(u, v): (f32, f32)| {
+            let at = (x + (u - 0.5) * side, high + v * side);
+            if over {
+                Vertex::pictured(at, (u, v), layer)
+            } else {
+                Vertex {
+                    u,
+                    v,
+                    layer: layer as f32,
+                    ..Vertex::light(at, [1.0; 3])
+                }
+            }
         };
         canvas.vertices.extend(
             [

@@ -5238,15 +5238,21 @@ fn wiped(share: f32) -> Vec<[f32; 2]> {
 
 /// The chevrons over a unit of this rank, and how wide they are and how high their top hangs
 /// over it, as GAME.EXE's 0x4c7aa0 hangs them: as wide as `GuardShieldSize` over a machine,
-/// a third of it over a soldier or a building (0x4c7b08, 0x4c7b1e).
-pub fn chevrons(unit: &Unit) -> Option<(usize, f32, f32)> {
+/// a third of it over a soldier or a building (0x4c7b08, 0x4c7b1e), and whether they are laid
+/// over what is behind them by their alpha rather than added to it.
+pub fn chevrons(unit: &Unit) -> Option<(usize, f32, f32, bool)> {
     let halo = ORIGINAL.get()?.halo.as_ref()?;
     let layer = *halo.veteran.get((unit.rank() as usize).checked_sub(1)?)?;
     let size = match unit.kind {
         UnitKind::Vehicle | UnitKind::Aircraft => halo.size,
         _ => halo.size / 3.0,
     };
-    Some((layer, size, size * CHEVRONS_HANG))
+    Some((
+        layer,
+        size,
+        size * CHEVRONS_HANG,
+        halo.over.contains(&layer),
+    ))
 }
 
 /// A model standing in a place at a frame, nothing of it turning on its own.
@@ -6448,6 +6454,10 @@ mod tests {
         assert!(
             halo.health.iter().all(|layer| !halo.over.contains(layer)),
             "@!Health added"
+        );
+        assert!(
+            halo.veteran.iter().all(|layer| halo.over.contains(layer)),
+            "!Veteran laid over by its alpha"
         );
         let picture = |layer: usize| {
             &pictures[layer * PICTURE_SIDE * PICTURE_SIDE * 4..][..PICTURE_SIDE * PICTURE_SIDE * 4]

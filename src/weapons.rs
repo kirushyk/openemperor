@@ -50,6 +50,11 @@ const BOMBARD_CALM_SECONDS: f32 = 7.0;
 /// How long a cannon takes to come forward again after it recoils.
 const RECOIL_SECONDS: f32 = 0.5;
 
+/// How little of a reload, in seconds, may be left for it to count as done: far less than an
+/// update, but more than counting a reload down an update at a time leaves of it, so that a
+/// `ReloadCount` of 100 updates takes 100 and not 101.
+const RELOAD_SLACK: f32 = 1e-3;
+
 /// How long a missile tank takes to reload once its whole salvo has gone, in seconds.
 const ROCKET_RELOAD_SECONDS: f32 = 8.0;
 /// How long a rocket turret reloads after its second two rockets: the rest of its
@@ -2426,7 +2431,8 @@ impl Combat {
                     .salvo()
                     .is_some_and(|(shots, _)| unit.salvo_fired == shots)
             };
-            if units[i].cooldown <= 0.0 && salvo_over(&units[i]) {
+            let reloaded = |unit: &Unit| unit.cooldown <= RELOAD_SLACK;
+            if reloaded(&units[i]) && salvo_over(&units[i]) {
                 units[i].salvo_fired = 0;
             }
             if !units[i].has_rockets()
@@ -2440,12 +2446,12 @@ impl Combat {
                 continue;
             }
             let must_aim = must_turn_to_fire(&units[i]);
-            if !must_aim && units[i].cooldown > 0.0 {
+            if !must_aim && !reloaded(&units[i]) {
                 continue;
             }
             let aim = choose_aim(units, i, teams, terrain);
             let aimed = !must_aim || turn_to_aim(units, i, aim, dt);
-            if units[i].cooldown > 0.0 {
+            if !reloaded(&units[i]) {
                 continue;
             }
             let Some(aim) = aim else {
@@ -6166,6 +6172,38 @@ mod tests {
             );
             assert!(distance(fired_from[0], fired_from[2]) < 2.263, "and back");
             assert!(units[1].health < units[1].max_health());
+        }
+    }
+
+    #[test]
+    fn the_machine_gun_turrets_fire_once_every_reload_count_of_their_rules() {
+        // The gun turret's one turret fires once each time it is ready, its two joints
+        // carrying the same bullet and reload (GAME.EXE 0x55210c, 0x5510b0).
+        for (role, reload_count) in [(Role::HkGunTurret, 100), (Role::AtPillbox, 25)] {
+            let mut target = target_at(135.8, 2715.0);
+            target.health = 1e9;
+            let mut units = [as_role(role, 0.0, 2715.0), target];
+            let mut combat = Combat::default();
+            let mut shots = Vec::new();
+            for update in 0..4 * reload_count {
+                let before = units[0].cooldown;
+                combat.advance(
+                    &mut units,
+                    &Relations::of_teams(&TEAMS),
+                    flat(),
+                    1.0 / UPDATES_PER_SECOND,
+                );
+                if units[0].cooldown > before {
+                    shots.push(update);
+                }
+            }
+            assert!(shots.len() >= 3, "{role:?}: {shots:?}");
+            assert!(
+                shots
+                    .windows(2)
+                    .all(|pair| pair[1] - pair[0] == reload_count),
+                "{role:?}: {shots:?}"
+            );
         }
     }
 

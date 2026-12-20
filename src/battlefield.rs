@@ -57,13 +57,16 @@ pub const SAND: [f32; 3] = [0.78, 0.64, 0.40];
 
 /// The original's camera, as its `CAMERA.INI` has it. It stands this far from what it looks
 /// at, divided by its zoom, which goes from far out to near in between these two. It looks
-/// down at the ground this many degrees, and turned this far: at that turn the map's columns
-/// run down the screen to the right and its rows down to the left.
+/// down at the ground this many degrees at the usual zoom, down to the least of these near in
+/// and up to the most far out, and turned this far: at that turn the map's columns run down
+/// the screen to the right and its rows down to the left.
 const DISTANCE: f32 = 1290.0;
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 1.25;
 const DEFAULT_ZOOM: f32 = 1.0;
 const TILT_DEGREES: f32 = 50.0;
+const MIN_TILT_DEGREES: f32 = 30.0;
+const MAX_TILT_DEGREES: f32 = 70.0;
 const DEFAULT_ANGLE_DEGREES: f32 = 45.0;
 /// How a battle opens in the original: from this far out, turning through this many degrees
 /// to the usual view in this many seconds.
@@ -1543,6 +1546,35 @@ impl Camera {
     fn distance(self) -> f32 {
         DISTANCE / self.zoom.max(0.01)
     }
+
+    /// How far it looks down below the horizon, in radians. As GAME.EXE's camera (0x5324f0)
+    /// it tilts with the zoom, by what its distance is multiplied by: from the least tilt near
+    /// in to the usual one at the usual zoom, and on to the most far out. While a battle opens
+    /// it looks from straight down to that tilt as it comes in (0x531f6a).
+    fn tilt(self) -> f32 {
+        let times = |zoom: f32| 1.0 / zoom.max(0.01);
+        let (least, usual, most) = (
+            MIN_TILT_DEGREES.to_radians(),
+            TILT_DEGREES.to_radians(),
+            MAX_TILT_DEGREES.to_radians(),
+        );
+        let zoomed = |zoom: f32| {
+            let (near, usual_times, far) = (times(MAX_ZOOM), times(DEFAULT_ZOOM), times(MIN_ZOOM));
+            let times = times(zoom).clamp(near, far);
+            if times < usual_times {
+                least + (usual - least) * (times - near) / (usual_times - near)
+            } else {
+                usual + (most - usual) * (times - usual_times) / (far - usual_times)
+            }
+        };
+        let landing = zoomed(self.zoom_target);
+        if self.opening > 0.0 {
+            let (start, end) = (times(START_ZOOM), times(self.zoom_target));
+            let still = ((times(self.zoom) - end) / (start - end)).clamp(0.0, 1.0);
+            return landing + (std::f32::consts::FRAC_PI_2 - landing) * still;
+        }
+        zoomed(self.zoom)
+    }
 }
 
 /// The focal lengths across and down for a screen this big, as the original's projection has
@@ -1572,7 +1604,7 @@ pub struct View {
 
 impl View {
     pub fn new(camera: Camera, width: f32, height: f32) -> Self {
-        let (sin, cos) = TILT_DEGREES.to_radians().sin_cos();
+        let (sin, cos) = camera.tilt().sin_cos();
         let (altitude, back) = (camera.distance() * sin, camera.distance() * cos);
         let (right, down) = screen_axes(camera.yaw);
         View {
@@ -2284,20 +2316,52 @@ mod tests {
     }
 
     #[test]
+    fn the_camera_tilts_with_the_zoom_as_the_originals_does() {
+        // Its distance is multiplied by 0.8 near in, 1 at the usual zoom and 2 far out.
+        let tilt_at = |zoom: f32| {
+            let mut camera = Camera::centered();
+            (camera.zoom, camera.zoom_target) = (zoom, zoom);
+            pitch(camera)
+        };
+        let near_by = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(near_by(tilt_at(MAX_ZOOM), MIN_TILT_DEGREES), "near in");
+        assert!(near_by(tilt_at(DEFAULT_ZOOM), TILT_DEGREES));
+        assert!(near_by(tilt_at(MIN_ZOOM), MAX_TILT_DEGREES), "far out");
+        // Halfway along the distance from the usual to the farthest, halfway up the tilt.
+        assert!(near_by(tilt_at(1.0 / 1.5), 60.0));
+        assert!(near_by(tilt_at(1.0 / 0.9), 40.0));
+        assert!(
+            near_by(tilt_at(0.1), MAX_TILT_DEGREES),
+            "no farther than the farthest"
+        );
+
+        // A battle opens looking straight down, and comes to the usual tilt as it comes in.
+        let mut camera = Camera::centered();
+        camera.open();
+        assert!(near_by(pitch(camera), 90.0), "{}", pitch(camera));
+        let mut last = 90.0;
+        for _ in 0..40 {
+            camera.ease_zoom(START_SECONDS / 40.0);
+            let now = pitch(camera);
+            assert!(now <= last + 0.01, "{now} after {last}");
+            last = now;
+        }
+        assert!(near_by(last, TILT_DEGREES), "{last}");
+    }
+
+    #[test]
     fn the_camera_stands_as_far_as_the_original_puts_it_looking_down_as_it_does() {
         let camera = Camera::centered();
         let view = View::new(camera, W, H);
         let [x, y, z] = view.position;
         let away = (x - camera.x).hypot(y).hypot(z - camera.z);
         assert!(near(away, DISTANCE, 0.5), "{away}");
-        for share in [0.0, 0.5, 1.0] {
-            assert!(
-                (pitch(at_zoom(share)) - TILT_DEGREES).abs() < 0.01,
-                "{share}"
-            );
-        }
-        let far = View::new(at_zoom(0.0), W, H).position[1];
-        let near_in = View::new(at_zoom(1.0), W, H).position[1];
+        assert!((pitch(camera) - TILT_DEGREES).abs() < 0.01);
+        let away = |camera: Camera| {
+            let [x, y, z] = View::new(camera, W, H).position;
+            (x - camera.x).hypot(y).hypot(z - camera.z)
+        };
+        let (far, near_in) = (away(at_zoom(0.0)), away(at_zoom(1.0)));
         assert!(near(far / near_in, MAX_ZOOM / MIN_ZOOM, 0.01));
         let mut camera = Camera::centered();
         camera.zoom_by(1000.0);

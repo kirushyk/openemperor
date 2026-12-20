@@ -2304,35 +2304,105 @@ fn draw_flamelet(
     draw_glare(canvas, view, flamelet.position, size, glow);
 }
 
-/// Around each selected armed tower and air defense platform, a low see-through green wall
-/// as far out as it reaches.
+/// Around each of the player's selected things whose rules give it a `RangeIndicator`, the wall
+/// GAME.EXE stands on its range (0x51d660): 90 pieces round a circle half a tile past that many
+/// tiles, from 20 under the lowest ground on it to 32 over the highest, painted down its
+/// picture as `range_wall_bands` says, and seen through by its alpha. GAME.EXE paints
+/// its outside whole and its inside two thirds as bright, each seen from its own side only.
 fn draw_tower_ranges(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
-    const SIDES: usize = 96;
-    const WALL_HEIGHT: f32 = 20.36;
-    const FOOT_ALPHA: f32 = 0.38;
-    const TOP_ALPHA: f32 = 0.08;
-    const WALL_GREEN: [f32; 3] = [0.3, 1.0, 0.4];
+    const PIECES: usize = 90;
+    /// How many points round the circle GAME.EXE finds the ground's height at, 8 degrees
+    /// apart from the first at 8 (0x51d9a9).
+    const SOUNDINGS: usize = 44;
+    const OVER: f32 = 32.0;
+    const UNDER: f32 = 20.0;
+    const INSIDE: f32 = 2.0 / 3.0;
+    let Some(colors) = original::range_wall() else {
+        return;
+    };
     let terrain = battlefield::terrain(game.battle_map);
-    for tower in game.units.iter().filter(|u| {
-        u.selected && (u.kind == UnitKind::Tower || u.role == Role::HkAdp) && u.weapon.is_armed()
-    }) {
-        let radius = tower.range();
-        let foot = |i: usize| {
-            let (sin, cos) = (i as f32 / SIDES as f32 * TAU).sin_cos();
-            let (x, z) = (tower.x + radius * cos, tower.z + radius * sin);
-            (x, terrain.height_at(x, z).max(0.0) + OVER_GROUND, z)
+    let [ex, _, ez] = view.position();
+    for thing in game
+        .units
+        .iter()
+        .filter(|u| u.selected && u.owner == game.player)
+    {
+        let Some(tiles) = thing.role.range_indicator() else {
+            continue;
         };
-        let top = |(x, y, z): Point| (x, y + WALL_HEIGHT, z);
-        let (low, high) = (
-            with_alpha(WALL_GREEN, FOOT_ALPHA),
-            with_alpha(WALL_GREEN, TOP_ALPHA),
-        );
-        for i in 0..SIDES {
-            let (a, b) = (foot(i), foot(i + 1));
-            canvas.deep_fill(view, [(a, low), (b, low), (top(b), high)]);
-            canvas.deep_fill(view, [(a, low), (top(b), high), (top(a), high)]);
+        let radius = f32::from(tiles) * battlefield::CELL_SIDE + battlefield::CELL_SIDE / 2.0;
+        let round = |angle: f32| {
+            let (sin, cos) = angle.sin_cos();
+            (thing.x + radius * cos, thing.z + radius * sin)
+        };
+        let heights = (1..=SOUNDINGS).map(|n| {
+            let (x, z) = round(n as f32 / SOUNDINGS as f32 * TAU * 44.0 / 45.0);
+            terrain.height_at(x, z)
+        });
+        let (low, high) = heights.fold((f32::MAX, f32::MIN), |(l, h), y| (l.min(y), h.max(y)));
+        let bands = range_wall_bands(high + OVER, low - UNDER, colors);
+        for piece in 0..PIECES {
+            let (a, b) = (
+                round(piece as f32 / PIECES as f32 * TAU),
+                round((piece + 1) as f32 / PIECES as f32 * TAU),
+            );
+            // Its outside is seen where the eye is beyond the piece, away from the middle.
+            let (mx, mz) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+            let outside = (mx - thing.x) * (ex - mx) + (mz - thing.z) * (ez - mz) > 0.0;
+            let shade = if outside { 1.0 } else { INSIDE };
+            let color = |[r, g, b, a]: [f32; 4]| [r * shade, g * shade, b * shade, a];
+            for pair in bands.windows(2) {
+                let [(upper, above), (lower, below)] = [pair[0], pair[1]];
+                let corner = |(x, z): (f32, f32), y: f32| (x, y, z);
+                let (above, below) = (color(above), color(below));
+                canvas.deep_fill(
+                    view,
+                    [
+                        (corner(a, upper), above),
+                        (corner(b, upper), above),
+                        (corner(b, lower), below),
+                    ],
+                );
+                canvas.deep_fill(
+                    view,
+                    [
+                        (corner(a, upper), above),
+                        (corner(b, lower), below),
+                        (corner(a, lower), below),
+                    ],
+                );
+            }
         }
     }
+}
+
+/// The heights a range wall from `top` down to `bottom` changes color at, from its top, and
+/// its color at each, as GAME.EXE paints it down the picture whose colors down its edge are
+/// `colors`: from 1/64 of the way down at its top to a 256th of its height at its foot, but no
+/// further than 63/64 (0x51dbdc), evenly between, blending from one texel's middle to the
+/// next's.
+fn range_wall_bands(top: f32, bottom: f32, colors: &[[f32; 4]]) -> Vec<(f32, [f32; 4])> {
+    const FIRST: f32 = 1.0 / 64.0;
+    const LAST: f32 = 63.0 / 64.0;
+    const PER_UNIT: f32 = 1.0 / 256.0;
+    let rows = colors.len() as f32;
+    let foot = ((top - bottom) * PER_UNIT).min(LAST);
+    let color_at = |v: f32| {
+        let at = (v * rows - 0.5).clamp(0.0, rows - 1.0);
+        let (row, share) = (at.floor() as usize, at.fract());
+        let next = (row + 1).min(colors.len() - 1);
+        std::array::from_fn(|n| colors[row][n] + (colors[next][n] - colors[row][n]) * share)
+    };
+    let height_at = |v: f32| top - (v - FIRST) / (foot - FIRST).max(f32::EPSILON) * (top - bottom);
+    let middles = (0..colors.len())
+        .map(|row| (row as f32 + 0.5) / rows)
+        .filter(|&v| v > FIRST && v < foot);
+    [FIRST]
+        .into_iter()
+        .chain(middles)
+        .chain([foot])
+        .map(|v| (height_at(v), color_at(v)))
+        .collect()
 }
 
 /// While the superweapon waits for a click, a ring on the ground shows what it would hit.
@@ -4162,6 +4232,33 @@ mod thread_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_range_wall_is_painted_down_its_picture_from_a_64th_to_a_256th_of_its_height() {
+        // A picture 32 texels tall, its alpha the texel's row.
+        let colors: Vec<[f32; 4]> = (0..32).map(|row| [1.0, 1.0, 1.0, row as f32]).collect();
+        // On flat ground: 52 tall, its foot 52/256 of the way down.
+        let bands = range_wall_bands(132.0, 80.0, &colors);
+        let (top, first) = bands[0];
+        let (foot, last) = *bands.last().unwrap();
+        assert_eq!((top, foot), (132.0, 80.0));
+        assert!(first[3].abs() < 1e-4, "the top row's middle: {first:?}");
+        let v = 52.0 / 256.0;
+        assert!((last[3] - (v * 32.0 - 0.5)).abs() < 1e-3, "{last:?}");
+        // A band at each texel's middle between, evenly down from the top to the foot.
+        assert_eq!(bands.len(), 2 + 5);
+        for &(height, color) in &bands[1..bands.len() - 1] {
+            let v = 1.0 / 64.0 + (132.0 - height) / 52.0 * (52.0 / 256.0 - 1.0 / 64.0);
+            assert!(
+                (color[3] - (v * 32.0 - 0.5)).abs() < 1e-3,
+                "{height} {color:?}"
+            );
+        }
+        // A tall one is painted no further than 63/64 of the way down at its foot.
+        let tall = range_wall_bands(1000.0, 0.0, &colors);
+        assert!((tall.last().unwrap().1[3] - 31.0).abs() < 1e-3);
+        assert_eq!(tall.last().unwrap().0, 0.0);
+    }
 
     #[test]
     fn each_menu_screen_has_its_own_scene_a_briefing_its_houses() {

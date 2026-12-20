@@ -357,6 +357,9 @@ const CHAOS_MARKS: [&str; 3] = [
 /// The picture of the radiation the Death Hand leaves on the ground: the patch of its
 /// `DeathHandSplat`'s model, `deathhandsplat.xbf`.
 const STAIN: &str = "deathhandhit2.tga";
+/// The picture of the wall round a selected tower's range, which GAME.EXE paints it with
+/// (0x51d5c1).
+const RANGE_WALL: &str = "systemrange_32.tga";
 /// The part of the Harkonnen palace's model that is the warhead it raises, which the Death
 /// Hand leaves from.
 const WARHEAD: &str = "HK_warhead";
@@ -1194,6 +1197,9 @@ struct Original {
     reticule: Option<usize>,
     /// The selection halo's pictures and pace, if the disc has its script.
     halo: Option<Halo>,
+    /// The colors down the left edge of the range wall's picture, from its top, if the disc has
+    /// it: all of it GAME.EXE shows.
+    range_wall: Option<Vec<[f32; 4]>>,
     pictures: Vec<u8>,
     /// How many pictures the models, spice and build buttons have, after which a map's own come.
     layers: usize,
@@ -2145,6 +2151,14 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         layers - 1
     });
     let halo = read_halo(&archive, &mut pictures, &mut layers);
+    let range_wall = archive
+        .read(&format!("{TEXTURES}{RANGE_WALL}"))
+        .and_then(|data| xbf::tga(&data))
+        .map(|image| {
+            (0..image.height)
+                .map(|row| image.pixels[row * image.width].map(|c| f32::from(c) / 255.0))
+                .collect()
+        });
     let mut give = |name: &str| {
         let image = xbf::tga(&archive.read(&format!("{TEXTURES}{name}.tga"))?)?;
         pictures.extend(square(&image, false));
@@ -2270,6 +2284,7 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         stain,
         reticule,
         halo,
+        range_wall,
         pictures,
         layers,
         icons,
@@ -5234,6 +5249,11 @@ fn wiped(share: f32) -> Vec<[f32; 2]> {
     let corners = (0..4).map(|n| std::f32::consts::FRAC_PI_4 + n as f32 * FRAC_PI_2);
     let turns = std::iter::once(0.0).chain(corners.filter(|&at| at < end));
     turns.chain([end]).map(on_rim).collect()
+}
+
+/// The colors down the range wall's picture, from its top, if the disc has it.
+pub fn range_wall() -> Option<&'static [[f32; 4]]> {
+    ORIGINAL.get()?.range_wall.as_deref()
 }
 
 /// The chevrons over a unit of this rank, and how wide they are and how high their top hangs

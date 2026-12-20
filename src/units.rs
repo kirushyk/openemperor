@@ -669,6 +669,20 @@ const AI_THREATS: [(&str, u8); 78] = [
     ("SMQuad", 60),
 ];
 
+/// How many tiles out the range shown round each of these stands when it is selected, the
+/// rules' `RangeIndicator`: what the rules give none, GAME.EXE shows none of (0x525ba5).
+const RANGE_INDICATORS: [(&str, u8); 9] = [
+    ("HKFlameTurret", 8),
+    ("HKGunTurret", 10),
+    ("ATPillBox", 9),
+    ("ATRocketTurret", 12),
+    ("ORPopUpTurret", 9),
+    ("ORGasTurret", 14),
+    ("TLTurret", 10),
+    ("HKADP", 10),
+    ("ORADP", 10),
+];
+
 /// What killing one of these earns, the rules' `Score`, for those the rules name and that are
 /// no part of ours.
 const SCORES: [(&str, u32); 32] = [
@@ -2934,6 +2948,14 @@ impl Role {
             }
         }
         own.or(first).unwrap_or(0)
+    }
+
+    /// How many tiles out its range is shown when it is selected, the rules' `RangeIndicator`.
+    pub fn range_indicator(self) -> Option<u8> {
+        RANGE_INDICATORS
+            .iter()
+            .find(|&&(name, _)| Role::named(name).is_some_and(|(role, _)| role == self))
+            .map(|&(_, tiles)| tiles)
     }
 
     /// The rules' `Debris` it throws when it is destroyed, its house's own if the houses' differ.
@@ -11850,6 +11872,16 @@ crate::save::saved! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_towers_the_rules_give_a_range_indicator_show_their_range_and_no_others() {
+        for (name, tiles) in RANGE_INDICATORS {
+            let (role, _) = Role::named(name).unwrap();
+            assert_eq!(role.range_indicator(), Some(tiles), "{name}");
+        }
+        assert_eq!(Role::AtAdp.range_indicator(), None);
+        assert_eq!(Role::Harvester.range_indicator(), None);
+    }
     use crate::battlefield::{Camera, Ground, MAP_MIDDLE, View, terrain};
 
     const MAP_MIDDLE_X: f32 = MAP_MIDDLE.0;

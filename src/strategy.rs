@@ -85,6 +85,17 @@ const EDGE: i32 = 2;
 const OR_KOBRA_DEPLOY_CHANCE: f32 = 0.2;
 const OR_KOBRA_PACK_UP_CHANCE: f32 = 0.25;
 
+/// How many an opponent of a kind first gathers before attacking, how many more each attack
+/// after that waits for, and the seconds before it may first set off: an attacker sets off
+/// early and often; a defensive one keeps a big army home first.
+fn waves(kind: OpponentKind) -> (usize, usize, f32) {
+    match kind {
+        OpponentKind::Attacker => (5, 2, 45.0),
+        OpponentKind::Competent => (8, 2, 90.0),
+        OpponentKind::Defensive => (14, 3, 150.0),
+    }
+}
+
 /// One opponent's plan.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Strategy {
@@ -115,12 +126,7 @@ pub struct Strategy {
 
 impl Strategy {
     pub fn new(owner: usize, kind: OpponentKind) -> Self {
-        // An attacker sets off early and often; a defensive one keeps a big army home first.
-        let (wave_size, growth, first_attack_in) = match kind {
-            OpponentKind::Attacker => (5, 2, 45.0),
-            OpponentKind::Competent => (8, 2, 90.0),
-            OpponentKind::Defensive => (14, 3, 150.0),
-        };
+        let (wave_size, growth, first_attack_in) = waves(kind);
         Strategy {
             owner,
             wave_size,
@@ -134,6 +140,22 @@ impl Strategy {
             tech: u32::MAX,
             raids: Vec::new(),
         }
+    }
+
+    /// Plays as an opponent of this kind from now on, as a script's SetAiSideBehaviour has
+    /// GAME.EXE's computer take on another personality (0x431f70): its next attacks wait for
+    /// as many as that kind's do, and its first, if it has not set off yet, comes no later.
+    pub fn take_on(&mut self, kind: OpponentKind) {
+        let (wave_size, growth, first_attack_in) = waves(kind);
+        self.wave_size = wave_size;
+        self.growth = growth;
+        self.first_attack_in = self.first_attack_in.min(first_attack_in);
+    }
+
+    /// Calls back all it sent to attack, as GAME.EXE's retreat tactic moves a side's army to
+    /// its retreat point (0x44fbd0): they gather in front of its base again with the rest.
+    pub fn fall_back(&mut self) {
+        self.attackers.clear();
     }
 
     /// Deploys its MCV where it has stopped, and works on its base from there, paying for it

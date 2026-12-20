@@ -1367,9 +1367,16 @@ impl Campaign {
             'a'
         };
         let phase = |category: u32| {
-            let key = format!("Phase{}", self.phase);
+            // The Harkonnen's civil war opens with its own phases' movie while a side is still
+            // to be taken, either side's alike.
+            let number = match self.next() {
+                Next::Side => COPEC_PHASE,
+                _ => self.phase,
+            };
+            let key = format!("Phase{number}");
             let keys = match self.phase {
-                // Whose homeworld is attacked: `a` the house after the player's, else `b`.
+                // Whose homeworld is attacked: `a` the house after the player's, else `b`;
+                // the Harkonnen's by their baron too, though not their failures.
                 HOMEWORLD_PHASE | FINAL_PHASE => {
                     let enemy = if self.homeworld_attacked() == Some(self.house.next()) {
                         'a'
@@ -1377,7 +1384,9 @@ impl Campaign {
                         'b'
                     };
                     match self.house {
-                        Faction::Harkonnen => vec![format!("{key}{enemy}{baron}")],
+                        Faction::Harkonnen => {
+                            vec![format!("{key}{enemy}{baron}"), format!("{key}{enemy}")]
+                        }
                         _ => vec![format!("{key}{enemy}")],
                     }
                 }
@@ -1663,7 +1672,7 @@ pub(crate) mod tests {
     /// Lines of the disc's `Movies.txt`, as it writes them.
     const MOVIES_TXT: &str = "#define Generic\t\t\t\t0\r\n#define GenericAT\t\t\t1\n\
         #define GenericHK\t\t\t3\n#define PhaseStartAT\t\t4\n#define PhaseStartHK\t\t6\n\
-        #define PhaseFailedAT\t\t7\n#define TRUE 1\n#define FALSE 0\n#define HD 0\n#define CD_2 2\n\
+        #define PhaseFailedAT\t\t7\n#define PhaseFailedHK\t\t9\n#define TRUE 1\n#define FALSE 0\n#define HD 0\n#define CD_2 2\n\
         \tMovie (\"Credits\",\tGeneric, \"Credits\", FALSE, HD);\n\
         \tMovie (\"HouseWarning\", GenericAT, \"A09_F00E\", FALSE,\tCD_2);\t\t\t// Atreides Taunt\n\
         \tMovie (\"HouseWona\",\t\tGenericAT,\t\"A08_F01E\", TRUE,\tCD_2);\n\
@@ -1673,12 +1682,17 @@ pub(crate) mod tests {
         \tMovie (\"Phase1a\",\tPhaseStartAT,\t\"A01_F00E\", TRUE,\tCD_2);\n\
         \tMovie (\"Phase1e\",\tPhaseStartAT,\t\"A01_F02E\", FALSE,\tCD_2);\n\
         \tMovie (\"Phase1a\",\tPhaseStartHK,\t\"H02_F00E\", FALSE,\tCD_3);\n\
-        \tMovie (\"Phase10a\",\tPhaseFailedAT,\t\"A10_F00E\", FALSE,\tCD_2);\n";
+        \tMovie (\"Phase10a\",\tPhaseFailedAT,\t\"A10_F00E\", FALSE,\tCD_2);\n\
+        \tMovie (\"Phase14a\",\tPhaseStartHK,\t\"H05_F00E\", FALSE,\tCD_3);\n\
+        \tMovie (\"Phase13a\",\tPhaseFailedHK,\t\"H12_F04E\", TRUE,\tCD_3);\n\
+        \tMovie (\"Phase13ae\",\tPhaseFailedHK,\t\"Credits\",\tFALSE,\tHD);\n\
+        \tMovie (\"Phase13b\",\tPhaseFailedHK,\t\"H12_F04E\", TRUE,\tCD_3);\n\
+        \tMovie (\"Phase13be\",\tPhaseFailedHK,\t\"Credits\",\tFALSE,\tHD);\n";
 
     #[test]
     fn movies_are_read_with_their_names_numbers_and_chains() {
         let movies = movies(MOVIES_TXT);
-        assert_eq!(movies.len(), 10, "comments left aside");
+        assert_eq!(movies.len(), 15, "comments left aside");
         assert_eq!(
             movies[1],
             Movie {
@@ -1724,6 +1738,22 @@ pub(crate) mod tests {
         );
         lost.phase = 10;
         assert_eq!(lost.interlude(10), ["A10_F00E"], "the Heighliner's failure");
+    }
+
+    #[test]
+    fn the_harkonnen_civil_war_opens_with_its_movie_and_a_lost_end_brings_its_failure_not_the_barons()
+     {
+        let mut campaign = on_the_map(Faction::Harkonnen);
+        campaign.enter(HOME_DEFENCE_PHASE);
+        assert_eq!(campaign.next(), Next::Side);
+        assert_eq!(
+            campaign.interlude(2),
+            ["H05_F00E"],
+            "before a side is taken"
+        );
+        campaign.phase = FINAL_PHASE;
+        campaign.over = Some(false);
+        assert_eq!(campaign.interlude(FINAL_PHASE), ["H12_F04E", "Credits"]);
     }
 
     /// A campaign past its first battle, on the map of its first phase.

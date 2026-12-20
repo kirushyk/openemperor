@@ -82,9 +82,11 @@ Options:
                      whether each was won, and quit
   --try-campaign <HOUSE>
                      Play a house's campaign through without a window, each battle fought
-                     as --try-missions fights it, once taking the jump point when it may
-                     and once never, and the Harkonnen civil war on each side; tell each
-                     battle, whether the campaign was won, and quit
+                     as --try-missions fights it, once taking a jump point when it may
+                     and twice only once nothing else is left, the first or the last,
+                     and the Harkonnen civil war on each side; tell each
+                     battle and the movies after it, whether the campaign was won, and
+                     quit
   --large-windtraps  Let the large windtrap be built, which the original's rules leave out
   --smelters         Let the smelter be built, which the original's rules leave out; it
                      only stands and uses power, as the rules give it no work
@@ -223,10 +225,20 @@ fn try_missions(house: &str) -> bool {
     all_won
 }
 
+/// How a run through a campaign picks the territory it attacks next.
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    /// A jump point the moment one is offered.
+    Jumping,
+    /// Anything but a jump point while there is anything else, then the first jump point, or
+    /// the last: each goes for another house's homeworld.
+    LongWay,
+    LongWayToTheLast,
+}
+
 /// Plays a house's campaign through without a window, each battle as `fight_out` fights it,
-/// the jump point taken once it may be, else the first territory there is, and the Harkonnen
-/// civil war on each side. Tells each battle and how the campaign ended; whether it was won
-/// every time.
+/// on each route, and the Harkonnen civil war on each side. Tells each battle, the movies
+/// after it and how the campaign ended; whether it was won every time.
 fn try_campaign(house: &str) -> bool {
     use campaign::{Campaign, Mission, Next, Side};
     /// More battles than any campaign takes: past these it is stuck.
@@ -247,10 +259,10 @@ fn try_campaign(house: &str) -> bool {
         _ => vec![Side::Copec],
     };
     let mut all_won = true;
-    let routes = sides
-        .into_iter()
-        .flat_map(|side| [(side, true), (side, false)]);
-    for (side, jump) in routes {
+    let routes = sides.into_iter().flat_map(|side| {
+        [Route::Jumping, Route::LongWay, Route::LongWayToTheLast].map(|route| (side, route))
+    });
+    for (side, route) in routes {
         let mut game = game::Game::new(1024.0, 768.0).with_start_seed(1);
         game.campaign = Some(Campaign::new(of, 1));
         let mut battles = 0;
@@ -263,15 +275,16 @@ fn try_campaign(house: &str) -> bool {
                 Next::Defend(at, by) => Mission::Defend(at, by),
                 Next::Pick => {
                     let targets = campaign.targets();
-                    // The jump point if taking it, else the first target that is not one.
+                    let jump = matches!(route, Route::Jumping);
                     let at = targets
                         .iter()
                         .copied()
                         .find(|&at| campaign.is_jump_point(at) == jump);
-                    match at
-                        .or(targets.first().copied())
-                        .and_then(|at| campaign.attack(at))
-                    {
+                    let otherwise = match route {
+                        Route::LongWayToTheLast => targets.last(),
+                        _ => targets.first(),
+                    };
+                    match at.or(otherwise.copied()).and_then(|at| campaign.attack(at)) {
                         Some(mission) => mission,
                         None => break Some(Next::Pick),
                     }
@@ -295,12 +308,15 @@ fn try_campaign(house: &str) -> bool {
             );
             if let Some(campaign) = game.campaign.as_mut() {
                 campaign.finish(mission, won);
+                let movies = campaign.interlude(phase);
+                if !movies.is_empty() {
+                    println!("      movies: {}", movies.join(", "));
+                }
             }
         };
         let won = end == Some(Next::Won);
         all_won &= won;
-        let route = if jump { "jumping" } else { "the long way" };
-        println!("{of:?} ({side:?} in a civil war, {route}): {end:?} after {battles} battles");
+        println!("{of:?} ({side:?} in a civil war, {route:?}): {end:?} after {battles} battles");
     }
     all_won
 }

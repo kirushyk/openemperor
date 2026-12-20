@@ -1,9 +1,10 @@
 ---
 id: TASK-146.12
 title: Script function F76 SideAIEnterBuilding
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T15:22:00Z'
+updated_date: '2026-12-20T21:40:00Z'
 labels: []
 dependencies: []
 parent_task_id: TASK-146
@@ -18,6 +19,12 @@ What the original does (case code at GAME.EXE file offset 0xf2a16, 0x83 bytes; +
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The game does what the original's SideAIEnterBuilding does, as described here, in whatever form fits our code (it need not be one function)
-- [ ] #2 A test runs a script that calls SideAIEnterBuilding and checks the effect
+- [x] #1 The game does what the original's SideAIEnterBuilding does, as described here, in whatever form fits our code (it need not be one function)
+- [x] #2 A test runs a script that calls SideAIEnterBuilding and checks the effect
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Carried out as part of TASK-334; see its summary. Test: mission's a_script_sets_a_sides_behaviour..._has_a_frigate_deliver and the game's tests for it.
+<!-- SECTION:FINAL_SUMMARY:END -->

@@ -98,6 +98,8 @@ const BUILD_OBJECT: u16 = 52;
 /// Infects a thing, which soon becomes a thing of a kind for a side: a Tleilaxu contaminator
 /// or leech.
 const OBJECT_INFECT: u16 = 55;
+/// A starport's frigate lands at a place and lets out things of the kinds listed for a side.
+const DELIVERY: u16 = 50;
 /// Puts down a crate at a place holding a unit of a kind, or money.
 const NEW_CRATE_UNIT: u16 = 86;
 const NEW_CRATE_CASH: u16 = 89;
@@ -131,6 +133,16 @@ const SIDE_AI_CONTROL: u16 = 63;
 /// A side's units go after the player's, or another side's.
 const SIDE_AI_AGGRESSIVE: u16 = 64;
 const SIDE_AI_AGGRESSIVE_TOWARDS: u16 = 65;
+/// Sets the personality of the computer that runs a side, as GAME.EXE's SetAiSideBehaviour
+/// (0x428b70) does, or has the side's units fall back to its base.
+const SIDE_AI_BEHAVIOUR_AGGRESSIVE: u16 = 66;
+const SIDE_AI_BEHAVIOUR_RETREAT: u16 = 67;
+const SIDE_AI_BEHAVIOUR_NORMAL: u16 = 68;
+const SIDE_AI_BEHAVIOUR_DEFENSIVE: u16 = 77;
+/// Whether a side's units, on their way where they were sent, keep going past the enemies
+/// they meet or turn on them (0x428b00).
+const SIDE_AI_ENCOUNTER_IGNORE: u16 = 69;
+const SIDE_AI_ENCOUNTER_ATTACK: u16 = 70;
 /// A side's units are sent to a place.
 const SIDE_AI_MOVE: u16 = 71;
 /// A side's units give up what they were told and stop.
@@ -139,8 +151,12 @@ const SIDE_AI_STOP: u16 = 72;
 const SIDE_AI_ATTACK_OBJECT: u16 = 73;
 /// A side's units give up what they were told and stand guard round a thing.
 const SIDE_AI_GUARD_OBJECT: u16 = 74;
+/// A side's units give up what they were told and go into a building, and are gone.
+const SIDE_AI_ENTER_BUILDING: u16 = 76;
 /// A side's units give up what they were told and run about where they are.
 const SIDE_AI_HEADLESS_CHICKEN: u16 = 78;
+/// A side's units give up what they were told and shuffle about where they stand.
+const SIDE_AI_SHUFFLE: u16 = 79;
 /// A side's units give up what they were told and leave the map, each by the entrance nearest
 /// it.
 const SIDE_AI_EXIT_MAP: u16 = 75;
@@ -228,6 +244,8 @@ const OBJECT_IS_CARRIED: u16 = 138;
 const NEW_OBJECT_OFFSET_ORIENTATION: u16 = 139;
 /// The last of the original's sixteen sides, kept for what is nobody's.
 const GET_NEUTRAL_SIDE: u16 = 140;
+/// Where what is nobody's, come in at a place, leaves the map again.
+const GET_NEUTRAL_EXIT_POINT: u16 = 141;
 const NEG: u16 = 143;
 /// Sets a side's money, but only at the very start of the battle.
 const SET_SIDE_CASH: u16 = 152;
@@ -495,6 +513,18 @@ pub trait Battle {
     fn set_threat(&mut self, _kind: u16, _threat: i32) {}
     /// Has a side's units give up what they were told and leave the map.
     fn exit_map(&mut self, _side: i32) {}
+    /// Has the computer that runs a side behave so from now on.
+    fn behave(&mut self, _side: i32, _behaviour: Behaviour) {}
+    /// Has a side's units, on their way, turn on the enemies they meet, or keep going.
+    fn encounter(&mut self, _side: i32, _attack: bool) {}
+    /// Has a side's units give up what they were told and go into a building, where they
+    /// are gone.
+    fn enter_building(&mut self, _side: i32, _building: Option<u32>) {}
+    /// Has a side's units give up what they were told and shuffle about where they stand.
+    fn shuffle(&mut self, _side: i32) {}
+    /// Has a starport's frigate land at a place and let out new things of these kinds for a
+    /// side.
+    fn frigate_delivery(&mut self, _side: i32, _at: (f32, f32), _kinds: Vec<u16>) {}
     /// Takes a thing off the map.
     fn remove(&mut self, _thing: Option<u32>) {}
     /// Sells a building for its owner; what cannot be sold stays.
@@ -568,6 +598,17 @@ pub enum Doing {
     Panning,
     Scrolling,
     Spinning,
+}
+
+/// What the computer that runs a side is told to be like, as GAME.EXE's SetAiSideBehaviour
+/// numbers it: its attacks and defence as a normal opponent's, an attacker's or a defender's
+/// (0x431cc0), or, for a retreat, its army fallen back home (0x44fbd0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Behaviour {
+    Normal,
+    Aggressive,
+    Defensive,
+    Retreat,
 }
 
 /// What a script asks is near something: a thing, or any of a side's things.
@@ -1148,6 +1189,49 @@ impl Script {
                         battle.run_about(number(0));
                         Value::Number(0)
                     }
+                    Piece::Function(
+                        SIDE_AI_BEHAVIOUR_NORMAL
+                        | SIDE_AI_BEHAVIOUR_AGGRESSIVE
+                        | SIDE_AI_BEHAVIOUR_DEFENSIVE
+                        | SIDE_AI_BEHAVIOUR_RETREAT,
+                    ) => {
+                        let behaviour = match called {
+                            Piece::Function(SIDE_AI_BEHAVIOUR_AGGRESSIVE) => Behaviour::Aggressive,
+                            Piece::Function(SIDE_AI_BEHAVIOUR_DEFENSIVE) => Behaviour::Defensive,
+                            Piece::Function(SIDE_AI_BEHAVIOUR_RETREAT) => Behaviour::Retreat,
+                            _ => Behaviour::Normal,
+                        };
+                        battle.ai_control(number(0));
+                        battle.behave(number(0), behaviour);
+                        Value::Number(0)
+                    }
+                    Piece::Function(SIDE_AI_ENCOUNTER_IGNORE | SIDE_AI_ENCOUNTER_ATTACK) => {
+                        battle.ai_control(number(0));
+                        let attack = called == Piece::Function(SIDE_AI_ENCOUNTER_ATTACK);
+                        battle.encounter(number(0), attack);
+                        Value::Number(0)
+                    }
+                    Piece::Function(SIDE_AI_ENTER_BUILDING) => {
+                        battle.ai_control(number(0));
+                        battle.enter_building(number(0), at(1).thing());
+                        Value::Number(0)
+                    }
+                    Piece::Function(SIDE_AI_SHUFFLE) => {
+                        battle.ai_control(number(0));
+                        battle.shuffle(number(0));
+                        Value::Number(0)
+                    }
+                    // Every kind listed after the place, as many as there are (0x4ee0c0).
+                    Piece::Function(DELIVERY) => {
+                        let kinds = (2..arguments.len()).filter_map(kind).collect();
+                        battle.frigate_delivery(number(0), at(1).place(), kinds);
+                        Value::Number(0)
+                    }
+                    // The entrance farthest from where it came in, as `GET_EXIT_POINT` has
+                    // for the player's.
+                    Piece::Keyword(GET_NEUTRAL_EXIT_POINT) => {
+                        place(entrance(battle, at(0).place(), Farthest))
+                    }
                     Piece::Keyword(SET_THREAT_LEVEL) => {
                         if let Some(kind) = kind(0) {
                             battle.set_threat(kind, number(1));
@@ -1716,6 +1800,11 @@ mod tests {
         tips: Vec<(Option<u32>, u16)>,
         ai: Vec<i32>,
         worms: Vec<(f32, f32)>,
+        behaviours: Vec<(i32, Behaviour)>,
+        encounters: Vec<(i32, bool)>,
+        entering: Vec<(i32, Option<u32>)>,
+        shuffling: Vec<i32>,
+        frigates: Vec<(i32, (f32, f32), Vec<u16>)>,
         attracting: Vec<(i32, bool)>,
         radar: bool,
         alerts: Vec<(f32, f32)>,
@@ -1925,6 +2014,21 @@ mod tests {
         fn exit_map(&mut self, side: i32) {
             self.leaving.push(side);
         }
+        fn behave(&mut self, side: i32, behaviour: Behaviour) {
+            self.behaviours.push((side, behaviour));
+        }
+        fn encounter(&mut self, side: i32, attack: bool) {
+            self.encounters.push((side, attack));
+        }
+        fn enter_building(&mut self, side: i32, building: Option<u32>) {
+            self.entering.push((side, building));
+        }
+        fn shuffle(&mut self, side: i32) {
+            self.shuffling.push(side);
+        }
+        fn frigate_delivery(&mut self, side: i32, at: (f32, f32), kinds: Vec<u16>) {
+            self.frigates.push((side, at, kinds));
+        }
         fn guard(&mut self, side: i32, thing: Option<u32>) {
             self.guarding.push((side, thing));
         }
@@ -2130,6 +2234,55 @@ mod tests {
     }
 
     #[test]
+    fn a_script_sets_a_sides_behaviour_and_encounters_sends_it_into_a_building_or_shuffling_and_has_a_frigate_deliver()
+     {
+        use Token::{Function as F, Variable as V};
+        let lines = vec![
+            vec![F(SIDE_AI_BEHAVIOUR_AGGRESSIVE), text("(1)")],
+            vec![F(SIDE_AI_BEHAVIOUR_RETREAT), text("(1)")],
+            vec![F(SIDE_AI_BEHAVIOUR_NORMAL), text("(2)")],
+            vec![F(SIDE_AI_BEHAVIOUR_DEFENSIVE), text("(3)")],
+            vec![F(SIDE_AI_ENCOUNTER_IGNORE), text("(4)")],
+            vec![F(SIDE_AI_ENCOUNTER_ATTACK), text("(5)")],
+            vec![F(SIDE_AI_ENTER_BUILDING), text("(6,"), V(0), text(")")],
+            vec![F(SIDE_AI_SHUFFLE), text("(7)")],
+            vec![
+                F(DELIVERY),
+                text("(8,"),
+                F(GET_SCRIPT_POINT),
+                text("(2),"),
+                Token::Kind(4),
+                text(","),
+                Token::Kind(4),
+                text(","),
+                Token::Kind(9),
+                text(")"),
+            ],
+        ];
+        let mut battle = Written::default();
+        let mut script = Script::new(&lines);
+        script.variables.push(Value::Thing(Some(3)));
+        script.run(&mut battle);
+        use Behaviour::{Aggressive, Defensive, Normal, Retreat};
+        assert_eq!(
+            battle.behaviours,
+            [(1, Aggressive), (1, Retreat), (2, Normal), (3, Defensive)]
+        );
+        assert_eq!(battle.encounters, [(4, false), (5, true)]);
+        assert_eq!(battle.entering, [(6, Some(3))]);
+        assert_eq!(battle.shuffling, [7]);
+        assert_eq!(
+            battle.frigates,
+            [(8, battle.script_point(2), vec![4, 4, 9])]
+        );
+        assert_eq!(
+            battle.ai,
+            [1, 1, 2, 3, 4, 5, 6, 7],
+            "each order hands its side over"
+        );
+    }
+
+    #[test]
     fn a_script_asks_for_the_maps_entrances_by_side_number_and_how_far_from_a_place() {
         use Token::{Function as F, Keyword as K, Variable as V};
         let set = |variable: u16, call: Vec<Token>| [vec![V(variable), K(SET)], call].concat();
@@ -2145,7 +2298,11 @@ mod tests {
             ),
             set(
                 6,
-                [vec![F(GET_ENTRANCE_FAR_FROM_POS), text("(")], point].concat(),
+                [vec![F(GET_ENTRANCE_FAR_FROM_POS), text("(")], point.clone()].concat(),
+            ),
+            set(
+                7,
+                [vec![K(GET_NEUTRAL_EXIT_POINT), text("(")], point].concat(),
             ),
         ];
         let mut battle = Written {
@@ -2156,13 +2313,14 @@ mod tests {
         script.run(&mut battle);
         let p = |x, z| Value::Place(x, z);
         assert_eq!(
-            script.variables[1..=6],
+            script.variables[1..=7],
             [
                 p(150.0, 0.0),
                 p(1000.0, 0.0),
                 p(1000.0, 0.0),
                 p(0.0, 500.0),
                 p(1000.0, 0.0),
+                p(0.0, 500.0),
                 p(0.0, 500.0)
             ],
             "side 1's base is at (100, 0)"

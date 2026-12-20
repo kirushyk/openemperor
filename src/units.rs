@@ -10878,23 +10878,55 @@ impl Frigate {
             terrain.height_at(x, z) + STARPORT_DECK_HEIGHT + FRIGATE_LEGS,
             z,
         ];
-        let away = nearest_way_off(terrain, (x, z));
-        let heading = (z - away.1).atan2(x - away.0);
+        let mut frigate =
+            Frigate::coming_to(deck, (starport.owner, starport.color), cargo, terrain);
+        frigate.deck_heading = deck_heading;
+        frigate.starport = starport.id;
+        frigate
+    }
+
+    /// A frigate setting out for a place on the ground with what it brings for an owner, from
+    /// off the edge of the map nearest it, as a script's delivery comes (0x4ee0c0): it lands
+    /// there facing the way it came, and has no starport.
+    pub fn landing_at(
+        (x, z): (f32, f32),
+        (owner, color): (usize, TeamColor),
+        cargo: Vec<Role>,
+        terrain: &Terrain,
+    ) -> Self {
+        let deck = [x, terrain.height_at(x, z) + FRIGATE_LEGS, z];
+        Frigate::coming_to(deck, (owner, color), cargo, terrain)
+    }
+
+    /// One coming in to stand at `deck`, facing the way it comes.
+    fn coming_to(
+        deck: [f32; 3],
+        (owner, color): (usize, TeamColor),
+        cargo: Vec<Role>,
+        terrain: &Terrain,
+    ) -> Self {
+        let away = nearest_way_off(terrain, (deck[0], deck[2]));
+        let heading = (deck[2] - away.1).atan2(deck[0] - away.0);
         Frigate {
             at: [away.0, deck[1].max(FRIGATE_ALTITUDE), away.1],
             heading,
             flight: Flight::Coming,
             stage: 0.0,
             cargo,
-            starport: starport.id,
-            owner: starport.owner,
-            color: starport.color,
+            starport: u32::MAX,
+            owner,
+            color,
             deck,
-            deck_heading,
+            deck_heading: heading,
             away,
             slowing_from: [0.0; 3],
             release_in: FRIGATE_RELEASE_SECONDS,
         }
+    }
+
+    /// Where it stands once down, on the ground.
+    pub fn deck(&self) -> (f32, f32) {
+        (self.deck[0], self.deck[2])
     }
 
     /// Seconds from setting out until it is down on the starport's deck.

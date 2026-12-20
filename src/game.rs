@@ -2624,6 +2624,113 @@ impl mission::Battle for Game {
         }
     }
 
+    /// The computer with a base that `GetEnemySide` names takes on the personality asked
+    /// for, or calls its army back home; a side the script made has no personality to set,
+    /// as GAME.EXE warns (0x428bd5), nor a base to fall back to.
+    fn behave(&mut self, side: i32, behaviour: mission::Behaviour) {
+        if side != mission::SOMEONE_SIDE {
+            return;
+        }
+        let Some((owner, _)) = self.side_owner(side) else {
+            return;
+        };
+        let Some(plan) = owner
+            .checked_sub(1)
+            .and_then(|i| self.strategies.get_mut(i))
+        else {
+            return;
+        };
+        match behaviour {
+            mission::Behaviour::Normal => plan.take_on(OpponentKind::Competent),
+            mission::Behaviour::Aggressive => plan.take_on(OpponentKind::Attacker),
+            mission::Behaviour::Defensive => plan.take_on(OpponentKind::Defensive),
+            mission::Behaviour::Retreat => plan.fall_back(),
+        }
+    }
+
+    /// Those that turn on what they meet stand guard round where they are headed: they go
+    /// after the enemies that come near it, and come back to it; those that keep going stand
+    /// guard nowhere.
+    fn encounter(&mut self, side: i32, attack: bool) {
+        for index in 0..self.units.len() {
+            let unit = &self.units[index];
+            if !unit.alive
+                || unit.kind.is_building()
+                || !unit.weapon.is_armed()
+                || !self.is_of_side(unit, side)
+            {
+                continue;
+            }
+            let unit = &mut self.units[index];
+            unit.guard = attack.then_some(unit.destination);
+        }
+    }
+
+    /// Each heads for the nearest free spot by the building; `go_into_buildings` takes them in.
+    fn enter_building(&mut self, side: i32, building: Option<u32>) {
+        self.under_orders(side);
+        self.stop(side);
+        let Some(target) = self
+            .units
+            .iter()
+            .find(|u| Some(u.id) == building && u.alive && u.kind.is_building())
+            .copied()
+        else {
+            return;
+        };
+        let terrain = battlefield::terrain(self.battle_map);
+        for index in 0..self.units.len() {
+            let unit = &self.units[index];
+            if !unit.alive || unit.kind.is_building() || !self.is_of_side(unit, side) {
+                continue;
+            }
+            units::send_to_spot(&mut self.units, index, (target.x, target.z), terrain);
+        }
+        self.script_entering.push((side, target.id));
+    }
+
+    /// They keep near the point they stand round now, which stands for the team's point of
+    /// GAME.EXE's shuffle tactic (0x450950); `run_shufflers` moves them.
+    fn shuffle(&mut self, side: i32) {
+        self.under_orders(side);
+        self.script_hunting.retain(|&(hunting, _)| hunting != side);
+        self.stop(side);
+        let theirs: Vec<(f32, f32)> = self
+            .units
+            .iter()
+            .filter(|u| u.alive && !u.kind.is_building() && self.is_of_side(u, side))
+            .map(|u| (u.x, u.z))
+            .collect();
+        if theirs.is_empty() {
+            return;
+        }
+        let count = theirs.len() as f32;
+        let (x, z) = theirs
+            .iter()
+            .fold((0.0, 0.0), |(x, z), at| (x + at.0, z + at.1));
+        self.script_shufflers.push((side, (x / count, z / count)));
+    }
+
+    /// Of the kinds listed, those the rules have; nothing comes for a side that is nobody's.
+    fn frigate_delivery(&mut self, side: i32, at: (f32, f32), kinds: Vec<u16>) {
+        let Some((owner, color)) = self.side_owner(side) else {
+            return;
+        };
+        let (cargo, kinds): (Vec<Role>, Vec<u16>) = kinds
+            .into_iter()
+            .filter_map(|kind| {
+                let (role, _) = Role::named(campaign::kind_name(kind)?)?;
+                Some((role, kind))
+            })
+            .unzip();
+        if cargo.is_empty() {
+            return;
+        }
+        let terrain = battlefield::terrain(self.battle_map);
+        let frigate = units::Frigate::landing_at(at, (owner, color), cargo, terrain);
+        self.script_frigates.push((frigate, side, kinds));
+    }
+
     fn remove(&mut self, thing: Option<u32>) {
         self.units.retain(|u| Some(u.id) != thing);
     }
@@ -3170,6 +3277,92 @@ impl Game {
         }
     }
 
+    /// The units of each side the script told to shuffle step about where they stand, as
+    /// GAME.EXE's shuffle tactic has (0x450950): one with nothing to do moves to a spot up to
+    /// two squares off it either way, if that keeps it within 16 squares of the side's point.
+    fn run_shufflers(&mut self) {
+        /// How far a step goes at most, and how far from its point a side may shuffle, in
+        /// squares.
+        const STEP: u32 = 2;
+        const KEEP_WITHIN: f32 = 16.0 * battlefield::CELL_SIDE;
+        let terrain = battlefield::terrain(self.battle_map);
+        for (side, (x, z)) in self.script_shufflers.clone() {
+            for index in 0..self.units.len() {
+                let unit = &self.units[index];
+                if !unit.alive
+                    || unit.kind.is_building()
+                    || unit.target.is_some()
+                    || unit.is_moving()
+                    || !self.is_of_side(unit, side)
+                {
+                    continue;
+                }
+                let (from_x, from_z) = (unit.x, unit.z);
+                let random = &mut self.opponent_random;
+                let mut off = || {
+                    let squares = (battlefield::xorshift(random) % (2 * STEP + 1)) as f32;
+                    (squares - STEP as f32) * battlefield::CELL_SIDE
+                };
+                let to = (from_x + off(), from_z + off());
+                if (to.0 - x).hypot(to.1 - z) <= KEEP_WITHIN {
+                    units::send_to_spot(&mut self.units, index, to, terrain);
+                }
+            }
+        }
+    }
+
+    /// Takes into the building it was sent into each unit of a script's side that has come
+    /// up to it: it is gone, as GAME.EXE's team that has entered a building (0x44ed18). Once
+    /// the building is gone, they are told no more.
+    fn go_into_buildings(&mut self) {
+        let entering = std::mem::take(&mut self.script_entering);
+        for (side, building) in entering {
+            let Some(target) = self
+                .units
+                .iter()
+                .find(|u| u.id == building && u.alive)
+                .copied()
+            else {
+                continue;
+            };
+            let inside: Vec<u32> = self
+                .units
+                .iter()
+                .filter(|u| {
+                    u.alive
+                        && !u.kind.is_building()
+                        && self.is_of_side(u, side)
+                        && (u.x - target.x).hypot(u.z - target.z) - target.radius() - u.radius()
+                            <= REACH_OF_A_PLACE
+                })
+                .map(|u| u.id)
+                .collect();
+            self.units.retain(|u| !inside.contains(&u.id));
+            self.script_entering.push((side, building));
+        }
+    }
+
+    /// The frigates scripts sent fly on their way, and each lets out what it brings once down,
+    /// as new things of its side's beside it, which the script hears were delivered.
+    fn fly_script_frigates(&mut self, dt: f32) {
+        let frigates = std::mem::take(&mut self.script_frigates);
+        for (mut frigate, side, mut kinds) in frigates {
+            let still_about = frigate.fly(dt);
+            while frigate.release().is_some() {
+                if kinds.is_empty() {
+                    break;
+                }
+                let kind = kinds.remove(0);
+                if let Some(id) = self.put_scripted(side, kind, frigate.deck(), None) {
+                    self.script_delivered.push(id);
+                }
+            }
+            if still_about {
+                self.script_frigates.push((frigate, side, kinds));
+            }
+        }
+    }
+
     /// Whether a thing is of the side a script's side hunts.
     fn is_quarry(&self, unit: &Unit, quarry: i32) -> bool {
         if quarry == mission::SOMEONE_SIDE {
@@ -3313,8 +3506,18 @@ impl Game {
         if !self.script_ordered.contains(&side) {
             self.script_ordered.push(side);
         }
-        // A new order is the one its units keep to.
+        // A new order is the one its units keep to, and how they meet enemies goes with the
+        // order they had.
         self.script_chickens.retain(|&(running, _)| running != side);
+        self.script_shufflers
+            .retain(|&(shuffling, _)| shuffling != side);
+        self.script_entering
+            .retain(|&(entering, _)| entering != side);
+        for index in 0..self.units.len() {
+            if self.is_of_side(&self.units[index], side) {
+                self.units[index].guard = None;
+            }
+        }
     }
 
     /// The units of the script's sides that the computer does not run: those of a side it has
@@ -3540,6 +3743,13 @@ pub struct Game {
     script_hunting: Vec<(i32, i32)>,
     /// The script's sides told to run about as headless chickens, and the point they keep to.
     script_chickens: Vec<(i32, (f32, f32))>,
+    /// The script's sides told to shuffle about, and the point they keep near.
+    script_shufflers: Vec<(i32, (f32, f32))>,
+    /// The script's sides told to go into a building, and which, by its id.
+    script_entering: Vec<(i32, u32)>,
+    /// The frigates a script has sent, each with the side and the kinds, of the rules' lists,
+    /// it lets out, in the order of its cargo.
+    script_frigates: Vec<(units::Frigate, i32, Vec<u16>)>,
     /// How much the computer's sides make of things of a kind as a threat, where the script
     /// has said: by its kind of the rules'.
     script_threats: Vec<(u16, u8)>,
@@ -3782,6 +3992,9 @@ impl Game {
             script_owners: Vec::new(),
             script_hunting: Vec::new(),
             script_chickens: Vec::new(),
+            script_shufflers: Vec::new(),
+            script_entering: Vec::new(),
+            script_frigates: Vec::new(),
             script_threats: Vec::new(),
             script_constructed: Vec::new(),
             script_delivered: Vec::new(),
@@ -6818,6 +7031,9 @@ impl Game {
         self.script_owners.clear();
         self.script_hunting.clear();
         self.script_chickens.clear();
+        self.script_shufflers.clear();
+        self.script_entering.clear();
+        self.script_frigates.clear();
         self.script_threats.clear();
         self.script_constructed.clear();
         self.script_delivered.clear();
@@ -6949,7 +7165,9 @@ impl Game {
             }
             if self.script_updates % SCRIPT_UPDATES_PER_SECOND as i32 == 0 {
                 self.run_chickens();
+                self.run_shufflers();
             }
+            self.go_into_buildings();
         }
         self.script = Some(script);
     }
@@ -8481,7 +8699,11 @@ impl Game {
     /// The starports' frigates about, everyone's.
     pub fn frigates(&self) -> impl Iterator<Item = &units::Frigate> {
         let others = self.seats.iter().map(|(_, seat)| &seat.frigate);
-        std::iter::once(&self.frigate).chain(others).flatten()
+        let scripts = self.script_frigates.iter().map(|(frigate, ..)| frigate);
+        std::iter::once(&self.frigate)
+            .chain(others)
+            .flatten()
+            .chain(scripts)
     }
 
     /// Gives an order of the person's at this machine.
@@ -8857,6 +9079,7 @@ impl Game {
                     game.run_market(dt);
                     game.follow_routes();
                 });
+                self.fly_script_frigates(dt);
                 self.retreat_armed = (self.retreat_armed - dt).max(0.0);
                 self.work_on_making(dt);
                 self.work_on_upgrades(dt);
@@ -10027,7 +10250,7 @@ battle_state! {
         faction, skirmish, battle_map, camera, in_battle, pausable, battle_kind, teams, outcome,
         outcome_elapsed, killed, lost, campaign, mission, briefing, picked, units_shown, script,
         script_updates, scene_playing, script_frozen, script_clock, script_sides, script_random,
-        script_side_of, script_owners, script_hunting, script_chickens, script_threats, script_constructed, script_delivered, script_timer, script_building, script_attacks, script_leaving, script_ai,
+        script_side_of, script_owners, script_hunting, script_chickens, script_shufflers, script_entering, script_frigates, script_threats, script_constructed, script_delivered, script_timer, script_building, script_attacks, script_leaving, script_ai,
         script_ordered, script_teams, script_tips, script_colors, radar_given, radar_alert,
         player, here, commanders, frigate, worms, mission_lines, units, carried, following, site, site_house,
         opponent_random, placing_facing, wall_plan, start_random, home, strategies, combat,
@@ -11305,6 +11528,138 @@ mod tests {
             game.script_chickens.is_empty(),
             "a new order is kept to instead"
         );
+    }
+
+    #[test]
+    fn a_shuffling_side_steps_up_to_two_squares_about_till_told_otherwise() {
+        use mission::Battle;
+        let mut game = in_battle();
+        game.script = Some(Script::new(&[]));
+        let side = game.new_side();
+        let (width, depth) = battlefield::terrain(game.battle_map).extent();
+        let at = (width / 2.0, depth / 2.0);
+        let brought: Vec<u32> = (0..3).filter_map(|_| game.bring(side, 6, at)).collect();
+        assert_eq!(brought.len(), 3);
+        for unit in game.units.iter_mut().filter(|u| brought.contains(&u.id)) {
+            unit.destination = (unit.x, unit.z);
+        }
+        let stood: Vec<(f32, f32)> = brought
+            .iter()
+            .map(|id| game.place_of(Some(*id)).unwrap())
+            .collect();
+        game.ai_control(side);
+        game.shuffle(side);
+        game.run_script(1.0);
+        assert_eq!(game.script_shufflers.len(), 1);
+        for (id, (x, z)) in brought.iter().zip(stood) {
+            let unit = game.units.iter().find(|u| u.id == *id).unwrap();
+            let off = (unit.destination.0 - x)
+                .abs()
+                .max((unit.destination.1 - z).abs());
+            assert!(
+                off <= 3.0 * battlefield::CELL_SIDE,
+                "{off} off where it stood"
+            );
+        }
+        game.hunt(side);
+        assert!(game.script_shufflers.is_empty(), "a new order is kept to");
+    }
+
+    #[test]
+    fn a_side_sent_into_a_building_goes_up_to_it_and_is_gone() {
+        use mission::Battle;
+        let mut game = in_battle();
+        game.script = Some(Script::new(&[]));
+        let side = game.new_side();
+        let (x, z) = game.home;
+        let building = game.place(side, 3, (x + 400.0, z + 400.0), 0);
+        let soldier = game.bring(side, 6, (x + 700.0, z + 400.0));
+        assert!(building.is_some() && soldier.is_some());
+        game.enter_building(side, building);
+        assert_eq!(game.left(side), 1, "on its way");
+        for _ in 0..600 {
+            game.update(0.04);
+            if game.left(side) == 0 {
+                break;
+            }
+        }
+        assert_eq!(game.left(side), 0, "gone inside");
+        assert_eq!(game.buildings_left(side), 1, "the building stands");
+    }
+
+    #[test]
+    fn a_side_that_turns_on_what_it_meets_guards_where_it_goes_and_one_that_keeps_going_does_not() {
+        use mission::Battle;
+        let mut game = in_battle();
+        game.script = Some(Script::new(&[]));
+        let side = game.new_side();
+        let (x, z) = game.home;
+        let apc = game.bring(side, 5, (x + 700.0, z + 400.0)).unwrap();
+        game.send(side, (x + 900.0, z + 900.0));
+        let guard = |game: &Game| game.units.iter().find(|u| u.id == apc).unwrap().guard;
+        let heading = game.units.iter().find(|u| u.id == apc).unwrap().destination;
+        game.encounter(side, true);
+        assert_eq!(guard(&game), Some(heading));
+        game.encounter(side, false);
+        assert_eq!(guard(&game), None);
+        game.encounter(side, true);
+        game.stop(side);
+        assert_eq!(guard(&game), None, "it goes with the order it had");
+    }
+
+    #[test]
+    fn the_enemy_side_takes_on_the_personality_asked_for_and_calls_its_army_home() {
+        use mission::Battle;
+        let mut game = in_battle();
+        game.script = Some(Script::new(&[]));
+        let plan = |game: &Game| game.strategies[0].clone();
+        game.behave(mission::SOMEONE_SIDE, mission::Behaviour::Aggressive);
+        assert_eq!(
+            plan(&game).wave_size,
+            Strategy::new(1, OpponentKind::Attacker).wave_size
+        );
+        game.behave(mission::SOMEONE_SIDE, mission::Behaviour::Defensive);
+        assert_eq!(
+            plan(&game).wave_size,
+            Strategy::new(1, OpponentKind::Defensive).wave_size
+        );
+        game.strategies[0].attackers.push(7);
+        game.behave(mission::SOMEONE_SIDE, mission::Behaviour::Retreat);
+        assert!(plan(&game).attackers.is_empty(), "all called home");
+        let side = game.new_side();
+        game.behave(side, mission::Behaviour::Aggressive);
+        assert_eq!(
+            plan(&game).wave_size,
+            Strategy::new(1, OpponentKind::Defensive).wave_size,
+            "a side the script made has no personality"
+        );
+    }
+
+    #[test]
+    fn a_scripts_frigate_comes_down_where_told_and_lets_out_what_it_brings_for_the_side() {
+        use mission::Battle;
+        let mut game = in_battle();
+        game.script = Some(Script::new(&[]));
+        let side = game.new_side();
+        let (x, z) = game.home;
+        let at = (x + 600.0, z + 600.0);
+        game.frigate_delivery(side, at, vec![6, 6, 5, 9999]);
+        assert_eq!(game.frigates().count(), 1);
+        let mut delivered = 0;
+        for _ in 0..3000 {
+            game.update(0.04);
+            delivered += game.script_delivered.len();
+            if game.frigates().count() == 0 {
+                break;
+            }
+        }
+        assert_eq!(game.frigates().count(), 0, "gone again");
+        assert_eq!(game.left(side), 3, "what the rules have of it");
+        let near = game.units.iter().filter(|u| {
+            u.alive && game.is_of_side(u, side) && (u.x - at.0).hypot(u.z - at.1) < 300.0
+        });
+        assert_eq!(near.count(), 3, "let out where it came down");
+        assert!(delivered > 0, "the script hears of it");
     }
 
     #[test]

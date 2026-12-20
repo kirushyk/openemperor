@@ -509,11 +509,12 @@ pub enum CursorLook {
     Arrow,
     Attack,
     Heal,
-    /// A selected carryall would pick up or put down a vehicle here.
+    /// A selected carryall would pick up a vehicle here.
     Carry,
     /// The selected would go here, or a selected building would send what it makes here.
     Move,
-    /// The selected unit under the cursor would dig in.
+    /// The selected unit under the cursor would dig in, or the selected carryalls would put
+    /// down here what they hold.
     Deploy,
     /// The selected unit under the cursor would stop being dug in.
     Undeploy,
@@ -5616,7 +5617,7 @@ impl Game {
                 None if self.pad_under_cursor().is_some() => CursorLook::Land,
                 None if self.refinery_under_cursor().is_some() => CursorLook::Land,
                 None if self.harvest_here().is_some() => CursorLook::Harvest,
-                None if self.would_put_down_here() => CursorLook::Carry,
+                None if self.would_put_down_here() => CursorLook::Deploy,
                 None if self.would_go_here() => CursorLook::Move,
                 None => CursorLook::Arrow,
             },
@@ -5879,13 +5880,15 @@ impl Game {
             && self.view().ground_at(self.mouse.0, self.mouse.1).is_some()
     }
 
-    /// Whether a click would send a selected carryall here to put down what it holds.
+    /// Whether a click would send the selected carryalls here to put down what they hold:
+    /// GAME.EXE shows its deploy cursor for it only if all that is selected could (0x4ba2d8).
     fn would_put_down_here(&self) -> bool {
+        let selected = self.selected_units();
         self.can_order_attack_here()
-            && self
-                .selected_units()
+            && !selected.is_empty()
+            && selected
                 .iter()
-                .any(|u| u.carrying && u.role.goes_where_told())
+                .all(|u| u.carrying && u.role.goes_where_told())
             && self.unit_under_cursor().is_none()
             && self.view().ground_at(self.mouse.0, self.mouse.1).is_some()
     }
@@ -15735,7 +15738,8 @@ mod tests {
     }
 
     #[test]
-    fn a_selected_carryall_shows_the_carry_cursor_over_a_vehicle_and_where_it_can_put_one_down() {
+    fn a_selected_carryall_shows_the_carry_cursor_over_a_vehicle_and_the_deploy_one_where_it_can_put_one_down()
+     {
         let mut game = in_battle();
         let carryall = game
             .units
@@ -15767,7 +15771,7 @@ mod tests {
         game.handle(Event::MouseMove(W / 2.0, H / 2.0));
         assert_eq!(game.cursor_look(), CursorLook::Move, "nothing in hand");
         game.units[0].carrying = true;
-        assert_eq!(game.cursor_look(), CursorLook::Carry);
+        assert_eq!(game.cursor_look(), CursorLook::Deploy, "to put it down");
         assert!(!crate::render::build(&game).is_empty());
     }
 

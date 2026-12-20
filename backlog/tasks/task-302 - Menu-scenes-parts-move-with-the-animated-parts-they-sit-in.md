@@ -1,9 +1,10 @@
 ---
 id: TASK-302
 title: Menu scenes' parts move with the animated parts they sit in
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-07T11:28:00Z'
+updated_date: '2026-12-20T15:37:00Z'
 labels: []
 dependencies: []
 ordinal: 498000
@@ -17,6 +18,12 @@ GAME.EXE poses a scene's parts within their parents, so what sits in an animated
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every menu scene poses parts within the animated parts they sit in
+- [x] #1 Every menu scene poses parts within the animated parts they sit in
 - [ ] #2 Each affected screen is checked in the game against the original
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Every scene now gathers its parts within the animated parts they sit in (frontend.rs build: gather(.., Some(None), ..) for all, not only flat scenes). Tests pass; the main menu looks unchanged. Screens left to check in the game: options, credits, house select, skirmish, load/save, briefing, campaign map, new units.
+<!-- SECTION:NOTES:END -->

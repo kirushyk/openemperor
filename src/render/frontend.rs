@@ -262,16 +262,8 @@ fn build(
                 .map(|v| v.position[1])
                 .reduce(f32::max)
         });
-    // TASK-302: the other scenes' parts are yet to move with what they sit in.
-    let nested = scene.flat.is_some();
     for (object, above) in roots {
-        gather(
-            object,
-            &above,
-            nested.then_some(None),
-            &model.slides,
-            &mut scene,
-        );
+        gather(object, &above, Some(None), &model.slides, &mut scene);
     }
     (!scene.still.is_empty() || !scene.moving.is_empty()).then_some(scene)
 }

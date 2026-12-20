@@ -57,8 +57,14 @@ fn build_macos(out: &Path) {
         .args(ffmpeg.iter().filter(|flag| flag.starts_with("-I")))
         .arg("-o")
         .arg(&movie));
+    // pkg-config names the version's own folders, which go when Homebrew upgrades FFmpeg: look
+    // again then, not link against a folder that is no longer there.
+    println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
     for flag in &ffmpeg {
-        if let Some(dir) = flag.strip_prefix("-L") {
+        if let Some(dir) = flag.strip_prefix("-I") {
+            println!("cargo:rerun-if-changed={dir}");
+        } else if let Some(dir) = flag.strip_prefix("-L") {
+            println!("cargo:rerun-if-changed={dir}");
             println!("cargo:rustc-link-search=native={dir}");
         } else if let Some(lib) = flag.strip_prefix("-l") {
             println!("cargo:rustc-link-lib=dylib={lib}");

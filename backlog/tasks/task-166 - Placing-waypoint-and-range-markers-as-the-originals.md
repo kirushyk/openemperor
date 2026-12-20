@@ -4,6 +4,7 @@ title: Placing, waypoint and range markers as the original's
 status: To Do
 assignee: []
 created_date: '2026-11-23T14:33:00Z'
+updated_date: '2026-12-20T12:07:00Z'
 labels: []
 dependencies: []
 ordinal: 166000
@@ -21,3 +22,9 @@ The original's placing models: placement\build_arrow, build_wall, build_skirt, b
 - [ ] #2 Waypoints and target lines are drawn as the original's
 - [ ] #3 Selected turrets show their range as the original's
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Range rings (from TASK-330): drawn for the player's own selected units through 0x4fb750(object, 1, 1) -> 0x51e080, never for an enemy under the cursor.
+<!-- SECTION:NOTES:END -->

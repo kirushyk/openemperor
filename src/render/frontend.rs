@@ -239,19 +239,11 @@ fn build(
                     tiles,
                     light: name.starts_with(LIGHT),
                 };
+                // Light adds only as much as its picture shows, none where it is see-through, as
+                // round the triangle of the hourglass's and the pointer's pictures: the backend
+                // weighs each texel by its alpha once, as GAME.EXE blends a picture with one.
                 for (across, down) in (0..tiles * tiles).map(|n| (n % tiles, n / tiles)) {
-                    let mut tile = tile(&image, tiles, (across, down));
-                    // Light adds only as much as its picture shows: none where it is see-through,
-                    // as round the triangle of the hourglass's and the pointer's pictures.
-                    if picture.light {
-                        for texel in tile.chunks_exact_mut(4) {
-                            let shown = u16::from(texel[3]);
-                            for channel in &mut texel[..3] {
-                                *channel = (u16::from(*channel) * shown / 255) as u8;
-                            }
-                        }
-                    }
-                    pictures.extend(tile);
+                    pictures.extend(tile(&image, tiles, (across, down)));
                 }
                 *layers += tiles * tiles;
                 picture

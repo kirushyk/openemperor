@@ -3,7 +3,8 @@
 //! Sizes are authored for a 1080-pixel-tall screen. The sidebar's blocks all share one
 //! width, that of the minimap plus the energy gauge wrapped around its left side.
 
-use crate::game::{Action, BuildTab, Button, ui_scale};
+use crate::game::{Action, BuildTab, Button};
+use crate::menu::ui_scale;
 
 const MARGIN: f32 = 24.0;
 const PANEL_W: f32 = 300.0;
@@ -277,7 +278,7 @@ pub fn console_line(up: usize, height: f32) -> (f32, f32) {
 mod tests {
     use super::*;
     use crate::font::text_width;
-    use crate::game::small_text_px;
+    use crate::menu::small_text_px;
 
     const SCREENS: [(f32, f32); 6] = [
         (1280.0, 720.0),

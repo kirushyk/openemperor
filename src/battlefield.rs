@@ -9,7 +9,9 @@
 //! The camera looks at the map turned an eighth of a turn, as the original's does, so that it
 //! shows as a diamond: its first corner, (0, 0), at the top.
 
+use crate::archive::u32_at;
 use crate::fog::Fog;
+use crate::vector::{cross, dot, unit_vector};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::f32::consts::{FRAC_1_SQRT_2, TAU};
@@ -266,10 +268,6 @@ pub fn next_random(state: &mut u32) -> f32 {
 
 pub fn grid_index(u: usize, v: usize) -> usize {
     v * (MOST_CELLS + 1) + u
-}
-
-fn u32_at(data: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }
 
 fn f64_at(data: &[u8], at: usize) -> Option<f64> {
@@ -1230,8 +1228,8 @@ pub fn across_and_down(x: f32, z: f32) -> (f32, f32) {
 #[cfg(test)]
 /// The world point that is this far across the screen and down it, the camera turned the
 /// original's usual way.
-pub fn from_across_and_down(across: f32, down: f32) -> (f32, f32) {
-    turned_from_across_and_down(DEFAULT_ANGLE_DEGREES.to_radians(), across, down)
+pub fn world_at_across_and_down(across: f32, down: f32) -> (f32, f32) {
+    turned_world_at_across_and_down(DEFAULT_ANGLE_DEGREES.to_radians(), across, down)
 }
 
 fn turned_across_and_down(yaw: f32, x: f32, z: f32) -> (f32, f32) {
@@ -1239,7 +1237,7 @@ fn turned_across_and_down(yaw: f32, x: f32, z: f32) -> (f32, f32) {
     (x * right.0 + z * right.1, x * down.0 + z * down.1)
 }
 
-fn turned_from_across_and_down(yaw: f32, across: f32, down: f32) -> (f32, f32) {
+fn turned_world_at_across_and_down(yaw: f32, across: f32, down: f32) -> (f32, f32) {
     let (right, below) = screen_axes(yaw);
     (
         across * right.0 + down * below.0,
@@ -1517,8 +1515,8 @@ impl Camera {
     }
 
     /// The world point that is this far across the screen and down it, as it is turned.
-    pub fn from_across_and_down(&self, across: f32, down: f32) -> (f32, f32) {
-        turned_from_across_and_down(self.yaw, across, down)
+    pub fn world_at_across_and_down(&self, across: f32, down: f32) -> (f32, f32) {
+        turned_world_at_across_and_down(self.yaw, across, down)
     }
 
     /// Centers the view on a world point, kept on the map.
@@ -1538,7 +1536,8 @@ impl Camera {
     pub fn scroll(&mut self, direction: (f32, f32), scroll_rate: i32, dt: f32) {
         let pace = self.distance() / DISTANCE;
         let distance = SCROLL_PER_RATE * scroll_rate as f32 * pace * dt;
-        let (dx, dz) = self.from_across_and_down(direction.0 * distance, direction.1 * distance);
+        let (dx, dz) =
+            self.world_at_across_and_down(direction.0 * distance, direction.1 * distance);
         self.move_by(dx, dz);
     }
 
@@ -1706,20 +1705,8 @@ impl View {
         });
         // In whole steps, so that it does not change size with every small move.
         let reach = (reach / 181.0).ceil() * 181.0;
-        let cross = |a: [f32; 3], b: [f32; 3]| {
-            [
-                a[1] * b[2] - a[2] * b[1],
-                a[2] * b[0] - a[0] * b[2],
-                a[0] * b[1] - a[1] * b[0],
-            ]
-        };
-        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-        let unit = |a: [f32; 3]| {
-            let length = dot(a, a).sqrt();
-            a.map(|c| c / length)
-        };
-        let sun = unit(sun);
-        let right = unit(cross([0.0, 0.0, 1.0], sun));
+        let sun = unit_vector(sun);
+        let right = unit_vector(cross([0.0, 0.0, 1.0], sun));
         let up = cross(sun, right);
         let texel = reach * 2.0 / SHADOW_MAP;
         let focus = [focus.0, 0.0, focus.1];
@@ -1988,7 +1975,7 @@ pub fn clip_to_rect(
 /// Which way the cursor pushes the camera on the screen, with length 1 or 0. Corners push
 /// diagonally.
 pub fn edge_direction(mouse: (f32, f32), width: f32, height: f32) -> (f32, f32) {
-    let margin = EDGE_MARGIN * crate::game::ui_scale(height);
+    let margin = EDGE_MARGIN * crate::menu::ui_scale(height);
     let push = |position: f32, size: f32| {
         if position <= margin {
             -1.0
@@ -2415,7 +2402,10 @@ mod tests {
         assert!(near(camera.yaw, usual, 1e-4), "the short way back");
         // A box lined up with the screen turns with it.
         let (across, down) = camera.across_and_down(100.0, 50.0);
-        assert_eq!(camera.from_across_and_down(across, down).0.round(), 100.0);
+        assert_eq!(
+            camera.world_at_across_and_down(across, down).0.round(),
+            100.0
+        );
     }
 
     #[test]
@@ -2748,9 +2738,7 @@ mod tests {
         let walk = |going: Going, from: (f32, f32), to: (f32, f32)| {
             let mut at = from;
             for _ in 0..200 {
-                let Some(next) = terrain.next_on_route(going, at, to) else {
-                    return None;
-                };
+                let next = terrain.next_on_route(going, at, to)?;
                 if next == at {
                     break;
                 }

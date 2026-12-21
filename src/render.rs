@@ -5,17 +5,20 @@ use crate::campaign::{self, Next};
 use crate::fog::{Fog, Sight};
 use crate::font;
 use crate::game::{
-    self, Action, Ally, BuildTab, Button, CONFIRM_MESSAGE, ConsoleLine, CursorLook, Entry, Faction,
-    Game, OPPONENT_SLOTS, Outcome, PlaceSquare, STATS_ROW_STEP, STATS_ROW_TOP, Screen, TeamColor,
-    buttons, checkbox_size, color_slots, map_items, minimap_rect, modal_rect, opponent_row,
-    opponent_widgets, options_panel, players_note, setup_widgets, small_text_px, stats_rect,
-    ui_scale,
+    self, Action, Ally, BuildTab, Button, ConsoleLine, CursorLook, Entry, Faction, Game,
+    OPPONENT_SLOTS, Outcome, PlaceSquare, Screen, TeamColor,
 };
 use crate::hud;
+use crate::menu::{
+    self, CONFIRM_MESSAGE, STATS_ROW_STEP, STATS_ROW_TOP, buttons, checkbox_size, color_slots,
+    map_items, minimap_rect, modal_rect, opponent_row, opponent_widgets, options_panel,
+    players_note, setup_widgets, small_text_px, stats_rect, ui_scale,
+};
 use crate::platform::{
     EffectVertex, Frame, MAX_LIGHTS, MonoLetters, PipFrame, PointLight, Vertex, WorldVertex,
 };
 use crate::units::{self, Role, Target, Unit, UnitKind};
+use crate::vector::{cross, unit_vector};
 use crate::weapons::DEATH_HAND_SPLAT_SIZE;
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
@@ -133,7 +136,6 @@ const REPAIR_CORE: Color = [0.85, 1.0, 0.9, 1.0];
 
 const GUN_STREAK: Color = [1.0, 0.93, 0.6, 1.0];
 const GUN_TRAIL: Color = [1.0, 0.8, 0.4, 0.45];
-const BLAST_COLOR: [f32; 3] = [1.0, 0.62, 0.15];
 const HEALTH_GOOD: Color = [0.3, 0.9, 0.3, 1.0];
 const HEALTH_BAD: Color = [0.9, 0.2, 0.15, 1.0];
 /// A shield's bar under the health bar: bright while the shield is up, dim while it comes back.
@@ -553,10 +555,10 @@ pub fn build_frame(game: &Game) -> Frame {
     let focus = (game.camera.x, game.camera.z);
     let sea = original::sea_level(game.battle_map).unwrap_or(0.0);
     Frame {
-        lights: if !game.in_battle {
-            Vec::new()
-        } else {
+        lights: if game.in_battle {
             lights_of(game)
+        } else {
+            Vec::new()
         },
         ground: canvas.ground,
         water: canvas.water,
@@ -726,19 +728,6 @@ fn lights_of(game: &Game) -> Vec<PointLight> {
         .chain(shots)
         .take(MAX_LIGHTS)
         .collect()
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
-
-fn unit_vector(a: [f32; 3]) -> [f32; 3] {
-    let length = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt().max(1e-6);
-    [a[0] / length, a[1] / length, a[2] / length]
 }
 
 /// A point this far along a way from another. Spelled out, as it is worked out for corners of
@@ -1155,8 +1144,8 @@ fn draw_lobby(canvas: &mut Canvas, game: &Game) {
     let s = ui_scale(game.height);
     let px = small_text_px(game.height);
     let border = border_px(game.height);
-    let layout = game::load_save_layout(game.width, game.height);
-    let title_y = game::LOAD_SAVE_TITLE * game.height;
+    let layout = menu::load_save_layout(game.width, game.height);
+    let title_y = menu::LOAD_SAVE_TITLE * game.height;
     canvas.text_centered("MULTIPLAYER", game.width / 2.0, title_y, 8.0 * s, GOLD);
     canvas.bordered_rect(layout.panel, border, GOLD, PANEL);
 
@@ -1172,7 +1161,7 @@ fn draw_lobby(canvas: &mut Canvas, game: &Game) {
 
     canvas.bordered_rect(layout.list, border, BORDER, BUTTON);
     let (lx, ly, lw, lh) = layout.list;
-    let row = game::load_save_row_height(game.height);
+    let row = menu::load_save_row_height(game.height);
     if game.games_found().is_empty() {
         let middle = lx + lw / 2.0;
         canvas.text_centered("Looking for games...", middle, ly + row / 2.0, px, QUIET);
@@ -1205,8 +1194,8 @@ fn draw_load_save(canvas: &mut Canvas, game: &Game) {
     let s = ui_scale(game.height);
     let px = small_text_px(game.height);
     let border = border_px(game.height);
-    let layout = game::load_save_layout(game.width, game.height);
-    let title_y = game::LOAD_SAVE_TITLE * game.height;
+    let layout = menu::load_save_layout(game.width, game.height);
+    let title_y = menu::LOAD_SAVE_TITLE * game.height;
     // The original's own words for it, `LoadSaveTitle`.
     canvas.text_centered("LOAD / SAVE", game.width / 2.0, title_y, 8.0 * s, GOLD);
     canvas.bordered_rect(layout.panel, border, GOLD, PANEL);
@@ -1225,7 +1214,7 @@ fn draw_load_save(canvas: &mut Canvas, game: &Game) {
     let all = buttons(game.screen, game.width, game.height);
     if game.saves.is_empty() {
         let (lx, ly, lw, _) = layout.list;
-        let row_y = ly + game::load_save_row_height(game.height) / 2.0;
+        let row_y = ly + menu::load_save_row_height(game.height) / 2.0;
         canvas.text_centered("No saved games", lx + lw / 2.0, row_y, px, QUIET);
     }
     for b in &all {
@@ -1267,10 +1256,10 @@ fn draw_load_save(canvas: &mut Canvas, game: &Game) {
     // The scroll bar's caret: as tall as the share of the list shown, where it is scrolled to.
     let (bx, by, bw, bh) = layout.bar;
     canvas.bordered_rect(layout.bar, border, BORDER, BUTTON);
-    let total = game.saves.len().max(game::SAVE_ROWS) as f32;
-    let caret_h = bh * game::SAVE_ROWS as f32 / total;
+    let total = game.saves.len().max(menu::SAVE_ROWS) as f32;
+    let caret_h = bh * menu::SAVE_ROWS as f32 / total;
     let caret_y =
-        by + (bh - caret_h) * game.saves_scroll as f32 / (total - game::SAVE_ROWS as f32).max(1.0);
+        by + (bh - caret_h) * game.saves_scroll as f32 / (total - menu::SAVE_ROWS as f32).max(1.0);
     canvas.rect(bx, caret_y, bw, caret_h, BORDER);
 }
 
@@ -1319,9 +1308,9 @@ fn draw_campaign_map(canvas: &mut Canvas, game: &Game) {
     let (Some(data), Some(campaign)) = (campaign::data(), &game.campaign) else {
         return;
     };
-    let (mx, my, mw, mh) = game::campaign_map_rect(game.width, game.height);
+    let (mx, my, mw, mh) = menu::campaign_map_rect(game.width, game.height);
     canvas.bordered_rect((mx, my, mw, mh), border, BORDER, WINDOW);
-    let place = game::campaign_place(game.width, game.height);
+    let place = menu::campaign_place(game.width, game.height);
     let targets = campaign.targets();
     let hovered = match game.hovered() {
         Some(Action::Territory(at)) => Some(at),
@@ -1352,7 +1341,7 @@ fn draw_campaign_map(canvas: &mut Canvas, game: &Game) {
             canvas.circle(cx, cy, r, with_alpha(color, 1.0));
         }
     }
-    let (px0, py0, pw, ph) = game::campaign_panel(game.width, game.height);
+    let (px0, py0, pw, ph) = menu::campaign_panel(game.width, game.height);
     canvas.bordered_rect((px0, py0, pw, ph), border, BORDER, WINDOW);
     let left = px0 + 24.0 * s;
     let mut y = py0 + 40.0 * s;
@@ -1452,9 +1441,9 @@ fn draw_new_units(canvas: &mut Canvas, game: &Game) {
         canvas.text_centered("No new units.", cx, h / 2.0, small_text_px(h), QUIET);
         return;
     };
-    canvas.text_centered(&unit.name, cx, game::NEW_UNITS_TITLE * h, 8.0 * s, GOLD);
+    canvas.text_centered(&unit.name, cx, menu::NEW_UNITS_TITLE * h, 8.0 * s, GOLD);
     original::draw_new_unit(&mut canvas.vertices, &unit.model, (game.width, h), seconds);
-    let [left, top, right, bottom] = game::NEW_UNITS_TEXT;
+    let [left, top, right, bottom] = menu::NEW_UNITS_TEXT;
     let x = cx + (left + MARGIN) * h;
     let (width, room) = (
         (right - left - 2.0 * MARGIN) * h,
@@ -1696,14 +1685,14 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
         if is_marked(unit) {
             draw_selected_ring(canvas, game, unit);
         }
-        draw_unit(canvas, game, &view, unit);
+        draw_unit(canvas, game, view, unit);
         if barred(unit) {
-            draw_health_bar(canvas, game, &view, unit);
+            draw_health_bar(canvas, game, view, unit);
         }
-        draw_pips(canvas, game, &view, unit);
-        draw_medals(canvas, &view, unit);
-        draw_group_number(canvas, game, &view, unit);
-        draw_primary(canvas, game, &view, unit);
+        draw_pips(canvas, game, view, unit);
+        draw_medals(canvas, view, unit);
+        draw_group_number(canvas, game, view, unit);
+        draw_primary(canvas, game, view, unit);
     });
     for ruin in game
         .combat
@@ -1720,10 +1709,10 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
         .iter()
         .filter(|w| game.sight_at(w.unit.x, w.unit.z) == Sight::Visible)
     {
-        let seen = seen_by(game, &view, &wreck.unit);
+        let seen = seen_by(game, view, &wreck.unit);
         draw_seen_model(canvas, game, &wreck.unit, seen);
         if seen == Seen::OnScreen {
-            draw_flames(canvas, game, &view, &wreck.unit);
+            draw_flames(canvas, game, view, &wreck.unit);
         }
     }
     let terrain = battlefield::terrain(game.battle_map);
@@ -1759,17 +1748,17 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
         let [r, g, b, _] = team_color(body.unit.color);
         original::draw_body(canvas, body, [r, g, b]);
     });
-    draw_placing_squares(canvas, game, &view);
-    draw_placing_arrow(canvas, game, &view);
+    draw_placing_squares(canvas, game, view);
+    draw_placing_arrow(canvas, game, view);
     draw_on_threads(canvas, &flying, |canvas, &unit| {
-        draw_carried(canvas, game, &view, unit);
-        draw_unit(canvas, game, &view, unit);
+        draw_carried(canvas, game, view, unit);
+        draw_unit(canvas, game, view, unit);
         if barred(unit) {
-            draw_health_bar(canvas, game, &view, unit);
+            draw_health_bar(canvas, game, view, unit);
         }
-        draw_pips(canvas, game, &view, unit);
-        draw_medals(canvas, &view, unit);
-        draw_group_number(canvas, game, &view, unit);
+        draw_pips(canvas, game, view, unit);
+        draw_medals(canvas, view, unit);
+        draw_group_number(canvas, game, view, unit);
     });
     canvas.watchers = None;
 }
@@ -1791,7 +1780,9 @@ fn draw_on_threads<T: Sync>(
         .min(THREADS_AT_MOST)
         .min(things.len() / THINGS_PER_THREAD);
     if threads < 2 {
-        things.iter().for_each(|thing| draw(canvas, thing));
+        for thing in things {
+            draw(canvas, thing);
+        }
         return;
     }
     let watchers = canvas.watchers;
@@ -1805,7 +1796,9 @@ fn draw_on_threads<T: Sync>(
                         watchers,
                         ..Canvas::default()
                     };
-                    share.iter().for_each(|thing| draw(&mut own, thing));
+                    for thing in share {
+                        draw(&mut own, thing);
+                    }
                     own
                 })
             })
@@ -1843,18 +1836,6 @@ fn cast_only(canvas: &mut Canvas, (x, y, z): Point, half: f32) {
 
 /// How far over the ground what lies on it goes, to show over it in the depth test.
 const OVER_GROUND: f32 = 1.81;
-
-/// A flat disc at one height, seen in perspective, fading out towards its rim if asked.
-fn draw_flat_disc(
-    canvas: &mut Canvas,
-    view: &battlefield::View,
-    (x, y, z): Point,
-    radius: f32,
-    color: [f32; 3],
-    alphas: (f32, f32),
-) {
-    draw_disc(canvas, view, (x, z), radius, color, alphas, |_, _| y);
-}
 
 /// A disc lying on the ground, following the terrain under it.
 /// The little squares a building being placed would take, each half as wide as its grid cell
@@ -2068,17 +2049,9 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
             .and_then(|id| game.units.iter().find(|u| u.alive && u.id == id));
         original::draw_spectacle(canvas, spectacle, palace);
     }
-    for blast in game.combat.blasts.iter().filter(|b| seen(b.at)) {
-        let reach = blast.radius * (1.2 - blast.life * 0.6);
-        draw_flat_disc(
-            canvas,
-            view,
-            blast.at,
-            reach,
-            BLAST_COLOR,
-            (0.9 * blast.life, 0.1 * blast.life),
-        );
-        draw_blast_glow(canvas, view, blast);
+    // What went up, in the rules' explosions as the disc has them.
+    for burst in game.combat.bursts.iter().filter(|b| seen(b.at)) {
+        original::draw_burst(canvas, burst);
     }
     for particle in game.combat.particles.iter().filter(|p| seen(p.position)) {
         draw_particle(canvas, view, particle);
@@ -2105,7 +2078,7 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     {
         original::draw_wormsign(canvas, sign, ground(sign.at));
     }
-    for worm in game.worms.surface.iter() {
+    for worm in &game.worms.surface {
         let at = (worm.x, worm.z);
         if seen((at.0, ground(at), at.1)) {
             original::draw_surface_worm(canvas, worm, ground(at), game.battle_time());
@@ -2139,44 +2112,6 @@ fn draw_particle(
     };
     let tint = particle.smoke.then_some(SMOKE);
     draw_puff(canvas, view, particle.position, grown, life, tint);
-}
-
-/// Soft balls of light added over an explosion, facing the camera: a hot core inside a wide
-/// orange glow, and a few more bursting around them.
-fn draw_blast_glow(canvas: &mut Canvas, view: &battlefield::View, blast: &crate::weapons::Blast) {
-    const BURSTS: usize = 5;
-    let (x, y, z) = blast.at;
-    let (life, radius) = (blast.life, blast.radius);
-    let at = (x, y + radius * 0.35, z);
-    let grown = radius * (1.5 - life * 0.6);
-    draw_glare(
-        canvas,
-        view,
-        at,
-        grown,
-        [0.75 * life, 0.32 * life, 0.08 * life],
-    );
-    draw_glare(
-        canvas,
-        view,
-        at,
-        grown * 0.5,
-        [life, 0.8 * life, 0.45 * life],
-    );
-    // Scattered by where it went off, so that no two explosions look alike.
-    let turn = x * 0.1613 + z * 0.0685;
-    for burst in 0..BURSTS {
-        let (sin, cos) = (turn + burst as f32 * TAU / BURSTS as f32).sin_cos();
-        let out = radius * (1.1 - life * 0.7);
-        let lifted = y + radius * (0.2 + 0.25 * (burst % 3) as f32);
-        draw_glare(
-            canvas,
-            view,
-            (x + cos * out, lifted, z + sin * out),
-            grown * 0.4,
-            [0.6 * life, 0.28 * life, 0.05 * life],
-        );
-    }
 }
 
 /// A wisp of vapor or dust, spreading and thinning as it goes.
@@ -2414,7 +2349,7 @@ fn draw_strike_aim(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     let Some((x, z)) = game.land_under_cursor() else {
         return;
     };
-    let Some(radius) = game.superweapon().map(|weapon| weapon.reach()) else {
+    let Some(radius) = game.superweapon().map(super::weapons::Superweapon::reach) else {
         return;
     };
     draw_draped_disc(canvas, game, view, (x, z), radius, POISON_FILL, (0.05, 0.2));
@@ -2579,11 +2514,11 @@ fn draw_order_lines(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
                 if matches!(unit.role, Role::AtRepairUnit | Role::AdvCarryall)
                     && !matches!(unit.target, Some(Target::RunOver(_))) =>
             {
-                draw_dashed_line(canvas, game, view, from, to, HEAL_LINE)
+                draw_dashed_line(canvas, game, view, from, to, HEAL_LINE);
             }
             Some(to) => draw_dashed_line(canvas, game, view, from, to, ATTACK_LINE),
             None if unit.is_moving() => {
-                draw_dashed_line(canvas, game, view, from, unit.destination, ORDER_LINE)
+                draw_dashed_line(canvas, game, view, from, unit.destination, ORDER_LINE);
             }
             None => {
                 if let Some(point) = unit.gathering {
@@ -2785,10 +2720,8 @@ fn draw_unit(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &
             draw_glare(canvas, view, glint, GLINT_SIZE, GLINT_COLOR);
         }
     }
-    if seen == Seen::OnScreen {
-        if unit.wear() > units::BURNS_PAST {
-            draw_flames(canvas, game, view, unit);
-        }
+    if seen == Seen::OnScreen && unit.wear() > units::BURNS_PAST {
+        draw_flames(canvas, game, view, unit);
     }
 }
 

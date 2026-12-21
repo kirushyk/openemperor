@@ -259,7 +259,7 @@ mod tests {
             (Fog::new(), Sight::Explored),
         ] {
             assert_eq!(fog.at(1600.0, 1600.0), Sight::Unexplored);
-            fog.update([scout.clone()].iter());
+            fog.update([scout].iter());
             assert_eq!(fog.at(1600.0, 1600.0), Sight::Visible);
             fog.update(std::iter::empty());
             assert_eq!(fog.at(1600.0, 1600.0), after, "once the scout has gone");

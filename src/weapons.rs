@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::{PI, TAU};
 
 use crate::units::{
-    Armour, BURNS_PAST, CANNON_HEIGHT, CANNON_SIDES, Debris, LEECH_LIFE, Leech, Point,
+    Armour, BURNS_PAST, CANNON_HEIGHT, CANNON_SIDES, Debris, Explosion, LEECH_LIFE, Leech, Point,
     REPLICA_BULLET_DAMAGE, ROCKET_SIDES, Relations, Role, SMOKES_PAST, TUBE_HEIGHT, Target,
     UPDATES_PER_SECOND, Unit, UnitKind, Wound, are_enemies, are_friends, distance, substeps,
     turn_between,
@@ -99,11 +99,10 @@ const BEAM_SECONDS: f32 = 0.2;
 const FLARE_SECONDS: f32 = 0.1;
 const BLAST_SECONDS: f32 = 0.5;
 
-/// How many particles an explosion throws out, for its size.
-const PARTICLES_PER_RADIUS: f32 = 0.3094;
-const PARTICLES_AT_LEAST: usize = 8;
-const PARTICLES_AT_MOST: usize = 80;
-/// More than this at once and new explosions throw out no more.
+/// How long one of the original's explosions is kept, as long as the longest of their models'
+/// plays.
+pub const BURST_SECONDS: f32 = 2.0;
+/// More than this many smoke particles at once and no more are given off.
 const PARTICLES_ALIVE_AT_MOST: usize = 800;
 /// How many wisps of vapor and dust can hang in the air at once.
 const WISPS_ALIVE_AT_MOST: usize = 600;
@@ -119,7 +118,6 @@ const GAS_DAMAGE_PER_SECOND: f32 = 1200.0;
 /// How many wisps of vapor a bursting cistern throws out at once, and then each second.
 const GAS_VAPOR_AT_BURST: f32 = 40.0;
 const GAS_VAPOR_PER_SECOND: f32 = 40.0;
-const PARTICLE_SECONDS: f32 = 0.9;
 const PARTICLE_GRAVITY: f32 = 316.8;
 /// Where a palace's superweapon leaves it from, as the palace's model has it.
 pub type LaunchPoints = fn(&Unit) -> Option<Point>;
@@ -1031,12 +1029,23 @@ pub struct Effect {
 /// How long a muzzle flash or a hit is kept, as long as the longest of the original's plays.
 const EFFECT_SECONDS: f32 = 1.7;
 
+/// Where an explosion went off: it lights what is around it and blows up the soldiers it
+/// kills there. What shows of it is the original's model of it (`Burst`) or of the hit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blast {
     pub at: Point,
     pub radius: f32,
     /// From 1 when it goes off down to 0.
     pub life: f32,
+}
+
+/// One of the rules' explosions playing where something went up, as the disc's model of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Burst {
+    pub at: Point,
+    pub explosion: Explosion,
+    /// How many seconds since it went off.
+    pub age: f32,
 }
 
 /// A spark or a puff of smoke thrown out by an explosion.
@@ -1543,6 +1552,7 @@ pub struct Combat {
     pub beams: Vec<Beam>,
     pub flares: Vec<Flare>,
     pub blasts: Vec<Blast>,
+    pub bursts: Vec<Burst>,
     pub particles: Vec<Particle>,
     pub wisps: Vec<Wisp>,
     pub flamelets: Vec<Flamelet>,
@@ -1583,6 +1593,11 @@ pub struct Combat {
     motes_since: f32,
 }
 
+/// The rules' explosion a unit goes up in: its own, else a plain `Explosion`.
+pub fn explosion_of(unit: &Unit) -> Explosion {
+    unit.role.explosion(unit.house).unwrap_or(Explosion::Normal)
+}
+
 /// What dust thrown up from the land looks like: paler than the land, which would hide it.
 pub fn dust_color() -> [f32; 3] {
     paler(battlefield::SAND)
@@ -1605,43 +1620,26 @@ impl Combat {
         });
     }
 
-    /// A flash on the ground, and sparks and smoke thrown out from a point, more and farther
-    /// the bigger it is.
+    /// An explosion goes off at a point, this big, showing only as what goes with it: the
+    /// original's model of the hit, or of what went up (`blow_up`).
     pub fn explode(&mut self, at: Point, radius: f32) {
         self.blasts.push(Blast {
             at,
             radius,
             life: 1.0,
         });
-        let count = ((PARTICLES_PER_RADIUS * radius) as usize + PARTICLES_AT_LEAST)
-            .min(PARTICLES_AT_MOST)
-            .min(PARTICLES_ALIVE_AT_MOST.saturating_sub(self.particles.len()));
-        let mut random = self.random | 1;
-        let mut next = || next_random(&mut random);
-        for i in 0..count {
-            let smoke = i % 3 == 0;
-            let angle = next() * TAU;
-            let speed = (0.5 + next()) * radius.min(135.8) * if smoke { 0.6 } else { 3.0 };
-            let up = if smoke {
-                22.63 + next() * 45.25
-            } else {
-                45.25 + next() * 135.8
-            };
-            self.particles.push(Particle {
-                position: at,
-                velocity: (angle.cos() * speed, up, angle.sin() * speed),
-                size: (0.5 + next()) * if smoke { 9.956 } else { 3.62 },
-                smoke,
-                flame: false,
-                life: 1.0,
-                fade: 1.0 / (PARTICLE_SECONDS * (0.5 + next())),
-            });
-        }
-        self.random = random;
     }
 
-    /// What is left of a unit going up, more of it the harder it was hit past dead: one blast
-    /// that grows with that, and smaller ones around it.
+    /// Something goes up at a point in one of the rules' explosions, this big.
+    pub fn blow_up(&mut self, at: Point, radius: f32, explosion: Explosion) {
+        self.explode(at, radius);
+        self.bursts.push(Burst {
+            at,
+            explosion,
+            age: 0.0,
+        });
+    }
+
     /// A building or a tower is destroyed: it falls apart where it stood, as its explosion
     /// goes up, the harder it was hit past dead the bigger.
     pub fn fall(&mut self, unit: &Unit) {
@@ -1649,30 +1647,16 @@ impl Combat {
             unit: *unit,
             age: 0.0,
         });
-        self.explode_destroyed(unit.center(), unit.radius() * 2.0, unit.overkill());
+        self.explode_destroyed(unit, unit.radius() * 2.0);
     }
 
-    pub fn explode_destroyed(&mut self, at: Point, radius: f32, overkill: f32) {
+    /// Something goes up where it was destroyed in its rules' explosion, as far around as
+    /// this, the farther the harder it was hit past dead.
+    pub fn explode_destroyed(&mut self, unit: &Unit, radius: f32) {
         const MOST_OVERKILL: f32 = 2.0;
-        let overkill = overkill.min(MOST_OVERKILL);
-        self.explode(at, radius * (1.0 + overkill * 1.5));
-        let extra = (overkill * 4.0) as usize;
-        let mut random = self.random | 1;
-        let mut blasts = Vec::with_capacity(extra);
-        for _ in 0..extra {
-            let mut next = || next_random(&mut random) * 2.0 - 1.0;
-            let reach = radius * (1.0 + overkill);
-            let spot = (
-                at.0 + next() * reach,
-                at.1 + (next() + 1.0) * radius * 0.6,
-                at.2 + next() * reach,
-            );
-            blasts.push(spot);
-        }
-        self.random = random;
-        for spot in blasts {
-            self.explode(spot, radius * 0.7);
-        }
+        let overkill = unit.overkill().min(MOST_OVERKILL);
+        let explosion = explosion_of(unit);
+        self.blow_up(unit.center(), radius * (1.0 + overkill * 1.5), explosion);
     }
 
     /// Lets an aircraft fall from where it was shot down, with the way it had on it.
@@ -1753,7 +1737,11 @@ impl Combat {
         trail.truncate(room);
         self.particles.append(&mut trail);
         for (unit, ground) in hits {
-            self.explode((unit.x, ground, unit.z), unit.radius() * 3.0);
+            self.blow_up(
+                (unit.x, ground, unit.z),
+                unit.radius() * 3.0,
+                explosion_of(&unit),
+            );
             self.hear(
                 &unit,
                 Made::Died {
@@ -1812,15 +1800,9 @@ impl Combat {
         self.particles.retain(|p| p.life > 0.0);
     }
 
-    /// A vehicle goes up in a big blast with a fireball, a cloud of smoke and a spray of
-    /// sparks, and comes apart.
+    /// A vehicle goes up in its rules' explosion, and comes apart.
     pub fn blow_up_vehicle(&mut self, unit: &Unit) {
-        const SMOKE: usize = 40;
-        const FIRE: usize = 70;
-        const SPARKS: usize = 90;
-        let center = unit.center();
-        let size = unit.radius().max(18.1);
-        self.explode_destroyed(center, size * 3.5, unit.overkill());
+        self.explode_destroyed(unit, unit.radius().max(18.1) * 3.5);
         self.hear(
             unit,
             Made::Died {
@@ -1828,38 +1810,6 @@ impl Combat {
                 second: false,
             },
         );
-        let excess =
-            (self.particles.len() + SMOKE + FIRE + SPARKS).saturating_sub(PARTICLES_ALIVE_AT_MOST);
-        self.particles.drain(..excess.min(self.particles.len()));
-        let mut random = self.random | 1;
-        let mut next = || next_random(&mut random);
-        // The smoke goes first, so that the fire shows through it.
-        for i in 0..SMOKE + FIRE + SPARKS {
-            let (smoke, flame) = (i < SMOKE, (SMOKE..SMOKE + FIRE).contains(&i));
-            let angle = next() * TAU;
-            let (out, rise, width, lasts) = if smoke {
-                (22.63 + next() * 67.88, 36.2 + next() * 72.41, 27.15, 1.8)
-            } else if flame {
-                (45.25 + next() * 181.0, 67.88 + next() * 158.4, 19.01, 0.55)
-            } else {
-                (271.5 + next() * 497.8, 135.8 + next() * 407.3, 3.394, 0.7)
-            };
-            let reach = next() * size;
-            self.particles.push(Particle {
-                position: (
-                    center.0 + angle.cos() * reach,
-                    center.1,
-                    center.2 + angle.sin() * reach,
-                ),
-                velocity: (angle.cos() * out, rise, angle.sin() * out),
-                size: (0.6 + next()) * width,
-                smoke,
-                flame,
-                life: 1.0,
-                fade: 1.0 / (lasts * (0.6 + next() * 0.8)),
-            });
-        }
-        self.random = random;
         self.ruins.push(Ruin {
             unit: *unit,
             age: 0.0,
@@ -2090,6 +2040,10 @@ impl Combat {
         self.effects.retain_mut(|effect| {
             effect.age += dt;
             effect.age < EFFECT_SECONDS
+        });
+        self.bursts.retain_mut(|burst| {
+            burst.age += dt;
+            burst.age < BURST_SECONDS
         });
         self.raise_wisps(units, terrain, dt);
     }
@@ -2900,7 +2854,8 @@ impl Combat {
                     harm(units, index, damage, shooter, teams);
                 }
             }
-            self.explode(center, BARREL_BLAST_RADIUS);
+            // Its `BarrelBomb`'s `ExplosionType`.
+            self.blow_up(center, BARREL_BLAST_RADIUS, Explosion::Normal);
         }
     }
 
@@ -2927,7 +2882,8 @@ impl Combat {
                     harm(units, index, damage, shooter, teams);
                 }
             }
-            self.explode(center, OR_SABOTEUR_BLAST_RADIUS);
+            // Its `SabotuerDeath`'s or `InfiltratorDeath`'s `ExplosionType`.
+            self.blow_up(center, OR_SABOTEUR_BLAST_RADIUS, Explosion::Normal);
         }
     }
 
@@ -3848,6 +3804,7 @@ crate::save::saved! {
     struct Gun { role, house, weapon }
     struct Effect { at, direction, age, hit, gun }
     struct Blast { at, radius, life }
+    struct Burst { at, explosion, age }
     struct Particle { position, velocity, size, smoke, flame, life, fade }
     struct Tornado { at, heading, life, fade, phase }
     struct Flamelet { position, velocity, size, heat, life, fade }
@@ -3867,7 +3824,7 @@ crate::save::saved! {
     struct Splat { at, age }
     struct Noise { unit, made }
     enum Made { Fired { second }, Died { wound, second }, Shield { up }, Projected }
-    struct Combat { missiles, missiles_fired, shells, beams, flares, blasts, particles, wisps, flamelets, gas_clouds, walker_rockets, tornados, tornado_wait, tornado_random, streaks, effects, wrecks, bodies, debris, random, launches, spectacles, stains, shows_heard, splats, ruins, noises, emitters, posed, motes, motes_since }
+    struct Combat { missiles, missiles_fired, shells, beams, flares, blasts, bursts, particles, wisps, flamelets, gas_clouds, walker_rockets, tornados, tornado_wait, tornado_random, streaks, effects, wrecks, bodies, debris, random, launches, spectacles, stains, shows_heard, splats, ruins, noises, emitters, posed, motes, motes_since }
 }
 
 #[cfg(test)]
@@ -3880,7 +3837,7 @@ mod tests {
 
     fn flat() -> &'static Terrain {
         static OPEN: std::sync::OnceLock<Terrain> = std::sync::OnceLock::new();
-        OPEN.get_or_init(|| Terrain::open())
+        OPEN.get_or_init(Terrain::open)
     }
 
     /// Particles thrown forward from a unit, two every other update, each for three; and
@@ -4623,9 +4580,6 @@ mod tests {
                 .iter()
                 .any(|p| p.flame && p.velocity.1 > 0.0)
         );
-        let before = combat.particles.len();
-        combat.explode((0.0, 0.0, 2715.0), 45.25);
-        assert!(combat.particles.len() > before);
     }
 
     #[test]
@@ -4668,15 +4622,16 @@ mod tests {
     #[test]
     fn the_harder_something_is_hit_past_dead_the_bigger_it_goes_up() {
         let blown = |overkill: f32| {
+            let mut unit = target_at(0.0, 2715.0);
+            unit.health = -overkill * unit.max_health();
             let mut combat = Combat::default();
-            combat.explode_destroyed((0.0, 45.25, 2715.0), 22.63, overkill);
-            let widest = combat.blasts.iter().map(|b| b.radius).fold(0.0, f32::max);
-            (combat.blasts.len(), combat.particles.len(), widest)
+            combat.explode_destroyed(&unit, 22.63);
+            assert_eq!(combat.blasts.len(), 1, "no more than the one blast");
+            assert_eq!(combat.bursts.len(), 1, "and the one explosion");
+            combat.blasts[0].radius
         };
         let (plain, some, huge) = (blown(0.0), blown(0.6), blown(5.0));
-        assert_eq!(plain.0, 1, "no more than the one blast");
-        assert!(some.0 > plain.0 && some.1 > plain.1 && some.2 > plain.2);
-        assert!(huge.0 > some.0 && huge.2 > some.2);
+        assert!(some > plain && huge > some);
         assert_eq!(huge, blown(50.0), "up to a point");
     }
 
@@ -5994,7 +5949,8 @@ mod tests {
             );
         }
 
-        for weapon in [WeaponKind::Missile] {
+        {
+            let weapon = WeaponKind::Missile;
             let mut units = [shooter(weapon), plane_at(226.3, 2715.0)];
             let mut combat = Combat::default();
             run(&mut combat, &mut units, 3.0);
@@ -7420,44 +7376,24 @@ mod tests {
     }
 
     #[test]
-    fn an_explosion_throws_out_sparks_and_smoke_that_stay_above_the_ground_and_die_out() {
+    fn an_explosion_shows_only_as_the_originals_and_goes_once_played() {
         let mut combat = Combat::default();
         combat.explode((0.0, 45.25, 2715.0), 45.25);
-        let small = combat.particles.len();
-        assert!(small >= PARTICLES_AT_LEAST);
         assert_eq!(combat.blasts.len(), 1);
-        assert!(combat.particles.iter().any(|p| p.smoke));
-        assert!(combat.particles.iter().any(|p| !p.smoke));
-        let directions: Vec<_> = combat.particles.iter().map(|p| p.velocity).collect();
-        assert_ne!(directions[0], directions[1], "they scatter");
+        assert!(combat.particles.is_empty(), "no sparks or smoke of ours");
+        assert!(combat.bursts.is_empty(), "a hit's model shows it");
 
-        let mut big = Combat::default();
-        big.explode((0.0, 45.25, 2715.0), 135.8);
-        assert!(big.particles.len() > small);
-
-        for _ in 0..10 {
+        let mut scout = target_at(0.0, 2715.0);
+        scout.role = Role::OrDustScout;
+        combat.blow_up_vehicle(&scout);
+        assert!(combat.particles.is_empty());
+        let burst = combat.bursts[0];
+        assert_eq!(burst.explosion, Explosion::Small, "its rules' SmExplosion");
+        assert_eq!(burst.at, scout.center());
+        for _ in 0..=((BURST_SECONDS / 0.05) as usize) {
             combat.advance(&mut [], &Relations::of_teams(&TEAMS), flat(), 0.05);
         }
-        assert!(
-            combat
-                .particles
-                .iter()
-                .any(|p| p.position != (0.0, 45.25, 2715.0))
-        );
-        assert!(combat.particles.iter().all(|p| p.position.1 >= 0.0));
-        for _ in 0..60 {
-            combat.advance(&mut [], &Relations::of_teams(&TEAMS), flat(), 0.05);
-        }
-        assert!(combat.particles.is_empty(), "they die out");
-    }
-
-    #[test]
-    fn however_many_explosions_go_off_the_particles_stay_bounded() {
-        let mut combat = Combat::default();
-        for _ in 0..100 {
-            combat.explode((0.0, 45.25, 2715.0), 316.8);
-        }
-        assert!(combat.particles.len() <= PARTICLES_ALIVE_AT_MOST);
+        assert!(combat.bursts.is_empty(), "gone once played");
     }
 
     #[test]

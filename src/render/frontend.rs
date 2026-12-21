@@ -5,6 +5,7 @@
 use super::original::{IDENTITY, PICTURE_SIDE, point, times};
 use crate::archive::Archive;
 use crate::platform::Vertex;
+use crate::vector::{dot, sub};
 use crate::xbf::{self, Animation, Image, Object};
 use std::collections::HashMap;
 
@@ -750,14 +751,21 @@ impl Scene {
         tilt: f32,
     ) {
         let (sin, cos) = tilt.sin_cos();
-        let mut faces = self.posed(time);
-        for face in &mut faces {
-            face.corners = face
-                .corners
-                .map(|[cx, cy, cz]| [cx, cy * cos - cz * sin, cy * sin + cz * cos]);
-        }
+        let tilted = |mut faces: Vec<Face>| {
+            for face in &mut faces {
+                face.corners = face
+                    .corners
+                    .map(|[cx, cy, cz]| [cx, cy * cos - cz * sin, cy * sin + cz * cos]);
+            }
+            faces
+        };
+        let mut faces = tilted(self.posed(time));
+        // Whether it stands is told by how it starts, not by where its animation has turned
+        // it: the hourglass turning over end to end would otherwise be seen from above and
+        // from its front by turns, snapping between them.
+        let first = tilted(self.posed_at(|_| 0));
         let span = |axis: usize| {
-            let along = faces.iter().flat_map(|face| face.corners.map(|c| c[axis]));
+            let along = first.iter().flat_map(|face| face.corners.map(|c| c[axis]));
             let (low, high) = along.fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v), h.max(v)));
             high - low
         };
@@ -1061,12 +1069,4 @@ mod tests {
         let world = times(&fixed, &fixed);
         assert_eq!(point(&world, [0.0; 3]), [10.0, 12.0, 14.0]);
     }
-}
-
-fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }

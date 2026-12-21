@@ -2,6 +2,7 @@
 //! what every house shares; the second, third and fourth are a house's own, with its movies,
 //! music and briefings.
 
+use crate::archive::u32_at;
 use std::path::{Path, PathBuf};
 
 /// Where a disc of this number shows once it is mounted.
@@ -62,10 +63,7 @@ pub fn movie(discs: &[PathBuf], name: &str) -> Option<String> {
 fn find_in_index(index: &[u8], name: &str) -> Option<(u64, u64)> {
     let mut at = 0;
     while at + ENTRY_HEAD <= index.len() {
-        let field = |n: usize| {
-            let bytes = index.get(at + n * 4..at + n * 4 + 4)?;
-            Some(u32::from_le_bytes(bytes.try_into().ok()?))
-        };
+        let field = |n: usize| u32_at(index, at + n * 4);
         let length = field(0)? as usize;
         let named = index.get(at + ENTRY_HEAD..at + ENTRY_HEAD + length)?;
         let end = named.iter().position(|&b| b == 0).unwrap_or(length);

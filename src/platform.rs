@@ -790,7 +790,7 @@ impl Platform {
             Some(image) if image.rgba.len() >= (image.width * image.height * 4) as usize => {
                 // SAFETY: the bytes hold the whole picture, and the shim copies them.
                 unsafe {
-                    oe_set_backdrop(image.rgba.as_ptr(), image.width as i32, image.height as i32)
+                    oe_set_backdrop(image.rgba.as_ptr(), image.width as i32, image.height as i32);
                 }
             }
             // SAFETY: a null picture takes the backdrop away.
@@ -836,7 +836,7 @@ impl Platform {
                 channels as i32,
                 rate as i32,
                 i32::from(looped),
-            )
+            );
         }
     }
 
@@ -862,7 +862,7 @@ impl Platform {
                 frames as u32,
                 channels as i32,
                 rate as i32,
-            )
+            );
         }
     }
 
@@ -897,7 +897,7 @@ impl Platform {
                 channels as i32,
                 rate as i32,
                 volume,
-            )
+            );
         }
     }
 }

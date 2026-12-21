@@ -1,6 +1,7 @@
 //! The music on the game's disc: tracks packed one after another into a `.bag` file, behind an
 //! index that starts with "GABA". The disc's other sounds are kept in bags too.
 
+use crate::archive::u32_at;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -174,8 +175,8 @@ fn size_of_index(head: &[u8]) -> Option<(usize, usize)> {
     if head.get(..4)? != MAGIC {
         return None;
     }
-    let count = word(head, 8)? as usize;
-    let entry = word(head, 12)? as usize;
+    let count = u32_at(head, 8)? as usize;
+    let entry = u32_at(head, 12)? as usize;
     (count <= MOST_TRACKS && entry >= LEAST_ENTRY).then_some((count, entry))
 }
 
@@ -189,18 +190,14 @@ fn tracks(index: &[u8]) -> Option<Vec<Track>> {
             let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(NAME)];
             Some(Track {
                 name: String::from_utf8_lossy(name).into_owned(),
-                offset: word(index, at + NAME)?,
-                size: word(index, at + NAME + 4)?,
-                rate: word(index, at + NAME + 8)?,
-                format: word(index, at + NAME + 12)?,
-                block: word(index, at + NAME + 16)?,
+                offset: u32_at(index, at + NAME)?,
+                size: u32_at(index, at + NAME + 4)?,
+                rate: u32_at(index, at + NAME + 8)?,
+                format: u32_at(index, at + NAME + 12)?,
+                block: u32_at(index, at + NAME + 16)?,
             })
         })
         .collect()
-}
-
-fn word(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
 }
 
 #[cfg(test)]

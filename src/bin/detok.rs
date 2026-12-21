@@ -187,10 +187,10 @@ impl Options {
             match arg.to_str() {
                 Some("-h" | "--help") => options.help = true,
                 Some("--disc") => {
-                    options.disc = Some(args.next().ok_or("--disc needs a path")?.into())
+                    options.disc = Some(args.next().ok_or("--disc needs a path")?.into());
                 }
                 Some("--all") => {
-                    options.all = Some(args.next().ok_or("--all needs a folder")?.into())
+                    options.all = Some(args.next().ok_or("--all needs a folder")?.into());
                 }
                 Some(other) if other.starts_with('-') => {
                     return Err(format!("Unknown option {other}; see --help"));

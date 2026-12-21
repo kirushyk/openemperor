@@ -882,6 +882,28 @@ pub fn starting_units(
     bought
 }
 
+/// A line of one of the rules' tables, by what of ours, and whose, its section's name means.
+fn named<T>((name, value): (&str, T)) -> Option<((Role, Faction), T)> {
+    Some((Role::named(name)?, value))
+}
+
+/// What one of the rules' tables gives a kind for one of a house's: the house's own line for
+/// it if the houses' differ, else the first the table gives it.
+fn houses_own<T>(
+    lines: impl IntoIterator<Item = ((Role, Faction), T)>,
+    role: Role,
+    house: Faction,
+) -> Option<T> {
+    let mut first = None;
+    for ((_, of), value) in lines.into_iter().filter(|&((r, _), _)| r == role) {
+        if of == house {
+            return Some(value);
+        }
+        first = first.or(Some(value));
+    }
+    first
+}
+
 /// Who owns what is no side's, as a map's barrels and wrecks: no side's index, so nobody's
 /// friend or enemy. It is attacked only when ordered to.
 pub const NEUTRAL: usize = 15;
@@ -2878,7 +2900,7 @@ impl Role {
         match (self, house) {
             (Role::Barracks, Ordos) => 120.0,
             (Role::Barracks, _) => 125.0,
-            (Role::Factory, Atreides) | (Role::Hanger, Atreides) => 135.0,
+            (Role::Factory | Role::Hanger, Atreides) => 135.0,
             (Role::Factory, Harkonnen) => 145.0,
             (Role::Hanger, Harkonnen) => 125.0,
             (Role::Factory | Role::Hanger, Ordos) => 115.0,
@@ -2930,24 +2952,9 @@ impl Role {
         // Worked out once: hunting asks for it of every unit, every update.
         static THREATS: std::sync::OnceLock<Vec<((Role, Faction), u8)>> =
             std::sync::OnceLock::new();
-        let threats = THREATS.get_or_init(|| {
-            AI_THREATS
-                .iter()
-                .filter_map(|&(name, threat)| Some((Role::named(name)?, threat)))
-                .collect()
-        });
-        let ours = threats
-            .iter()
-            .copied()
-            .filter(|&((role, _), _)| role == self);
-        let (mut first, mut own) = (None, None);
-        for ((_, of), threat) in ours {
-            first = first.or(Some(threat));
-            if of == house {
-                own = own.or(Some(threat));
-            }
-        }
-        own.or(first).unwrap_or(0)
+        let threats =
+            THREATS.get_or_init(|| AI_THREATS.iter().copied().filter_map(named).collect());
+        houses_own(threats.iter().copied(), self, house).unwrap_or(0)
     }
 
     /// How many tiles out its range is shown when it is selected, the rules' `RangeIndicator`.
@@ -2958,20 +2965,14 @@ impl Role {
             .map(|&(_, tiles)| tiles)
     }
 
+    /// The rules' explosion it goes up in, its house's own if the houses' differ.
+    pub fn explosion(self, house: Faction) -> Option<Explosion> {
+        houses_own(EXPLOSIONS.iter().copied().filter_map(named), self, house)
+    }
+
     /// The rules' `Debris` it throws when it is destroyed, its house's own if the houses' differ.
     pub fn debris(self, house: Faction) -> Option<Debris> {
-        let ours = DEBRIS
-            .iter()
-            .filter_map(|&(name, debris)| Some((Role::named(name)?, debris)))
-            .filter(|&((role, _), _)| role == self);
-        let (mut first, mut own) = (None, None);
-        for ((_, of), debris) in ours {
-            first = first.or(Some(debris));
-            if of == house {
-                own = own.or(Some(debris));
-            }
-        }
-        own.or(first)
+        houses_own(DEBRIS.iter().copied().filter_map(named), self, house)
     }
 
     /// What of ours the original's rules mean by this name, and whose: a construction yard is
@@ -3646,6 +3647,215 @@ pub enum Debris {
     Medium,
     Small,
 }
+
+/// Which of the rules' `[ExplosionTypes]` a kind goes up in when it is destroyed, by its
+/// `ExplosionType`, followed through a bullet's where it names one (`BarrelBomb`,
+/// `SabotuerDeath`): each is a model of the disc's, as `ArtIni.txt` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Explosion {
+    /// `SmExplosion`.
+    Small,
+    /// `Explosion`.
+    Normal,
+    /// `MidExplosion`.
+    Mid,
+    /// `BigExplosion`.
+    Big,
+    /// `AerialExplosion`.
+    Aerial,
+}
+
+/// The rules' `ExplosionType` of every kind that goes up in one of `Explosion`'s, by the
+/// rules' name for it.
+const EXPLOSIONS: [(&str, Explosion); 187] = [
+    ("AKINDrKynes", Explosion::Mid),
+    ("AKINNoddingDonkey", Explosion::Mid),
+    ("AKINSilo", Explosion::Mid),
+    ("ATADP", Explosion::Aerial),
+    ("ATADVCarryall", Explosion::Aerial),
+    ("ATAPC", Explosion::Normal),
+    ("ATBarracks", Explosion::Mid),
+    ("ATConYard", Explosion::Big),
+    ("ATFactory", Explosion::Big),
+    ("ATFactoryFrigate", Explosion::Big),
+    ("ATHanger", Explosion::Big),
+    ("ATHelipad", Explosion::Mid),
+    ("ATINBrancastle", Explosion::Mid),
+    ("ATINEagleHouse", Explosion::Mid),
+    ("ATINHouse2", Explosion::Mid),
+    ("ATINHouse3", Explosion::Mid),
+    ("ATINHouse4", Explosion::Mid),
+    ("ATINStPauls", Explosion::Mid),
+    ("ATINSultan", Explosion::Mid),
+    ("ATMinotaurus", Explosion::Normal),
+    ("ATMongoose", Explosion::Normal),
+    ("ATOrni", Explosion::Aerial),
+    ("ATOutpost", Explosion::Mid),
+    ("ATPalace", Explosion::Big),
+    ("ATPillBox", Explosion::Small),
+    ("ATRefinery", Explosion::Big),
+    ("ATRepairUnit", Explosion::Normal),
+    ("ATRocketTurret", Explosion::Small),
+    ("ATSmWindtrap", Explosion::Normal),
+    ("ATSonicTank", Explosion::Normal),
+    ("ATStarport", Explosion::Mid),
+    ("ATTrike", Explosion::Small),
+    ("ATWall", Explosion::Small),
+    ("BarrelBomb", Explosion::Normal),
+    ("Carryall", Explosion::Aerial),
+    ("FRCamp", Explosion::Mid),
+    ("FakeHarvester", Explosion::Normal),
+    ("Frigate", Explosion::Normal),
+    ("GPINSpotlight", Explosion::Small),
+    ("GUMaker", Explosion::Normal),
+    ("GUMegaCannon", Explosion::Big),
+    ("GUNIABTank", Explosion::Normal),
+    ("GUNIAP", Explosion::Normal),
+    ("GUPalace", Explosion::Big),
+    ("GURefinery", Explosion::Big),
+    ("GUScavenger", Explosion::Normal),
+    ("GUWormCatcher", Explosion::Normal),
+    ("GUbubble", Explosion::Mid),
+    ("GUglasstank", Explosion::Mid),
+    ("GUpyramid", Explosion::Big),
+    ("HKADP", Explosion::Aerial),
+    ("HKADVCarryall", Explosion::Aerial),
+    ("HKAssault", Explosion::Normal),
+    ("HKBarracks", Explosion::Mid),
+    ("HKBuzzsaw", Explosion::Normal),
+    ("HKConYard", Explosion::Big),
+    ("HKDevastator", Explosion::Normal),
+    ("HKFactory", Explosion::Big),
+    ("HKFactoryFrigate", Explosion::Big),
+    ("HKFlame", Explosion::Normal),
+    ("HKFlameTurret", Explosion::Small),
+    ("HKGunTurret", Explosion::Small),
+    ("HKGunship", Explosion::Aerial),
+    ("HKHanger", Explosion::Mid),
+    ("HKHelipad", Explosion::Mid),
+    ("HKINApartments", Explosion::Mid),
+    ("HKINGiediRef", Explosion::Mid),
+    ("HKINHammock", Explosion::Mid),
+    ("HKINHexHouse", Explosion::Mid),
+    ("HKINHouse", Explosion::Mid),
+    ("HKINHouse2", Explosion::Mid),
+    ("HKINHouse3", Explosion::Mid),
+    ("HKINHouse5", Explosion::Mid),
+    ("HKINHut", Explosion::Mid),
+    ("HKINMossPalace", Explosion::Mid),
+    ("HKINPyramid", Explosion::Mid),
+    ("HKINRockHouse", Explosion::Mid),
+    ("HKINStephouse", Explosion::Mid),
+    ("HKINSultan", Explosion::Mid),
+    ("HKINTYower", Explosion::Mid),
+    ("HKINTennament", Explosion::Mid),
+    ("HKINTennament2", Explosion::Mid),
+    ("HKINTownhall", Explosion::Mid),
+    ("HKINTrafford", Explosion::Mid),
+    ("HKINTwafford", Explosion::Mid),
+    ("HKInkVine", Explosion::Normal),
+    ("HKMissile", Explosion::Normal),
+    ("HKOutpost", Explosion::Mid),
+    ("HKPalace", Explosion::Big),
+    ("HKRefinery", Explosion::Big),
+    ("HKSmWindtrap", Explosion::Normal),
+    ("HKStarport", Explosion::Mid),
+    ("HKWall", Explosion::Small),
+    ("HLINElectricVent", Explosion::Mid),
+    ("HLINLighGate", Explosion::Mid),
+    ("HLINMHut", Explosion::Mid),
+    ("HLINMHut2", Explosion::Mid),
+    ("HLINOxygen", Explosion::Mid),
+    ("Harvester", Explosion::Normal),
+    ("IMAPC", Explosion::Normal),
+    ("IMBarracks", Explosion::Mid),
+    ("IMDropShip", Explosion::Aerial),
+    ("IMMonument", Explosion::Small),
+    ("IMTank", Explosion::Normal),
+    ("INBarrel1", Explosion::Normal),
+    ("INBarrel2", Explosion::Normal),
+    ("INBuggy", Explosion::Normal),
+    ("INBuggyWreck", Explosion::Normal),
+    ("INCrash", Explosion::Small),
+    ("INFRBiker", Explosion::Normal),
+    ("INFRTent", Explosion::Mid),
+    ("INFRTent2", Explosion::Mid),
+    ("INGUCyclopseHouse", Explosion::Mid),
+    ("INGUJackelHouse", Explosion::Mid),
+    ("INHarvesterWreck", Explosion::Normal),
+    ("INHouse", Explosion::Mid),
+    ("INIMShed", Explosion::Mid),
+    ("INIMShed2", Explosion::Mid),
+    ("INIXDome", Explosion::Mid),
+    ("INIXTower", Explosion::Mid),
+    ("INIXTower2", Explosion::Mid),
+    ("INIXTransport", Explosion::Normal),
+    ("INMartHouse", Explosion::Mid),
+    ("INMartHouse2", Explosion::Mid),
+    ("INMedicalVehicle", Explosion::Normal),
+    ("INMedicalWreck", Explosion::Normal),
+    ("INPalace", Explosion::Big),
+    ("INSandCrawler", Explosion::Normal),
+    ("INSandCrawlerWreck", Explosion::Normal),
+    ("INStore", Explosion::Mid),
+    ("INStore2", Explosion::Mid),
+    ("INTLTransport", Explosion::Normal),
+    ("INTLWalker", Explosion::Normal),
+    ("INTLWindtrap", Explosion::Normal),
+    ("INWorkshop", Explosion::Mid),
+    ("IXInfiltrator", Explosion::Normal),
+    ("IXMegaCannon", Explosion::Big),
+    ("IXProjector", Explosion::Normal),
+    ("IXRefinery", Explosion::Big),
+    ("IXResCentre", Explosion::Big),
+    ("IXTransport", Explosion::Small),
+    ("IXWall", Explosion::Small),
+    ("IXWindtrap", Explosion::Normal),
+    ("InfiltratorDeath", Explosion::Normal),
+    ("MCV", Explosion::Normal),
+    ("ORADP", Explosion::Aerial),
+    ("ORADVCarryall", Explosion::Aerial),
+    ("ORAPC", Explosion::Normal),
+    ("ORBarracks", Explosion::Mid),
+    ("ORConYard", Explosion::Big),
+    ("ORDeviator", Explosion::Normal),
+    ("ORDustScout", Explosion::Small),
+    ("OREITS", Explosion::Aerial),
+    ("ORFactory", Explosion::Big),
+    ("ORFactoryFrigate", Explosion::Big),
+    ("ORGasTurret", Explosion::Small),
+    ("ORHanger", Explosion::Mid),
+    ("ORINBubbleHouse", Explosion::Mid),
+    ("ORINHall", Explosion::Big),
+    ("ORINIndi", Explosion::Mid),
+    ("ORINOuthouse", Explosion::Mid),
+    ("ORINSnakeHouse", Explosion::Mid),
+    ("ORINTower", Explosion::Mid),
+    ("ORINTower2", Explosion::Mid),
+    ("ORINTownHall", Explosion::Mid),
+    ("ORKobra", Explosion::Normal),
+    ("ORLaserTank", Explosion::Normal),
+    ("OROutpost", Explosion::Mid),
+    ("ORPalace", Explosion::Big),
+    ("ORPopUpTurret", Explosion::Small),
+    ("ORRefinery", Explosion::Big),
+    ("ORSaboteur", Explosion::Normal),
+    ("ORSmWindtrap", Explosion::Small),
+    ("ORStarport", Explosion::Mid),
+    ("ORWall", Explosion::Small),
+    ("SMQuad", Explosion::Normal),
+    ("SMStarport", Explosion::Big),
+    ("SaboteurBomb", Explosion::Normal),
+    ("SabotuerDeath", Explosion::Normal),
+    ("Ship", Explosion::Mid),
+    ("StuntATADVCarryall", Explosion::Aerial),
+    ("StuntFrigate", Explosion::Big),
+    ("TLFleshVat", Explosion::Mid),
+    ("TLINFlyer", Explosion::Normal),
+    ("TLINGreenhouse", Explosion::Mid),
+    ("TLTransport", Explosion::Small),
+    ("TLTurret", Explosion::Normal),
+];
 
 /// A kind's rules' `Cost`, `Health` and `BuildTime`, those it has.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -4583,7 +4793,7 @@ impl Unit {
         if crate::weapons::lob_of(self).is_some() {
             return range;
         }
-        let extra = self.from_levels(|level| level.range).unwrap_or(0.0);
+        let extra = self.highest_level_set(|level| level.range).unwrap_or(0.0);
         // Dug in on infantry rock, a soldier reaches the rules' `InfRockRangeBonus` farther;
         // the contaminator, which only touches, not (`GetsInfRockRangeBonus`).
         let rock =
@@ -4856,12 +5066,12 @@ impl Unit {
     }
 
     /// What the highest of its levels to set it sets.
-    fn from_levels<T>(&self, set: impl Fn(&Level) -> Option<T>) -> Option<T> {
+    fn highest_level_set<T>(&self, set: impl Fn(&Level) -> Option<T>) -> Option<T> {
         self.levels().iter().rev().find_map(set)
     }
 
     pub fn max_health(&self) -> f32 {
-        self.from_levels(|level| level.health)
+        self.highest_level_set(|level| level.health)
             .unwrap_or(self.role.max_health(self.house))
     }
 
@@ -4877,7 +5087,7 @@ impl Unit {
     /// What harm done to it is multiplied by: less with its levels' extra armour.
     pub fn harm_taken(&self) -> f32 {
         let rock = if self.on_inf_rock { INF_ROCK_HARM } else { 1.0 };
-        rock * (1.0 - self.from_levels(|level| level.armour).unwrap_or(0.0) / 100.0)
+        rock * (1.0 - self.highest_level_set(|level| level.armour).unwrap_or(0.0) / 100.0)
     }
 
     /// The health it wins back by itself each second: its rules' `CanSelfRepair`, or what its
@@ -4898,7 +5108,7 @@ impl Unit {
             Role::AdvCarryall if self.house == Faction::Ordos => SELF_REPAIR,
             _ => 0.0,
         };
-        let levels = self.from_levels(|level| level.repair).unwrap_or(0.0);
+        let levels = self.highest_level_set(|level| level.repair).unwrap_or(0.0);
         own.max(levels) * UPDATES_PER_SECOND
     }
 
@@ -4914,12 +5124,12 @@ impl Unit {
 
     /// What its damage is multiplied by: more with its levels' extra damage.
     pub fn attack_power(&self) -> f32 {
-        1.0 + self.from_levels(|level| level.damage).unwrap_or(0.0) / 100.0
+        1.0 + self.highest_level_set(|level| level.damage).unwrap_or(0.0) / 100.0
     }
 
     pub fn speed(&self) -> f32 {
         let speed = self
-            .from_levels(|level| level.speed)
+            .highest_level_set(|level| level.speed)
             .map_or(self.role.speed(self.house), |per_update| {
                 per_update * UPDATES_PER_SECOND
             });
@@ -5951,7 +6161,7 @@ fn spawn_group(
             let kind = kind_in_block(owner, row, rows);
             // Carryalls, three tiles across, need more room along their row.
             let along = if kind.flies() { 2.0 * SPACING } else { SPACING };
-            let (dx, dz) = crate::battlefield::from_across_and_down(
+            let (dx, dz) = crate::battlefield::world_at_across_and_down(
                 (col as f32 - (cols - 1) as f32 / 2.0) * along,
                 (row as f32 - (rows - 1) as f32 / 2.0) * SPACING,
             );
@@ -7412,7 +7622,7 @@ pub fn pack_up_and_go(units: &mut [Unit], to: (f32, f32)) {
 pub fn start_deploying(unit: &mut Unit) {
     match (unit.role, unit.deployed, unit.deployment) {
         (Role::Mcv | Role::IxProjector, false, Deployment::Idle) => {
-            unit.deployment = Deployment::Turning
+            unit.deployment = Deployment::Turning;
         }
         (Role::Mcv, false, _) => {}
         // Its yard folds back up first, and builds nothing meanwhile.
@@ -7513,7 +7723,7 @@ pub fn spawn(terrain: &Terrain, colors: &[TeamColor], random: &mut u32) -> Vec<U
 pub fn spawn_bases(terrain: &Terrain, colors: &[TeamColor]) -> Vec<Unit> {
     let mut units = Vec::new();
     let player = (0, colors[0]);
-    use crate::battlefield::from_across_and_down;
+    use crate::battlefield::world_at_across_and_down;
     let add = |(x, z): (f32, f32), (dx, dz): (f32, f32)| (x + dx, z + dz);
     let (right, bottom) = terrain.extent();
     let middle = (right / 2.0, bottom / 2.0);
@@ -7524,14 +7734,14 @@ pub fn spawn_bases(terrain: &Terrain, colors: &[TeamColor]) -> Vec<Unit> {
     place_building(
         &mut units,
         terrain,
-        add(middle, from_across_and_down(PLAYER_TOWER_OFFSET, 0.0)),
+        add(middle, world_at_across_and_down(PLAYER_TOWER_OFFSET, 0.0)),
         Role::AtRocketTurret,
         player,
     );
     place_building(
         &mut units,
         terrain,
-        add(middle, from_across_and_down(-PLAYER_TOWER_OFFSET, 0.0)),
+        add(middle, world_at_across_and_down(-PLAYER_TOWER_OFFSET, 0.0)),
         Role::HkFlameTurret,
         player,
     );
@@ -7539,7 +7749,7 @@ pub fn spawn_bases(terrain: &Terrain, colors: &[TeamColor]) -> Vec<Unit> {
         &mut units,
         terrain,
         middle,
-        from_across_and_down(0.0, 1.0),
+        world_at_across_and_down(0.0, 1.0),
         player,
     );
     spawn_group(&mut units, terrain, second_group, (4, 2), player);
@@ -9183,10 +9393,12 @@ pub fn carry(
 /// cliff or a rock only soldiers can climb, on to the nearest ground that one can.
 fn move_to_ground(carrier: &mut Unit, terrain: &Terrain) {
     let spot = (carrier.x, carrier.z);
-    if carrier.unloading && !carrier.is_moving() && !terrain.can_walk(spot.0, spot.1) {
-        if let Some(ground) = terrain.nearest_walkable(Going::Driving, spot) {
-            carrier.destination = ground;
-        }
+    if carrier.unloading
+        && !carrier.is_moving()
+        && !terrain.can_walk(spot.0, spot.1)
+        && let Some(ground) = terrain.nearest_walkable(Going::Driving, spot)
+    {
+        carrier.destination = ground;
     }
 }
 
@@ -11899,6 +12111,7 @@ crate::save::saved! {
     struct Wormsign { sign, at, age }
     struct Worms { surface, rising, signs, heard, repelling, updates, owed, random }
     enum Debris { Large, Medium, Small }
+    enum Explosion { Small, Normal, Mid, Big, Aerial }
 }
 
 #[cfg(test)]
@@ -14818,7 +15031,7 @@ mod tests {
     /// Flat sand with nothing on it.
     fn open_ground() -> &'static Terrain {
         static OPEN: std::sync::OnceLock<Terrain> = std::sync::OnceLock::new();
-        OPEN.get_or_init(|| Terrain::open())
+        OPEN.get_or_init(Terrain::open)
     }
 
     #[test]
@@ -16530,12 +16743,12 @@ mod tests {
 
     #[test]
     fn selection_is_tested_on_the_ground_including_its_borders() {
-        use crate::battlefield::{across_and_down, from_across_and_down};
+        use crate::battlefield::{across_and_down, world_at_across_and_down};
         let unit = unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry);
         let (across, down) = across_and_down(unit.x, unit.z);
         let rectangle = (across - 135.8, down - 452.5, across + 362.0, down + 452.5);
         let at = |right: f32, lower: f32| {
-            let (x, z) = from_across_and_down(across + right, down + lower);
+            let (x, z) = world_at_across_and_down(across + right, down + lower);
             Unit { x, z, ..unit }
         };
         let in_selection =
@@ -17761,6 +17974,10 @@ mod tests {
     #[test]
     fn each_kind_throws_the_debris_its_houses_rules_give() {
         use Faction::*;
+        assert_eq!(Role::AtTrike.explosion(Atreides), Some(Explosion::Small));
+        assert_eq!(Role::OrDustScout.explosion(Ordos), Some(Explosion::Small));
+        assert_eq!(Role::Factory.explosion(Harkonnen), Some(Explosion::Big));
+        assert_eq!(Role::AtOrni.explosion(Atreides), Some(Explosion::Aerial));
         assert_eq!(Role::AtTrike.debris(Atreides), Some(Debris::Small));
         assert_eq!(Role::Windtrap.debris(Atreides), Some(Debris::Small));
         assert_eq!(Role::Windtrap.debris(Harkonnen), Some(Debris::Medium));

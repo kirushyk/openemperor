@@ -1466,9 +1466,8 @@ impl Reader<'_> {
                     self.at += 1;
                     while !matches!(self.peek(), None | Some(Piece::Close)) {
                         arguments.push(self.expression(0));
-                        if self.peek() == Some(Piece::Comma) {
-                            self.at += 1;
-                        } else if !matches!(self.peek(), None | Some(Piece::Close)) {
+                        // A comma, or whatever else stands in the way, is passed over.
+                        if !matches!(self.peek(), None | Some(Piece::Close)) {
                             self.at += 1;
                         }
                     }

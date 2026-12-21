@@ -78,7 +78,9 @@ pub fn missing(disc: &Path, needed: &[Needed]) -> Vec<String> {
             .entry(*source)
             .or_insert_with(|| Opened::new(*source, disc, &cabinet));
         let lacks = match file {
-            None if *source == Source::Disc => (!disc.join(name).is_file()).then(|| name.as_str()),
+            None if *source == Source::Disc => {
+                (!disc.join(name).is_file()).then_some(name.as_str())
+            }
             None => archive::in_cabinet(&cabinet, name)
                 .is_none()
                 .then_some(name.as_str()),

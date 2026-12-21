@@ -1,9 +1,10 @@
 //! What the original's models are made into triangles with: the place each stands in, and who
 //! looks at it. Faces that neither the camera nor the sun can see are left out as they are made.
 
-use super::{Canvas, cross, offset, unit_vector};
+use super::{Canvas, offset};
 use crate::platform::WorldVertex;
 use crate::units::Unit;
+use crate::vector::{cross, dot, unit_vector};
 
 /// What a surface is made of: its color, and how much it shines, from 0 for none through paint
 /// to 1 for bare polished metal.
@@ -50,7 +51,6 @@ impl Watchers {
 /// if `point` is false, a little past edge-on still counting.
 fn facing(points: &[[f32; 3]; 3], normals: &[[f32; 3]; 3], to: [f32; 3], point: bool) -> bool {
     const SLACK: f32 = -0.05;
-    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let [n0, n1, n2] = *normals;
     let normal = unit_vector(offset(offset(n0, n1, 1.0), n2, 1.0));
     if !point {

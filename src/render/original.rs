@@ -14,14 +14,15 @@ use crate::game::{CursorLook, Faction};
 use crate::needed::{Needed, Source};
 use crate::platform::{NO_PICTURE, Vertex, WorldVertex};
 use crate::units::{
-    CrateKind, DUMP_SECONDS, Debris, Deployment, EAT_SECONDS, Flight, Frigate, Gender,
+    CrateKind, DUMP_SECONDS, Debris, Deployment, EAT_SECONDS, Explosion, Flight, Frigate, Gender,
     HARVESTER_LOAD, Harvest, Mark, PORTAL_IN_SECONDS, PORTAL_OUT_SECONDS, Point, Prop, RisingWorm,
     Role, SurfaceWorm, Teleport, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
 };
+use crate::vector::{cross, sub};
 use crate::weapons::{
-    BODY_SECONDS, BODY_SINK_SECONDS, Body, Cue, Cues, DEATH_HAND_SPLAT_SIZE, Effect, Gun, Made,
-    ModelParticles, Mote, Noise, Posing, REVEAL_SECONDS, Ruin, SPLAT_SIZE, Show, Spectacle, Splat,
-    Stain, Superweapon, Tornado, WeaponKind,
+    BODY_SECONDS, BODY_SINK_SECONDS, Body, Burst, Cue, Cues, DEATH_HAND_SPLAT_SIZE, Effect, Gun,
+    Made, ModelParticles, Mote, Noise, Posing, REVEAL_SECONDS, Ruin, SPLAT_SIZE, Show, Spectacle,
+    Splat, Stain, Superweapon, Tornado, WeaponKind,
 };
 use crate::xbf::{self, Animation, Bending, Image, Object, Sequence, Slide};
 pub(super) use crate::xbf::{point, times};
@@ -346,6 +347,14 @@ const HAWK_BEAM: &str = "Explosion\\ATpalacebeam.xbf";
 const HAWK_STRIKE: &str = "Explosion\\athawkstrike.XBF";
 const PALACE_LIGHTNING: &str = "Explosion\\ORpalacelightning.xbf";
 const CHAOS_STRIKE: &str = "Explosion\\OrdosLightning.XBF";
+/// The rules' explosions things go up in, as `ArtIni.txt` names their models.
+const EXPLOSIONS: [(Explosion, &str); 5] = [
+    (Explosion::Small, "Explosion\\SmallExplosion.xbf"),
+    (Explosion::Normal, "Explosion\\explosion.XBF"),
+    (Explosion::Mid, "Explosion\\MidExplosion.xbf"),
+    (Explosion::Big, "Explosion\\BigExplosion.xbf"),
+    (Explosion::Aerial, "Explosion\\AerialExplosion.xbf"),
+];
 /// The marks they put on what they strike: the rules' `HawkEffect`, the same `HawkHit.xbf` at
 /// every size, and `ChaosEffect`, `SFX_Chaos_2` small to `SFX_Chaos_0` large.
 const HAWK_MARK: &str = "Explosion\\Hawkhit.xbf";
@@ -1740,10 +1749,11 @@ fn smooth(pieces: &mut [Piece]) {
             .filter(|face| !face.sea)
     }
     // Each point and the sum of the normals there, by the unit cube it is in.
-    let mut points: HashMap<[i32; 3], Vec<([f32; 3], [f32; 3])>> = HashMap::new();
+    type Normals = Vec<([f32; 3], [f32; 3])>;
+    let mut points: HashMap<[i32; 3], Normals> = HashMap::new();
     let cube = |point: [f32; 3]| point.map(|v| v.floor() as i32);
     let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() <= WELD);
-    let found = |points: &HashMap<_, Vec<([f32; 3], [f32; 3])>>, point: [f32; 3]| {
+    let found = |points: &HashMap<_, Normals>, point: [f32; 3]| {
         let [x, y, z] = cube(point);
         let around = (-1..=1).flat_map(|dx| {
             (-1..=1).flat_map(move |dy| (-1..=1).map(move |dz| [x + dx, y + dy, z + dz]))
@@ -1943,6 +1953,7 @@ fn model_names() -> impl Iterator<Item = &'static str> {
         HAWK_MARK,
     ]);
     let names = names.chain(CHAOS_MARKS);
+    let names = names.chain(EXPLOSIONS.iter().map(|&(_, name)| name));
     let names = names.chain(WORMSIGNS);
     let names = names.chain(SCENERY.iter().map(|&(_, name)| name));
     let names = names.chain(EXTRAS.iter().map(|&(_, name)| name));
@@ -3403,15 +3414,7 @@ const LIGHT_TURN_SECONDS: f32 = 0.2;
 
 /// The way a triangle's front faces by the way its corners go round, as long as it is big.
 fn winding_normal([a, b, c]: &[[f32; 3]; 3]) -> [f32; 3] {
-    let (u, v) = (
-        [0, 1, 2].map(|i| b[i] - a[i]),
-        [0, 1, 2].map(|i| c[i] - a[i]),
-    );
-    [
-        u[1] * v[2] - u[2] * v[1],
-        u[2] * v[0] - u[0] * v[2],
-        u[0] * v[1] - u[1] * v[0],
-    ]
+    cross(sub(*b, *a), sub(*c, *a))
 }
 
 fn normal(world: &[[f32; 4]; 4], [x, y, z]: [f32; 3]) -> [f32; 3] {
@@ -4498,7 +4501,7 @@ pub(super) fn draw(canvas: &mut Canvas, unit: &Unit, team: [f32; 3], time: f32) 
             part.pad
                 .map_or_else(|| frame_for(part), |pad| pad_frame(shape, unit, pad))
         }),
-        set_up: shows_set_up(&unit),
+        set_up: shows_set_up(unit),
         leeched: unit.leech.is_some(),
     };
     draw_posed(canvas, shape, &posed, team);
@@ -4702,6 +4705,28 @@ pub(super) fn draw_effect(canvas: &mut Canvas, effect: &Effect) -> bool {
         );
     }
     true
+}
+
+/// Draws one of the rules' explosions with the disc's model of it, playing it once. False if
+/// the disc has none for it.
+pub(super) fn draw_burst(canvas: &mut Canvas, burst: &Burst) -> bool {
+    let Some(shape) = burst_shape(burst.explosion) else {
+        return false;
+    };
+    let ranges = shape
+        .sequences
+        .first()
+        .map_or(&[][..], |s| s.ranges.as_slice());
+    if let Some(frame) = once(ranges, (burst.age * FRAMES_PER_SECOND) as usize) {
+        draw_effect_shape(canvas, shape, burst.at, (1.0, 0.0, 0.0), frame, burst.age);
+    }
+    true
+}
+
+/// The disc's model of one of the rules' explosions.
+fn burst_shape(explosion: Explosion) -> Option<&'static Shape> {
+    let &(_, name) = EXPLOSIONS.iter().find(|&&(of, _)| of == explosion)?;
+    ORIGINAL.get()?.shapes.get(name)
 }
 
 /// Which frame of its model's sequence of this name a shot is at, this many seconds in, going
@@ -7831,6 +7856,56 @@ mod tests {
     }
 
     #[test]
+    fn every_explosion_the_rules_name_is_a_model_on_the_disc_that_plays_out_in_time() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        for (explosion, name) in EXPLOSIONS {
+            let shape = original.shapes.get(name).expect(name);
+            let ranges = &shape.sequences.first().expect(name).ranges;
+            let frames: usize = ranges.iter().copied().map(length).sum();
+            assert!(frames > 1, "{explosion:?}");
+            let seconds = frames as f32 / FRAMES_PER_SECOND;
+            assert!(
+                seconds <= crate::weapons::BURST_SECONDS,
+                "{explosion:?}: {seconds}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_discs_hourglass_turns_over_smoothly_never_snapping_from_frame_to_frame() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        let reach = |time: f32| {
+            let mut vertices = Vec::new();
+            assert!(draw_cursor(
+                &mut vertices,
+                CursorLook::Wait,
+                (0.0, 0.0),
+                1.0,
+                time
+            ));
+            let ys = vertices.iter().map(|v| v.y);
+            let low = ys.clone().fold(f32::MAX, f32::min);
+            (low, ys.fold(f32::MIN, f32::max))
+        };
+        // Its 101 frames at 25 a second, one at a time.
+        let steps: Vec<(f32, f32)> = (0..=101).map(|n| reach(n as f32 / 25.0)).collect();
+        for pair in steps.windows(2) {
+            let ((low, high), (next_low, next_high)) = (pair[0], pair[1]);
+            assert!(
+                (next_low - low).abs() < 2.0 && (next_high - high).abs() < 2.0,
+                "a snap: {pair:?}"
+            );
+        }
+    }
+
+    #[test]
     fn the_discs_hourglass_turns_over_where_the_pointer_is() {
         let disc = Path::new("/Volumes/EMPEROR1");
         let Some(original) = read_shapes(disc) else {
@@ -8040,22 +8115,23 @@ mod scratch_measure {
                 .collect::<Vec<_>>()
         );
         fn anims(o: &xbf::Object) {
-            if let Some(a) = &o.animation {
-                if a.frames.len() > 1 && !o.name.contains("star") {
-                    let sc = |m: &[[f32; 4]; 4]| {
-                        (m[0][0].powi(2) + m[0][1].powi(2) + m[0][2].powi(2)).sqrt()
-                    };
-                    let s: Vec<String> = (0..a.frames.len())
-                        .step_by(1)
-                        .map(|f| format!("{:.1}", sc(a.at(f).unwrap())))
-                        .collect();
-                    eprintln!(
-                        "ANIM {} frames={} scale/10f={}",
-                        o.name,
-                        a.frames.len(),
-                        s.join(" ")
-                    );
-                }
+            if let Some(a) = &o.animation
+                && a.frames.len() > 1
+                && !o.name.contains("star")
+            {
+                let sc = |m: &[[f32; 4]; 4]| {
+                    (m[0][0].powi(2) + m[0][1].powi(2) + m[0][2].powi(2)).sqrt()
+                };
+                let s: Vec<String> = (0..a.frames.len())
+                    .step_by(1)
+                    .map(|f| format!("{:.1}", sc(a.at(f).unwrap())))
+                    .collect();
+                eprintln!(
+                    "ANIM {} frames={} scale/10f={}",
+                    o.name,
+                    a.frames.len(),
+                    s.join(" ")
+                );
             }
             for c in &o.children {
                 anims(c);

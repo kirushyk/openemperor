@@ -202,9 +202,12 @@ pub fn load_house_dialog(discs: &[PathBuf]) {
     let _ = HOUSE_DIALOG.set(bags);
 }
 
+/// Something for each line of the table of what is spoken, where it has one.
+type Lines = Vec<Option<String>>;
+
 /// The recording of each line of the table of what is spoken, as the cabinet has them, and
 /// what each says.
-fn spoken_lines(cabinet: &Path) -> Option<(Vec<Option<String>>, Vec<Option<String>>)> {
+fn spoken_lines(cabinet: &Path) -> Option<(Lines, Lines)> {
     let index = archive::from_cabinet(cabinet, TEXT_INDEX)?;
     let data = archive::from_cabinet(cabinet, TEXT_DATA)?;
     let spoken = archive::utf16(&archive::read_in(&index, &data, SPOKEN)?);
@@ -515,7 +518,9 @@ fn decode(bytes: &[u8], format: u32, block: usize) -> Vec<f32> {
             .collect()
     } else if format & Track::SIXTEEN_BITS != 0 {
         bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| level(i16::from_le_bytes([pair[0], pair[1]])))
             .collect()
     } else {

@@ -11,6 +11,7 @@ mod game;
 mod hud;
 mod inflate;
 mod maps;
+mod menu;
 mod mission;
 #[cfg(target_os = "macos")]
 mod music;
@@ -24,6 +25,7 @@ mod sounds;
 mod strategy;
 mod tok;
 mod units;
+mod vector;
 #[cfg(target_os = "macos")]
 mod video;
 mod weapons;
@@ -168,7 +170,7 @@ fn list_missions() {
 /// window: in, its script run for three minutes of battle, then every enemy wiped out until
 /// none comes back. Prints how each went; whether every one was won.
 /// Steps a battle without a window are fought in, and how long its script is let run.
-const TRY_STEP: f32 = 1.0 / units::UPDATES_PER_SECOND as f32;
+const TRY_STEP: f32 = 1.0 / units::UPDATES_PER_SECOND;
 const TRY_SCRIPT_SECONDS: f32 = 180.0;
 
 /// Fights the battle a game has gone into without a window: its script run for three minutes,
@@ -431,11 +433,11 @@ fn main() {
     }
     if let Some(house) = &options.try_missions {
         let all_won = try_missions(house);
-        std::process::exit(if all_won { 0 } else { 1 });
+        std::process::exit(i32::from(!all_won));
     }
     if let Some(house) = &options.try_campaign {
         let won = try_campaign(house);
-        std::process::exit(if won { 0 } else { 1 });
+        std::process::exit(i32::from(!won));
     }
     // Known by the battle it names, so a Heighliner's name may be given without its spaces.
     let on_disc = |name: &str| {

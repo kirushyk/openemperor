@@ -635,7 +635,7 @@ fn timed(effects: &[u8]) -> Vec<(usize, i32, Vec<String>)> {
                 && told + groups as usize == list.len();
             fits.then_some(counts)
         })
-        .last();
+        .next_back();
     let Some(counts) = counts else {
         return Vec::new();
     };
@@ -748,14 +748,16 @@ fn object(reader: &mut Reader, depth: usize) -> Option<Object> {
     if flags & FACE_FLAGS != 0 {
         reader.skip(4 * face_count)?;
     }
-    let mut bending = None;
-    if flags & VERTEX_ANIMATION != 0 {
-        bending = vertex_animation(reader, vertex_count)?;
-    }
-    let mut animation = None;
-    if flags & OBJECT_ANIMATION != 0 {
-        animation = object_animation(reader)?;
-    }
+    let bending = if flags & VERTEX_ANIMATION != 0 {
+        vertex_animation(reader, vertex_count)?
+    } else {
+        None
+    };
+    let animation = if flags & OBJECT_ANIMATION != 0 {
+        object_animation(reader)?
+    } else {
+        None
+    };
     if let Some(first) = animation.as_ref().and_then(|animation| animation.at(0)) {
         transform = *first;
     }
@@ -823,7 +825,9 @@ fn vertex_animation(reader: &mut Reader, vertices: usize) -> Option<Option<Bendi
         .chunks_exact(8 * vertices)
         .map(|frame| {
             frame
-                .chunks_exact(8)
+                .as_chunks::<8>()
+                .0
+                .iter()
                 .map(|entry| {
                     std::array::from_fn(|i| {
                         f32::from(i16::from_le_bytes([entry[2 * i], entry[2 * i + 1]])) * scale
@@ -1067,14 +1071,14 @@ pub fn tga(data: &[u8]) -> Option<Image> {
     }
     let start = 18 + usize::from(head[0]);
     let body = data.get(start..start + width * height * size)?;
-    let pixel = |bytes: &[u8]| match bytes {
-        &[low, high] => {
+    let pixel = |bytes: &[u8]| match *bytes {
+        [low, high] => {
             let value = u16::from_le_bytes([low, high]);
             let five = |shift: u16| ((value >> shift & 31) * 255 / 31) as u8;
             [five(10), five(5), five(0), 255]
         }
-        &[b, g, r] => [r, g, b, 255],
-        &[b, g, r, a] => [r, g, b, if has_alpha { a } else { 255 }],
+        [b, g, r] => [r, g, b, 255],
+        [b, g, r, a] => [r, g, b, if has_alpha { a } else { 255 }],
         _ => [0, 0, 0, 255],
     };
     let rows: Vec<&[u8]> = body.chunks_exact(width * size).collect();

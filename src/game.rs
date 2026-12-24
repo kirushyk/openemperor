@@ -942,6 +942,14 @@ pub enum Ally {
 }
 
 impl Ally {
+    const MINI_HOUSES: [Ally; 5] = [
+        Ally::Tleilaxu,
+        Ally::Ix,
+        Ally::Guild,
+        Ally::Fremen,
+        Ally::Sardaukar,
+    ];
+
     /// The main building of the mini-house, which a house allied with it can put up.
     pub fn main_building(self) -> Option<Role> {
         match self {
@@ -977,6 +985,14 @@ impl Ally {
             Ally::Tleilaxu => Some(Role::TlLeech),
             _ => None,
         }
+    }
+
+    /// What its main building makes: its soldiers, or its vehicles.
+    fn made(self, infantry: bool) -> impl Iterator<Item = Role> {
+        [self.unit(), self.upgraded_unit()]
+            .into_iter()
+            .flatten()
+            .filter(move |role| (role.kind() == UnitKind::Infantry) == infantry)
     }
 
     pub fn next(self) -> Self {
@@ -3431,6 +3447,7 @@ impl Game {
     /// What a build menu shows, as the original's does: of what the player's house and their
     /// allies make there, in its order, what can be made now or is being made, one to a cell;
     /// and after it, what each other house whose buildings the player has taken makes there.
+    /// A mini-house's main building taken makes its units as an ally's does.
     pub fn menu(&self, tab: BuildTab) -> Vec<Entry> {
         let house = self.faction_of(self.player);
         let allies = self.player_allies();
@@ -3440,6 +3457,10 @@ impl Game {
             let made = allies.iter().filter_map(|ally| ally.unit());
             let made = made.chain(allies.iter().filter_map(|ally| ally.upgraded_unit()));
             made.filter(move |role| (role.kind() == UnitKind::Infantry) == infantry)
+                .chain(
+                    self.mini_houses_taken(Some(house))
+                        .flat_map(move |mini| mini.made(infantry)),
+                )
         };
         let own: Vec<Entry> = match tab {
             BuildTab::Infantry => infantry_order(house)
@@ -3462,6 +3483,10 @@ impl Game {
             BuildTab::Upgrades => UPGRADE_ORDER
                 .into_iter()
                 .chain(allies.iter().filter_map(|ally| ally.main_building()))
+                .chain(
+                    self.mini_houses_taken(None)
+                        .filter_map(|mini| mini.main_building()),
+                )
                 .map(Entry::Upgrade)
                 .collect(),
             BuildTab::Starport => self
@@ -3473,14 +3498,24 @@ impl Game {
                 .collect(),
         };
         let others = self.houses_taken().into_iter().flat_map(|other| {
+            let of_mini_houses = |infantry: bool| {
+                Ally::MINI_HOUSES
+                    .into_iter()
+                    .flat_map(move |mini| mini.made(infantry))
+            };
             let made: Vec<Role> = match tab {
-                BuildTab::Infantry => infantry_order(other).to_vec(),
+                BuildTab::Infantry => infantry_order(other)
+                    .iter()
+                    .copied()
+                    .chain(of_mini_houses(true))
+                    .collect(),
                 BuildTab::Vehicles => vehicle_order(other)
                     .iter()
                     .filter_map(|&entry| match entry {
                         Entry::Make(role) => Some(role),
                         _ => None,
                     })
+                    .chain(of_mini_houses(false))
                     .collect(),
                 BuildTab::Buildings => building_order(other)
                     .filter(|role| !matches!(role, Role::Palace(_)) || self.superweapon_allowed())
@@ -3528,6 +3563,21 @@ impl Game {
                     })
             })
             .collect()
+    }
+
+    /// The mini-houses, not the player's allies, whose main building the player has taken: one
+    /// of this house's if one is given.
+    fn mini_houses_taken(&self, house: Option<Faction>) -> impl Iterator<Item = Ally> {
+        let allies = self.player_allies();
+        Ally::MINI_HOUSES.into_iter().filter(move |mini| {
+            !allies.contains(mini)
+                && self.units.iter().any(|u| {
+                    u.alive
+                        && u.owner == self.player
+                        && Some(u.role) == mini.main_building()
+                        && house.is_none_or(|house| u.house == house)
+                })
+        })
     }
 
     /// What a cell of a build menu holds.
@@ -15275,6 +15325,60 @@ mod tests {
             Some(Faction::Harkonnen),
             "a Harkonnen MCV"
         );
+    }
+
+    #[test]
+    fn a_taken_mini_houses_building_makes_its_units_and_upgrades_in_a_campaigns_battle() {
+        for house in [Faction::Atreides, Faction::Harkonnen] {
+            for mini in Ally::MINI_HOUSES {
+                let mut game = in_battle();
+                let mut campaign = Campaign::new(Faction::Atreides, 1);
+                campaign.tech = MOST_TECH;
+                game.campaign = Some(campaign);
+                game.battle_kind = BattleKind::Campaign;
+                game.money[0] = 100_000;
+                let building = mini.main_building().unwrap();
+                let (unit, upgraded) = (mini.unit().unwrap(), mini.upgraded_unit().unwrap());
+                let entry = |role| match house {
+                    Faction::Atreides => Entry::Make(role),
+                    _ => Entry::MakeOf(role, house),
+                };
+                let tab = |role: Role| match role.kind() {
+                    UnitKind::Infantry => BuildTab::Infantry,
+                    _ => BuildTab::Vehicles,
+                };
+                assert!(!game.menu(tab(unit)).contains(&entry(unit)));
+                let mut taken = *game
+                    .units
+                    .iter()
+                    .find(|u| u.owner == 0 && u.role == Role::Barracks)
+                    .unwrap();
+                (taken.role, taken.house, taken.upgrades) = (building, house, 0);
+                taken.id = game.next_unit_id;
+                game.next_unit_id += 1;
+                let at = game.units.len();
+                game.units.push(taken);
+
+                assert!(!offers(&game, BuildTab::Buildings, building));
+                assert!(
+                    game.menu(BuildTab::Upgrades)
+                        .contains(&Entry::Upgrade(building)),
+                    "{building:?}"
+                );
+                assert!(!game.menu(tab(upgraded)).contains(&entry(upgraded)));
+                let menu = game.menu(tab(unit));
+                let cell = menu.iter().position(|&e| e == entry(unit));
+                let cell = cell.unwrap_or_else(|| panic!("{unit:?} of {house:?}"));
+                click_hud(&mut game, Action::BuildTab(tab(unit)));
+                click_hud(&mut game, Action::BuildCell(cell));
+                let made = game.units[at + 1..].iter().find(|u| u.role == unit);
+                assert_eq!(made.map(|u| (u.owner, u.house)), Some((0, house)));
+                game.units[at].upgrades = 1;
+                let menu = game.menu(tab(upgraded));
+                let shown = menu.iter().filter(|&&e| e == entry(upgraded)).count();
+                assert_eq!(shown, 1, "{upgraded:?}");
+            }
+        }
     }
 
     #[test]

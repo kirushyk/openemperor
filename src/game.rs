@@ -1219,10 +1219,9 @@ impl Tab {
             Tab::MultiplayerInfo => Some("Multiplayer Info placeholder"),
             Tab::Network => Some("Network placeholder"),
             Tab::Keyboard => Some("Keyboard placeholder"),
-            Tab::SneakPeek => Some("Sneak Peek placeholder"),
             Tab::Movies => Some("Movies placeholder"),
-            // Credits opens its own screen, so its panel is never shown.
-            Tab::Game | Tab::Graphics | Tab::Sound | Tab::Credits => None,
+            // Sneak Peek and Credits open their own screens, so their panels are never shown.
+            Tab::Game | Tab::Graphics | Tab::Sound | Tab::SneakPeek | Tab::Credits => None,
         }
     }
 }
@@ -7144,6 +7143,12 @@ impl Game {
         format!("{set} put at rank {rank}")
     }
 
+    /// The sneak peek: the movie `Movies.txt` calls `SneakPeek`, a trailer of Red Alert 2:
+    /// Yuri's Revenge, back to where it was asked for after it.
+    fn show_sneak_peek(&mut self) {
+        self.play_movie("Snekpeak");
+    }
+
     /// Plays one of the campaign's movies, then goes back to where it was asked for.
     fn play_movie(&mut self, name: &str) -> String {
         let Some(file) = campaign::movie_files()
@@ -8841,6 +8846,7 @@ impl Game {
             Action::Options => self.set_screen(Screen::Options),
             Action::Back => self.go_back(),
             Action::Exit => self.quit = true,
+            Action::Tab(Tab::SneakPeek) => self.show_sneak_peek(),
             Action::Tab(Tab::Credits) => self.set_screen(Screen::Credits),
             Action::Tab(tab) => self.tab = tab,
             Action::Toggle(toggle) => self.flip(toggle),
@@ -9886,7 +9892,6 @@ mod tests {
             Tab::MultiplayerInfo,
             Tab::Network,
             Tab::Keyboard,
-            Tab::SneakPeek,
             Tab::Movies,
         ] {
             assert!(tab.placeholder().is_some());
@@ -9999,6 +10004,24 @@ mod tests {
         click(&mut game, Action::Tab(Tab::Credits));
         game.handle(Event::KeyDown(Key::Escape));
         assert_eq!(game.screen, Screen::Options);
+    }
+
+    #[test]
+    fn sneak_peek_tab_plays_its_movie_then_returns_to_options() {
+        let mut game = in_options();
+        click(&mut game, Action::Tab(Tab::Sound));
+        for skipped in [false, true] {
+            click(&mut game, Action::Tab(Tab::SneakPeek));
+            assert_eq!(game.interlude_movie(), Some("Snekpeak"));
+            game.start_movie();
+            if skipped {
+                game.handle(Event::KeyDown(Key::Escape));
+            } else {
+                game.end_movie();
+            }
+            assert_eq!(game.screen, Screen::Options);
+            assert_eq!(game.tab, Tab::Sound, "the previous tab is still selected");
+        }
     }
 
     #[test]

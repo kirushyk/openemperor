@@ -1687,12 +1687,13 @@ pub(crate) mod tests {
         \tMovie (\"Phase13a\",\tPhaseFailedHK,\t\"H12_F04E\", TRUE,\tCD_3);\n\
         \tMovie (\"Phase13ae\",\tPhaseFailedHK,\t\"Credits\",\tFALSE,\tHD);\n\
         \tMovie (\"Phase13b\",\tPhaseFailedHK,\t\"H12_F04E\", TRUE,\tCD_3);\n\
-        \tMovie (\"Phase13be\",\tPhaseFailedHK,\t\"Credits\",\tFALSE,\tHD);\n";
+        \tMovie (\"Phase13be\",\tPhaseFailedHK,\t\"Credits\",\tFALSE,\tHD);\n\
+        \tMovie (\"SneakPeek\",\tGeneric, \"Snekpeak\", FALSE,\tHD);\n";
 
     #[test]
     fn movies_are_read_with_their_names_numbers_and_chains() {
         let movies = movies(MOVIES_TXT);
-        assert_eq!(movies.len(), 15, "comments left aside");
+        assert_eq!(movies.len(), 16, "comments left aside");
         assert_eq!(
             movies[1],
             Movie {

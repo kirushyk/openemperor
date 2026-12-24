@@ -327,8 +327,9 @@ const INK: &str = "@inkvine.tga";
 const RETICULE: &str = "reticule_64.tga";
 /// The script that lays out the selection halo (0x602ff0, read at 0x4f8ac9).
 const HALO_SCRIPT: &str = "health\\script.txt";
-/// How far above its model's lowest point the halo lies (0x5c48fc).
-const HALO_LIFT: f32 = 0.1;
+/// The least the halo floats over the top of its model: half a cell, ours, for GAME.EXE lays
+/// it where the model's halo part is, which some models' tops reach through.
+const HALO_CLEARANCE: f32 = CELL_SIDE / 2.0;
 /// How much higher than they are wide a unit's chevrons hang over it, from their top
 /// (0x4c724f).
 const CHEVRONS_HANG: f32 = 1.5;
@@ -1398,10 +1399,10 @@ struct Shape {
     particles: Vec<Particles>,
     emissions: Vec<Emission>,
     /// What its selection halo is laid out by (0x514c70): where its halo part lies, the least
-    /// and the most of its x and its z, else how far its first frame reaches; and how low it
-    /// goes.
+    /// and the most of its x and its z, else how far its first frame reaches; and how high
+    /// it floats, clear of the model's top.
     reach: [f32; 4],
-    low: f32,
+    halo_height: f32,
 }
 
 /// One of a model's particle systems, with the pictures its particles show one after another,
@@ -2717,10 +2718,10 @@ fn read_shape(
         &mut shape.parts,
     );
     take_turns(&mut shape.parts);
-    (shape.reach, shape.low) = reach(&shape);
-    if let Some(square) = halo_square(&model.objects, &shape) {
-        shape.reach = square;
-    }
+    let (footprint, top) = reach(&shape);
+    let (square, height) = halo_square(&model.objects, &shape).unwrap_or((footprint, top));
+    shape.reach = square;
+    shape.halo_height = height.max(top + HALO_CLEARANCE);
     let building = name.to_lowercase().starts_with(BUILDINGS);
     read_particles(archive, &model, pictures, &mut shape, building);
     // With no part to lift its barrel, it is what holds the end of its first weapon that does.
@@ -2737,7 +2738,7 @@ fn read_shape(
 }
 
 /// How far a shape's first frame reaches along its x and its z, the least and the most of
-/// each, and how low it goes.
+/// each, and how high its top is.
 fn reach(shape: &Shape) -> ([f32; 4], f32) {
     let worlds = pose(shape, 0.0, 0.0, 0);
     let points = shape.parts.iter().zip(&worlds).flat_map(|(part, world)| {
@@ -2745,16 +2746,16 @@ fn reach(shape: &Shape) -> ([f32; 4], f32) {
             .iter()
             .flat_map(|face| face.points.map(|at| xbf::point(world, at)))
     });
-    let far = ([f32::MAX, f32::MAX, f32::MIN, f32::MIN], f32::MAX);
-    points.fold(far, |([x0, z0, x1, z1], low), [x, y, z]| {
-        ([x0.min(x), z0.min(z), x1.max(x), z1.max(z)], low.min(y))
+    let far = ([f32::MAX, f32::MAX, f32::MIN, f32::MIN], f32::MIN);
+    points.fold(far, |([x0, z0, x1, z1], top), [x, y, z]| {
+        ([x0.min(x), z0.min(z), x1.max(x), z1.max(z)], top.max(y))
     })
 }
 
 /// Where a shape's halo part lies in its first frame, the least and the most of its x and its
-/// z: the part GAME.EXE lays the selection halo out by, the first whose name has `^` in it
-/// (`#^^0`, found at 0x4faa82), a square as wide as its scale makes it.
-fn halo_square(objects: &[Object], shape: &Shape) -> Option<[f32; 4]> {
+/// z, and how high: the part GAME.EXE lays the selection halo out by, the first whose name has
+/// `^` in it (`#^^0`, found at 0x4faa82), a square over the model as wide as its scale makes it.
+fn halo_square(objects: &[Object], shape: &Shape) -> Option<([f32; 4], f32)> {
     fn flat<'a>(objects: &'a [Object], into: &mut Vec<&'a Object>) {
         for object in objects {
             into.push(object);
@@ -2768,15 +2769,16 @@ fn halo_square(objects: &[Object], shape: &Shape) -> Option<[f32; 4]> {
         .enumerate()
         .find(|(_, object)| object.name.contains('^'))?;
     let world = pose(shape, 0.0, 0.0, 0).get(at).copied()?;
-    let far = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-    let square = object
-        .vertices
-        .iter()
-        .fold(far, |[x0, z0, x1, z1], vertex| {
-            let [x, _, z] = xbf::point(&world, vertex.position);
-            [x0.min(x), z0.min(z), x1.max(x), z1.max(z)]
-        });
-    (square[0] <= square[2]).then_some(square)
+    let far = ([f32::MAX, f32::MAX, f32::MIN, f32::MIN], f32::MIN);
+    let (square, height) =
+        object
+            .vertices
+            .iter()
+            .fold(far, |([x0, z0, x1, z1], height), vertex| {
+                let [x, y, z] = xbf::point(&world, vertex.position);
+                ([x0.min(x), z0.min(z), x1.max(x), z1.max(z)], height.max(y))
+            });
+    (square[0] <= square[2]).then_some((square, height))
 }
 
 /// The selection halo as the disc's script lays it out (read at 0x4c8220): pictures lying on
@@ -5160,16 +5162,16 @@ pub struct Rings {
     pub shield: Option<f32>,
 }
 
-/// Lays the original's halo under a selected thing, as GAME.EXE's 0x4c6de0 builds it and
-/// 0x4c7220 keeps it: pictures lying flat a little over its model's lowest point, as far
-/// across as its model reaches and turning with it, each added to the ground or laid over it
-/// as `Halo::over` says. The
-/// ring under the health turns a little each update about the model's middle; over it, the
+/// Lays the original's halo on top of a selected thing, as GAME.EXE's 0x4c6de0 builds it and
+/// 0x4c7220 keeps it: pictures lying flat over its model, as far across as its halo part and
+/// turning with it, each added to what is behind it or laid over it as `Halo::over` says. They
+/// are drawn on the screen, over the whole scene, so that nothing in it hides them. The ring
+/// under the health turns a little each update about the model's middle; over it, the
 /// health's ring by how much is left is wiped round to that much, and so each other layer's
 /// full picture over its empty one. Returns whether the disc has it.
 pub(super) fn draw_halo(
-    decals: &mut Vec<WorldVertex>,
-    terrain: &Terrain,
+    vertices: &mut Vec<Vertex>,
+    view: &View,
     unit: &Unit,
     rings: Rings,
     updates: f32,
@@ -5195,36 +5197,23 @@ pub(super) fn draw_halo(
         let (x, z) = (u * half[0], v * half[1]);
         let at = [
             middle[0] + x * cos - z * sin,
-            shape.low + HALO_LIFT,
+            shape.halo_height,
             middle[1] + x * sin + z * cos,
         ];
         let [x, y, z] = body.point(at);
-        // Never in the ground: on a slope the flat halo's low side would sink into it.
-        let y = y.max(terrain.height_at(x, z) + HALO_LIFT);
-        WorldVertex {
-            x,
-            y,
-            z,
-            normal: [0.0, 1.0, 0.0],
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            seen: battlefield::edge_light(terrain.extent(), x, z),
-            level: if halo.over.contains(&layer) {
-                1.0
-            } else {
-                ADDED
-            },
-            stain: [0.0; 3],
-            picture: [(u + 1.0) / 2.0, (v + 1.0) / 2.0, layer as f32],
-            team: [0.0; 3],
-            fog: crate::platform::FOG_CLEAR,
-        }
+        let (at, place) = (view.project(x, y, z)?, ((u + 1.0) / 2.0, (v + 1.0) / 2.0));
+        let vertex = Vertex::pictured(at, place, layer);
+        Some(if halo.over.contains(&layer) {
+            vertex
+        } else {
+            // Added: it covers nothing of what is behind it.
+            Vertex { a: 0.0, ..vertex }
+        })
     };
     let whole = |layer: usize, turned: f32| {
         let [a, b, c, d] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
             .map(|at| corner(at, turned.sin_cos(), layer));
-        [a, b, c, a, c, d]
+        Some([a?, b?, c?, a?, c?, d?])
     };
     let health = halo.health.len();
     let health = (health > 0).then(|| {
@@ -5244,14 +5233,15 @@ pub(super) fn draw_halo(
             continue;
         };
         if let Some(empty) = empty {
-            decals.extend(whole(empty, turned));
+            vertices.extend(whole(empty, turned).into_iter().flatten());
         }
         if let Some(full) = full {
             let rim = wiped(share);
             for pair in rim.windows(2) {
-                let [a, b, c] =
-                    [[0.0, 0.0], pair[0], pair[1]].map(|at| corner(at, (0.0, 1.0), full));
-                decals.extend([a, b, c]);
+                let corners = [[0.0, 0.0], pair[0], pair[1]].map(|at| corner(at, (0.0, 1.0), full));
+                if let [Some(a), Some(b), Some(c)] = corners {
+                    vertices.extend([a, b, c]);
+                }
             }
         }
     }
@@ -6474,6 +6464,21 @@ mod tests {
         let [x0, z0, x1, z1] = original.shapes["Units\\HK_devastator_H0.xbf"].reach;
         assert!(((x1 - x0) - (z1 - z0)).abs() < 0.01, "square");
         assert!(((x1 - x0) - 2.0 * 53.368 * 0.5419).abs() < 0.5);
+    }
+
+    #[test]
+    fn every_models_halo_floats_clear_of_its_top() {
+        let Some(original) = read_original() else {
+            return;
+        };
+        for (name, shape) in &original.shapes {
+            let (_, top) = reach(shape);
+            assert!(
+                shape.halo_height >= top + HALO_CLEARANCE,
+                "{name}: {} over {top}",
+                shape.halo_height
+            );
+        }
     }
 
     #[test]

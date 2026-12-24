@@ -136,12 +136,6 @@ const REPAIR_CORE: Color = [0.85, 1.0, 0.9, 1.0];
 
 const GUN_STREAK: Color = [1.0, 0.93, 0.6, 1.0];
 const GUN_TRAIL: Color = [1.0, 0.8, 0.4, 0.45];
-const HEALTH_GOOD: Color = [0.3, 0.9, 0.3, 1.0];
-const HEALTH_BAD: Color = [0.9, 0.2, 0.15, 1.0];
-/// A shield's bar under the health bar: bright while the shield is up, dim while it comes back.
-const SHIELD_UP: Color = [0.35, 0.65, 1.0, 1.0];
-const SHIELD_DOWN: Color = [0.3, 0.35, 0.5, 1.0];
-const SHIELD_GONE: Color = [0.1, 0.12, 0.2, 1.0];
 const DEFEAT_RED: Color = [0.92, 0.22, 0.18, 1.0];
 const BOLT_GLOW: Color = [0.35, 0.55, 1.0, 0.25];
 const BOLT_HALO: Color = [0.55, 0.75, 1.0, 0.65];
@@ -1651,7 +1645,7 @@ fn draw_world(
 }
 
 /// Units as simple boxes, farthest first, for a backend with no depth to go by. Whatever
-/// flies goes last, with its ring down on the ground below.
+/// flies goes last.
 fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     draw_order_lines(canvas, game, view);
     canvas.watchers = Some(models::Watchers {
@@ -1667,13 +1661,6 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
         .filter(|u| u.altitude > 0.0 && game.shows(u))
         .collect();
     flying.sort_by(|a, b| (a.x + a.z).total_cmp(&(b.x + b.z)));
-    for unit in &flying {
-        if is_marked(unit) {
-            draw_selected_ring(canvas, game, unit);
-        }
-    }
-    // The halo shows the health of what it is under; a bar shows it otherwise.
-    let barred = |unit: &Unit| !is_marked(unit);
     // Farthest first: the screen's bottom lies where x and z both grow.
     let mut order: Vec<&Unit> = game
         .units
@@ -1682,12 +1669,9 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
         .collect();
     order.sort_by(|a, b| (a.x + a.z).total_cmp(&(b.x + b.z)));
     draw_on_threads(canvas, &order, |canvas, &unit| {
-        if is_marked(unit) {
-            draw_selected_ring(canvas, game, unit);
-        }
         draw_unit(canvas, game, view, unit);
-        if barred(unit) {
-            draw_health_bar(canvas, game, view, unit);
+        if is_marked(unit) {
+            draw_selected_ring(canvas, game, view, unit);
         }
         draw_pips(canvas, game, view, unit);
         draw_medals(canvas, view, unit);
@@ -1753,8 +1737,8 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
     draw_on_threads(canvas, &flying, |canvas, &unit| {
         draw_carried(canvas, game, view, unit);
         draw_unit(canvas, game, view, unit);
-        if barred(unit) {
-            draw_health_bar(canvas, game, view, unit);
+        if is_marked(unit) {
+            draw_selected_ring(canvas, game, view, unit);
         }
         draw_pips(canvas, game, view, unit);
         draw_medals(canvas, view, unit);
@@ -2365,7 +2349,6 @@ fn draw_strike_aim(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     }
 }
 
-/// A small bar over anyone who has been hurt.
 /// The number key a selected unit is under, beside it.
 fn draw_group_number(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
     if !unit.selected {
@@ -2382,29 +2365,7 @@ fn draw_group_number(canvas: &mut Canvas, game: &Game, view: &battlefield::View,
     canvas.text_centered(&number.to_string(), x + 22.0 * s, y, px, TEXT);
 }
 
-/// A unit's health bar, once it is hurt, and under it its shield's, once that is not whole.
-fn draw_health_bar(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
-    let share = unit.health_share().clamp(0.0, 1.0);
-    let shield = unit.shield_share().filter(|&(left, _)| left < 1.0);
-    if share >= 1.0 && shield.is_none() {
-        return;
-    }
-    let Some((x, y)) = view.project(unit.x, unit.pick_height() + 45.25, unit.z) else {
-        return;
-    };
-    let s = ui_scale(game.height);
-    let (width, height) = (30.0 * s, (4.0 * s).max(2.0));
-    canvas.rect(x - width / 2.0, y, width, height, HEALTH_BAD);
-    canvas.rect(x - width / 2.0, y, width * share, height, HEALTH_GOOD);
-    if let Some((left, up)) = shield {
-        let below = y + height + (1.0 * s).max(1.0);
-        let fill = if up { SHIELD_UP } else { SHIELD_DOWN };
-        canvas.rect(x - width / 2.0, below, width, height, SHIELD_GONE);
-        canvas.rect(x - width / 2.0, below, width * left, height, fill);
-    }
-}
-
-/// A row of pips under where a health bar goes: for a machine short of rockets, lit for those
+/// A row of pips over a unit: for a machine short of rockets, lit for those
 /// it has left and dark for those it has fired; and for an APC of the player's with anyone on
 /// board, lit for the seats taken.
 fn draw_pips(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
@@ -2919,10 +2880,9 @@ fn draw_turned_box(
     canvas.solid_quad(flat(base), [0.0, -1.0, 0.0], (foot, foot));
 }
 
-fn draw_selected_ring(canvas: &mut Canvas, game: &Game, unit: &Unit) {
-    let terrain = battlefield::terrain(game.battle_map);
+fn draw_selected_ring(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
     let updates = game.battle_time() * units::UPDATES_PER_SECOND;
-    original::draw_halo(&mut canvas.decals, terrain, unit, rings(unit), updates);
+    original::draw_halo(&mut canvas.vertices, view, unit, rings(unit), updates);
 }
 
 /// What a selected thing's halo shows: its health, what a harvester carries or an APC has on

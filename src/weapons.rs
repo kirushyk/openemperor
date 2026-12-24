@@ -2567,7 +2567,8 @@ impl Combat {
                             direction,
                             weapon,
                             target_id: target.map_or(NO_UNIT, |t| units[t].id),
-                            place: target.is_none().then_some(to),
+                            // A wave strikes once more where it was aimed, at its flight's end.
+                            place: (target.is_none() || weapon == WeaponKind::Sonic).then_some(to),
                             shooter,
                             fuel,
                             flown: 0.0,
@@ -2754,6 +2755,9 @@ impl Combat {
                 continue;
             };
             let position = devastator.walker_rocket_tubes()[rocket.tube];
+            // Its rockets are its launcher's, not its plasma guns', which are its own weapon.
+            let mut launcher = *devastator;
+            launcher.weapon = WeaponKind::Rockets;
             let (dx, dz) = (goal.0 - position.0, goal.2 - position.2);
             let flat = dx.hypot(dz).max(0.004525);
             self.missiles.push(Missile {
@@ -2762,7 +2766,7 @@ impl Combat {
                 weapon: WeaponKind::Rockets,
                 target_id: rocket.target_id,
                 place: rocket.place,
-                shooter: Shooter::of(devastator),
+                shooter: Shooter::of(&launcher),
                 fuel: MISSILE_FUEL_SECONDS,
                 flown: 0.0,
                 number: self.missiles_fired,
@@ -2981,8 +2985,11 @@ impl Combat {
             missile.fuel -= dt;
             missile.flown += dt;
             if missile.weapon == WeaponKind::Sonic {
-                pass_through(units, &missile, (x, y, z), step, teams);
-                if missile.fuel > 0.0 {
+                let goes_on = pass_through(units, &missile, (x, y, z), dt, terrain, teams);
+                // It rides over the ground, not under it.
+                let (x, y, z) = missile.position;
+                missile.position.1 = y.max(terrain.height_at(x, z));
+                if goes_on {
                     flying.push(missile);
                 }
                 continue;
@@ -3254,27 +3261,67 @@ fn land_leech(units: &mut [Unit], at: Point, shooter: Shooter, teams: &Relations
     }
 }
 
-/// How far to each side of its line a sonic wave reaches beyond touching: the rules give it no
-/// width, so ours is half a tile.
-const SONIC_HALF_WIDTH: f32 = CELL_SIDE / 2.0;
+/// How far a sonic wave reaches from where it is: the `BlastRadius` GAME.EXE gives a bullet
+/// whose rules have none.
+const SONIC_REACH: f32 = 16.0;
+/// How much of a unit's radius a sonic wave has to reach: GAME.EXE's bullets take a unit to be
+/// 12.8 round for each step of its `Size`, for which ours is half a tile.
+const SONIC_TARGET_SHARE: f32 = 0.8;
 
-/// A sonic wave's passing from where it was over this stretch: everyone it goes through there,
-/// but the one who sent it, takes its shot once, as it is `Continuous`; its own side and
-/// friends its `FriendlyDamageAmount` of it.
-fn pass_through(units: &mut [Unit], wave: &Missile, from: Point, step: f32, teams: &Relations) {
+/// How many of the original's updates have gone by in this many seconds.
+fn updates_in(seconds: f32) -> u32 {
+    // A little over, for what adding up the seconds loses.
+    (seconds * UPDATES_PER_SECOND + 0.01) as u32
+}
+
+/// A sonic wave's passing from where it was over this many seconds, and whether it goes on.
+/// As GAME.EXE's `Continuous` bullet (0x489240), it strikes on every update of its flight, so
+/// that whoever it passes takes several of its shots, and once more where it was aimed when it
+/// has gone its range.
+fn pass_through(
+    units: &mut [Unit],
+    wave: &Missile,
+    from: Point,
+    dt: f32,
+    terrain: &Terrain,
+    teams: &Relations,
+) -> bool {
     let (dx, dy, dz) = wave.direction;
+    let speed = wave.shooter.bullet.speed.unwrap_or(MISSILE_SPEED);
+    let before = wave.flown - dt;
+    let last = updates_in(wave.flown + wave.fuel);
+    let now = updates_in(wave.flown);
+    for update in updates_in(before) + 1..=now.min(last) {
+        let step = (update as f32 / UPDATES_PER_SECOND - before) * speed;
+        let (x, z) = (from.0 + dx * step, from.2 + dz * step);
+        let y = (from.1 + dy * step).max(terrain.height_at(x, z));
+        strike_with_sound(units, wave, (x, y, z), teams);
+    }
+    if now < last {
+        return true;
+    }
+    if let Some(aim) = wave.place {
+        strike_with_sound(units, wave, aim, teams);
+    }
+    false
+}
+
+/// Everyone a sonic wave reaches from here, but the one who sent it, takes its shot: its own
+/// side the `FriendlyDamageAmount` of it, and anyone else all of it, allies too, as GAME.EXE
+/// (0x489001) spares only the shooter's own.
+fn strike_with_sound(units: &mut [Unit], wave: &Missile, at: Point, teams: &Relations) {
     for index in 0..units.len() {
         let unit = units[index];
         if !unit.alive || unit.id == wave.shooter.id {
             continue;
         }
-        let (cx, cy, cz) = unit.center();
-        let (ox, oy, oz) = (cx - from.0, cy - from.1, cz - from.2);
-        let along = ox * dx + oy * dy + oz * dz;
-        let aside = distance((ox, oy, oz), (dx * along, dy * along, dz * along));
-        if (0.0..step).contains(&along) && aside <= SONIC_HALF_WIDTH + unit.radius() {
+        let reached = match unit.plot() {
+            Some(plot) => plot.distance_from((at.0, at.2)) <= 0.0,
+            None => distance(at, unit.center()) <= SONIC_REACH + unit.radius() * SONIC_TARGET_SHARE,
+        };
+        if reached {
             let mut shooter = wave.shooter;
-            if !are_enemies(teams, shooter.owner, unit.owner) {
+            if shooter.owner == unit.owner {
                 shooter.power *= shooter.bullet.friendly;
             }
             hit(units, index, wave.weapon, shooter, teams);
@@ -7169,6 +7216,33 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_walkers_rockets_chase_a_target_that_moves_aside() {
+        let mut devastator = as_role(Role::HkDevastator, 0.0, 2715.0);
+        // Only its rockets fly, and only once.
+        (devastator.cooldown, devastator.rocket_reload) = (1000.0, 1000.0);
+        let mut target = target_at(250.0, 2715.0);
+        target.cooldown = 1000.0;
+        let mut units = [devastator, target];
+        let mut combat = Combat::default();
+        combat.walker_rockets.push(WalkerRocket {
+            walker_id: units[0].id,
+            tube: 0,
+            wait: 0.0,
+            target_id: units[1].id,
+            place: None,
+        });
+        combat.launch_walker_rockets(&units, 0.01);
+        let bullet = combat.missiles[0].shooter.bullet;
+        assert_eq!(bullet.damage, 600.0, "DevRocket_B, not DevPlasma_B");
+        assert!((bullet.turn / UPDATES_PER_SECOND - 0.3).abs() < 0.001);
+        assert_eq!(bullet.homing_delay, 0.0, "it has none");
+        units[1].z += 150.0;
+        let before = units[1].health;
+        run(&mut combat, &mut units, 2.0);
+        assert!(units[1].health < before, "it turned after it");
+    }
+
+    #[test]
     fn a_deployed_huge_walker_goes_up_with_the_death_hands_bomb() {
         let mut devastator = as_role(Role::HkDevastator, 0.0, 2715.0);
         let mut enemy = target_at(60.0, 2715.0);
@@ -7909,7 +7983,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sonic_wave_hurts_everyone_it_passes_through_once_and_friends_by_half() {
+    fn a_sonic_wave_hurts_everyone_it_passes_on_every_update_and_its_own_side_by_half() {
         let mut units = sonic_line();
         let before = units.map(|u| u.health);
         let mut combat = Combat::default();
@@ -7925,16 +7999,21 @@ mod tests {
         let lost = |i: usize| before[i] - units[i].health;
         // Sound_B's 900, Sound_W's 80% against Medium.
         let full = 900.0 * 0.8;
-        assert!((lost(1) - full).abs() < 1.0, "{}", lost(1));
+        // A tank's 25.6 and the wave's 16 to each side of its middle, at 20 an update, is four
+        // or five strikes.
+        let strikes = |i: usize, each: f32| {
+            let strikes = lost(i) / each;
+            assert!((strikes - strikes.round()).abs() < 0.01, "{i}: {strikes}");
+            strikes.round() as u32
+        };
         assert!(
-            (lost(2) - full).abs() < 1.0,
-            "the one behind it too: {}",
-            lost(2)
+            (5..=6).contains(&strikes(1, full)),
+            "and one more at its aim"
         );
+        assert!((4..=5).contains(&strikes(2, full)), "the one behind it too");
         assert!(
-            (lost(3) - full * 0.5).abs() < 1.0,
-            "a friend by half: {}",
-            lost(3)
+            (3..=4).contains(&strikes(3, full * 0.5)),
+            "its own side by half, less long as it stands aside"
         );
         assert_eq!(lost(4), 0.0, "off its line");
         assert_eq!(lost(0), 0.0, "never its sender");
@@ -7975,9 +8054,53 @@ mod tests {
         assert_eq!(units[2].health, before[2], "beyond Sound_B's MaxRange 10");
         let lost = before[4] - units[4].health;
         assert!(
-            (lost - 900.0 * 0.02).abs() < 0.5,
-            "Earplugs take 2%: {lost}"
+            lost > 0.0 && (lost % (900.0 * 0.02)).abs() < 0.5,
+            "Earplugs take 2% of each strike: {lost}"
         );
+    }
+
+    #[test]
+    fn a_sonic_wave_spares_its_own_side_by_half_but_not_its_allies() {
+        let lost_by_friend = |owner: usize| {
+            let mut units = sonic_line();
+            units[3].owner = owner;
+            let before = units[3].health;
+            let mut combat = Combat::default();
+            combat.shoot(
+                &mut units,
+                0,
+                Aim::Unit(1),
+                &Relations::of_teams(&[0, 1, 0]),
+            );
+            units[0].weapon = WeaponKind::Unarmed;
+            for _ in 0..20 {
+                let teams = Relations::of_teams(&[0, 1, 0]);
+                combat.advance(&mut units, &teams, flat(), 0.05);
+            }
+            before - units[3].health
+        };
+        let own = lost_by_friend(0);
+        assert!(own > 0.0);
+        assert!((lost_by_friend(2) - own * 2.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_sonic_wave_strikes_as_often_however_the_time_is_cut() {
+        let lost = |dt: f32| {
+            let mut units = sonic_line();
+            let before = units.map(|u| u.health);
+            let mut combat = Combat::default();
+            combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
+            units[0].weapon = WeaponKind::Unarmed;
+            for _ in 0..(1.0 / dt).round() as usize {
+                combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), dt);
+            }
+            [1, 2, 3].map(|i| (before[i] - units[i].health).round())
+        };
+        let once_an_update = lost(1.0 / UPDATES_PER_SECOND);
+        for dt in [0.01, 1.0 / 60.0, 0.05, 0.1] {
+            assert_eq!(lost(dt), once_an_update, "{dt}");
+        }
     }
 
     #[test]

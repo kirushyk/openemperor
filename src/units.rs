@@ -1720,7 +1720,7 @@ impl Plot {
 
     /// How far a point in the world is from its squares, in world units: 0 on them. A grid
     /// step is a square's side in the world along either axis, so the grid keeps distances.
-    fn distance_from(self, (x, z): (f32, f32)) -> f32 {
+    pub fn distance_from(self, (x, z): (f32, f32)) -> f32 {
         let (u, v) = world_to_grid(x, z);
         let off = |at: f32, start: i32, size: i32| {
             (start as f32 - at).max(at - (start + size) as f32).max(0.0)

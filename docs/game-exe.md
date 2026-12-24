@@ -296,6 +296,29 @@ the disc the turrets, windtraps, walls and sub-houses' buildings have none, nor 
 barracks, outpost, hangar and starport, the Harkonnen outpost, factory, smelter and palace, and
 the Ordos refinery; the helipads have a flash (`!Dlight`) only.
 
+## How a bullet flies and whom it hurts
+
+A bullet's update is at `0x88640`. It goes by the rules' keys, which `BulletAttributes`
+(from about `0x128400`) stores in the bullet's type: `Homing` at `+0x39a`, `Continuous` at `+0x39e`,
+`BlastRadius` at `+0x314` (16 if the rules give none) and `FriendlyDamageAmount` at `+0x3b0`
+(100 if they give none; `DamageFriendly = False` makes it 0).
+
+- `Homing` (`0x896e0`): once its `HomingDelay` is over, it turns by up to its `TurnRate` on
+  each update towards where its target is now, and flies for up to twice the way there. The
+  Devastator's `DevRocket_B` is one, its `DevPlasma_B` is not.
+- `Continuous` (`0x89240`), as the sonic tank's `Sound_B`: it flies its range (`0x194cef`),
+  never under the ground, and **deals its damage on every update**, not once to each it meets.
+  When the range is out it goes to where it was aimed and deals it there once more, and for its
+  `LingerDuration` after that.
+
+Whom it reaches (`0x88750`): each unit but the one that fired it, within its `BlastRadius` and
+12.8 for each step of the unit's `Size`; and the building on the square it is over (`0x889c0`).
+The damage (`0x88d50`) is taken down to the `FriendlyDamageAmount` only for the shooter's own
+side (`0x89001`): an ally takes all of it.
+
+So a sonic wave strikes a tank it goes straight through four or five times, for 720 each, and
+one of its own side's for 360 each, of a sonic tank's 2000 health.
+
 ## Which model a building going up is drawn with
 
 A model is loaded by its name, the suffix of its piece of wall (`0x602e20`: none, `_End`,

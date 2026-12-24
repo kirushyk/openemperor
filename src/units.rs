@@ -341,10 +341,10 @@ const CLIMB_SPEED: f32 = 113.1;
 const LIFT_REACH: f32 = 13.58;
 /// World units per second a carried vehicle is pulled up or let down, and how high it hangs.
 const WINCH_SPEED: f32 = 135.8;
-/// How far under a carryall what it carries hangs, so that its top clears it: a harvester
-/// stands far taller than other vehicles.
+/// How far under a carryall the top of what it carries hangs, so that it clears it, and how far
+/// under it even the lowest vehicle's feet are.
+const HANGS_CLEAR: f32 = 12.22;
 const HANGS_BELOW: f32 = 27.15;
-const HARVESTER_HANGS_BELOW: f32 = 65.62;
 /// How long an enemy vehicle fights a carryall that has hold of it before it can be lifted: the
 /// rules' `AdvCarryallPickupEnemyDelay` of 60 updates, which GAME.EXE counts over it.
 pub const STRUGGLE_SECONDS: f32 = 60.0 / UPDATES_PER_SECOND;
@@ -10204,12 +10204,8 @@ fn could_be_lifted(unit: &Unit, owner: usize) -> bool {
 
 /// How high above the ground a vehicle hangs under a carryall.
 fn hang_height(vehicle: &Unit) -> f32 {
-    let below = if vehicle.role == Role::Harvester {
-        HARVESTER_HANGS_BELOW
-    } else {
-        HANGS_BELOW
-    };
-    CRUISE_ALTITUDE - below
+    let [_, height, _] = vehicle.role.original_size(vehicle.house);
+    CRUISE_ALTITUDE - (height + HANGS_CLEAR).max(HANGS_BELOW)
 }
 
 /// The ids of the harvesters carryalls are on their way to pick up.
@@ -14040,6 +14036,29 @@ mod tests {
         run_theft(&mut units, &terrain, 2.0);
         assert!(units[1].alive);
         assert_eq!(units[1].owner, 1, "it is still the enemy's");
+    }
+
+    #[test]
+    fn what_a_carryall_carries_hangs_with_its_top_under_it_however_tall_it_is() {
+        for role in [
+            Role::HkDevastator,
+            Role::Harvester,
+            Role::Mcv,
+            Role::AtTrike,
+        ] {
+            let (mut units, mut carried) = carry_scene();
+            (units[1].role, units[1].house) = (role, Faction::Harkonnen);
+            units[0].altitude = CRUISE_ALTITUDE;
+            (units[1].x, units[1].z) = (units[0].x, units[0].z);
+            units[0].target = Some(Target::Unit(units[1].id));
+            run_carry(&mut units, &mut carried, 3.0);
+            let [load] = carried[..] else {
+                panic!("{role:?} was not picked up");
+            };
+            let [_, height, _] = role.original_size(Faction::Harkonnen);
+            assert!(load.height > 0.0);
+            assert!(load.height + height < CRUISE_ALTITUDE, "{role:?}: {load:?}");
+        }
     }
 
     #[test]

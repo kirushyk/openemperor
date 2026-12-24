@@ -5757,7 +5757,9 @@ impl Game {
         units::join_walls(&mut self.units);
         let terrain = battlefield::terrain(self.battle_map);
         for (building, side) in survivors {
-            let role = Role::survivor(building.house);
+            let Some(role) = building.role.survivor(building.house) else {
+                continue;
+            };
             for _ in 0..building.role.infantry_when_gone(building.house) {
                 let id = self.next_unit_id;
                 let placed = units::put(
@@ -11402,10 +11404,44 @@ mod tests {
         assert_eq!(game.combat.ruins[0].unit.role, Role::Refinery);
         let out: Vec<&Unit> = game.units[before - 1..]
             .iter()
-            .filter(|u| u.owner == 1 && u.role == Role::survivor(house))
+            .filter(|u| u.owner == 1 && Some(u.role) == Role::Refinery.survivor(house))
             .collect();
         assert_eq!(out.len(), 3, "its NumInfantryWhenGone");
         assert!(out.iter().all(|u| (u.x - at.0).hypot(u.z - at.2) < 300.0));
+    }
+
+    #[test]
+    fn a_minor_houses_building_lets_out_its_own_soldiers() {
+        for (building, soldier, count) in [
+            ("TLTurret", Some("TLContaminator"), 1),
+            ("TLFleshVat", Some("TLContaminator"), 2),
+            ("IMBarracks", Some("IMSardaukar"), 2),
+            ("FRCamp", Some("FRFremen"), 2),
+            ("IXRefinery", Some("IXSlave"), 3),
+            ("IXWindtrap", Some("IXSlave"), 1),
+            ("GUMegaCannon", None, 0),
+        ] {
+            let role = |name| Role::named(name).unwrap().0;
+            let mut game = in_battle();
+            let at = opponents_building(&mut game, role(building));
+            game.units[at].alive = false;
+            let before: Vec<u32> = game.units.iter().map(|u| u.id).collect();
+            game.update(0.01);
+            let out: Vec<Role> = game
+                .units
+                .iter()
+                .filter(|u| !before.contains(&u.id))
+                .map(|u| u.role)
+                .collect();
+            assert_eq!(
+                out,
+                vec![soldier.map(role); count]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>(),
+                "{building}"
+            );
+        }
     }
 
     #[test]
@@ -22096,7 +22132,7 @@ mod tests {
             game.order(Order::Sell(foe));
             let house = game.faction_of(owner);
             game.order(Order::Construct(Role::Windtrap, house));
-            let soldier = Role::survivor(house);
+            let soldier = Role::Barracks.survivor(house).unwrap();
             game.order(Order::Make(soldier, house));
         }
         play_turns(&mut games, 2);

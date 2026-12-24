@@ -2470,17 +2470,32 @@ impl Role {
             Role::Palace(_) => 4,
             Role::Outpost | Role::TlFleshVat | Role::ImBarracks | Role::FrCamp => 2,
             Role::Windtrap | Role::Helipad => 1,
+            Role::Extra(extra) if extra.rules_name() == IX_REFINERY => 3,
+            Role::Extra(extra) if extra.rules_name() == "IXWindtrap" => 1,
             role if role.kind() == UnitKind::Tower => 1,
             _ => 0,
         }
     }
 
-    /// The soldier who comes out of a destroyed building of this house: its light infantry.
-    pub fn survivor(house: Faction) -> Role {
-        match house {
-            Faction::Atreides => Role::AtInfantry,
-            Faction::Harkonnen => Role::HkLightInf,
-            Faction::Ordos => Role::OrChemical,
+    /// The soldier who comes out of it as it is destroyed, for one of this house: the cheapest
+    /// armed infantry of the rules' `House` of the building itself, whoever has it (0x484f10).
+    /// The Guild and the incidental buildings have none.
+    pub fn survivor(self, house: Faction) -> Option<Role> {
+        match self {
+            Role::TlFleshVat => Some(Role::TlContaminator),
+            Role::ImBarracks => Some(Role::ImSardaukar),
+            Role::FrCamp => Some(Role::FrFremen),
+            Role::Extra(extra) => match extra.rules_name() {
+                "TLTurret" => Some(Role::TlContaminator),
+                IX_REFINERY | "IXWindtrap" => Extra::named("IXSlave").map(Role::Extra),
+                _ => None,
+            },
+            Role::IxResCentre | Role::GuPalace | Role::Prop(_) => None,
+            _ => Some(match house {
+                Faction::Atreides => Role::AtInfantry,
+                Faction::Harkonnen => Role::HkLightInf,
+                Faction::Ordos => Role::OrChemical,
+            }),
         }
     }
 

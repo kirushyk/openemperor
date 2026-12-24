@@ -215,6 +215,17 @@ turns that into a cursor, kept at `0x812df0` in memory.
   `GPSFXLavasmokeNL`, `GPSFXGreensmoke`, `GPSFXGreensmokeNL`, `INGUCyclopseHouse`, `CubScout`,
   `INYakHauder`, `GUWormCatcher`, `FakeHarvester`, `SmallWorm`, `SurfaceWorm`, `BigWorm`.
 
+## Who comes out of a destroyed building
+
+`0x878b0` makes the building's `NumInfantryWhenGone` (`+0x348` of its type) of what `0x84f10`
+picks: its `ObjectTypeWhenGone` (`+0x35c`) if it has one, else the cheapest `Infantry` with a
+weapon (`+0x3cd`, set by a `TurretAttach` that has a bullet) of the building type's own `House`
+(`+0x80`), not of the side that has it. They go to that side, or to the killer with
+`GiftsToKiller`. So `HKLightInf`, `ATInfantry` and `ORChemical` come only out of their own
+houses' buildings, `TLContaminator` out of the Tleilaxu's, `IMSardaukar` out of the Imperial,
+`FRFremen` out of the Fremen's and `IXSlave` out of Ix's. The Guild and `Incidental` have no such
+infantry, so no one comes out of theirs.
+
 ## How pictures are blended
 
 The picture loader at `0x41c931` reads the marks in a picture's name: `!` sets flag `0x4`, and

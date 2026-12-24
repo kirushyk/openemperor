@@ -427,6 +427,38 @@ pub fn starts_in(file: &[u8]) -> usize {
         .map_or(0, |points| points.len())
 }
 
+/// Something a route keeps clear of: a square, or just its middle for what is round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Obstacle {
+    pub x: f32,
+    pub z: f32,
+    /// Half the square's side; 0 for what is round.
+    pub half: f32,
+    /// How near the square a route may come.
+    pub reach: f32,
+}
+
+impl Obstacle {
+    /// Whether a place is nearer it than a route may come.
+    pub fn covers(&self, (x, z): (f32, f32)) -> bool {
+        /// Going right along the edge of it is not too near.
+        const EDGE: f32 = 0.5;
+        let off = |d: f32| (d.abs() - self.half).max(0.0);
+        off(x - self.x).hypot(off(z - self.z)) < self.reach - EDGE
+    }
+}
+
+/// The first leg of a route.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RouteStep {
+    /// The place to head for first.
+    pub through: (f32, f32),
+    /// Whether that is the route's last.
+    pub is_last: bool,
+    /// Whether the route goes all the way, rather than as near as can be got to.
+    pub gets_there: bool,
+}
+
 impl Terrain {
     /// One of the original's maps: its `test.xbf`, and its radar picture if it has one.
     pub fn read(file: &[u8], radar: Option<&[u8]>) -> Option<Self> {
@@ -931,26 +963,37 @@ impl Terrain {
         from: (f32, f32),
         to: (f32, f32),
     ) -> Option<(f32, f32)> {
-        self.next_on_grid(going, self.route_grid(going), from, to)
+        let nobody = vec![false; GRID_POINTS];
+        self.next_on_grid(going, self.route_grid(going), &nobody, from, to)
+            .filter(|step| step.gets_there)
+            .map(|step| step.through)
     }
 
-    /// As `next_on_route`, keeping clear of these as well, each given as (x, z, how far).
+    /// As `next_on_route`, keeping clear of these as well: off the solid ones altogether, and
+    /// through those that only stand about where going round them is much longer or there is
+    /// no other way. Where there is no way at all, it leads to the nearest place that can be
+    /// got to.
     pub fn next_on_route_around(
         &self,
         going: Going,
         from: (f32, f32),
         to: (f32, f32),
-        obstacles: &[(f32, f32, f32)],
-    ) -> Option<(f32, f32)> {
+        solid: &[Obstacle],
+        costly: &[Obstacle],
+    ) -> Option<RouteStep> {
         let mut grid = self.route_grid(going).to_vec();
-        for &(x, z, reach) in obstacles {
-            self.for_points_near(x, z, reach, |index, px, pz| {
-                if (px - x).hypot(pz - z) < reach {
-                    grid[index] = false;
-                }
-            });
+        let mut crowded = vec![false; GRID_POINTS];
+        for (obstacles, points, mark) in [(solid, &mut grid, false), (costly, &mut crowded, true)] {
+            for obstacle in obstacles {
+                let reach = obstacle.half + obstacle.reach;
+                self.for_points_near(obstacle.x, obstacle.z, reach, |index, px, pz| {
+                    if obstacle.covers((px, pz)) {
+                        points[index] = mark;
+                    }
+                });
+            }
         }
-        self.next_on_grid(going, &grid, from, to)
+        self.next_on_grid(going, &grid, &crowded, from, to)
     }
 
     /// The grid point one step this way from a point leads to, if the step can be taken: onto
@@ -1040,11 +1083,15 @@ impl Terrain {
         &self,
         going: Going,
         grid_walkable: &[bool],
+        crowded: &[bool],
         from: (f32, f32),
         to: (f32, f32),
-    ) -> Option<(f32, f32)> {
+    ) -> Option<RouteStep> {
         const STRAIGHT: u32 = 10;
         const DIAGONAL: u32 = 14;
+        /// What each point someone stands about on costs on top: getting past one tank is
+        /// worth going some forty cells round for.
+        const CROWDED: u32 = 100;
         const NOWHERE: usize = usize::MAX;
         let (last_u, last_v) = (self.width as i32, self.height as i32);
         let walkable = |index: usize| grid_walkable[index];
@@ -1097,7 +1144,7 @@ impl Terrain {
                 };
                 let diagonal = du != 0 && dv != 0;
                 let step = if diagonal { DIAGONAL } else { STRAIGHT };
-                let reached = cost[index] + step;
+                let reached = cost[index] + step + if crowded[next] { CROWDED } else { 0 };
                 if reached < cost[next] {
                     cost[next] = reached;
                     came_from[next] = index;
@@ -1105,10 +1152,15 @@ impl Terrain {
                 }
             }
         }
-        if came_from[goal] == NOWHERE && goal != start {
-            return None;
-        }
-        let mut route = vec![goal];
+        let gets_there = cost[goal] != u32::MAX;
+        let end = if gets_there {
+            goal
+        } else {
+            (0..GRID_POINTS)
+                .filter(|&index| cost[index] != u32::MAX)
+                .min_by_key(|&index| (estimate(index), cost[index]))?
+        };
+        let mut route = vec![end];
         while let Some(&last) = route.last() {
             match came_from[last] {
                 NOWHERE => break,
@@ -1137,12 +1189,21 @@ impl Terrain {
             let (x, z) = open.iter().fold((0.0, 0.0), |(x, z), p| (x + p.0, z + p.1));
             (x / share, z / share)
         };
-        // The route runs from the goal back to here, so the first clear point is the farthest.
-        route
+        let clear: Vec<bool> = grid_walkable
             .iter()
-            .map(|&index| point(index))
-            .find(|&spot| self.line_is_clear_on(going, grid_walkable, from, spot))
-            .or_else(|| route.iter().rev().nth(1).map(|&index| point(index)))
+            .zip(crowded)
+            .map(|(&walkable, &crowded)| walkable && !crowded)
+            .collect();
+        // The route runs from the goal back to here, so the first clear point is the farthest.
+        let next = route
+            .iter()
+            .position(|&index| self.line_is_clear_on(going, &clear, from, point(index)))
+            .unwrap_or(route.len().saturating_sub(2));
+        Some(RouteStep {
+            through: point(route[next]),
+            is_last: next == 0,
+            gets_there,
+        })
     }
 
     /// The terrain's height under a world point, between the heights at the corners of its cell.

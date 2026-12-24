@@ -12647,6 +12647,8 @@ mod tests {
         click_widget(&mut game, Action::StartBattle);
         game.update(LOADING_SECONDS);
         game.skirmish.crates = false;
+        // The most it had at once: what it put up may be shot down again by the end.
+        let (mut refineries, mut harvesters) = (0, 0);
         for _ in 0..180 * 10 {
             game.update(0.1);
             assert!(
@@ -12654,18 +12656,17 @@ mod tests {
                 "{:?}",
                 game.money
             );
+            let theirs = |role: Role| {
+                game.units
+                    .iter()
+                    .filter(|u| u.owner == 1 && u.role == role)
+                    .count()
+            };
+            refineries = refineries.max(theirs(Role::Refinery));
+            harvesters = harvesters.max(theirs(Role::Harvester));
         }
-        let theirs = |role: Role| {
-            game.units
-                .iter()
-                .filter(|u| u.owner == 1 && u.role == role)
-                .count()
-        };
-        assert!(theirs(Role::Refinery) >= 1);
-        assert!(
-            theirs(Role::Harvester) >= 2,
-            "the one it brought and one made"
-        );
+        assert!(refineries >= 1);
+        assert!(harvesters >= 2, "the one it brought and one made");
         assert!(game.money[1] < DEFAULT_BATTLE_MONEY, "it spends");
     }
 
@@ -16782,12 +16783,13 @@ mod tests {
             (unit.x - game.camera.x).hypot(unit.z - game.camera.z) < 0.4525
         };
         assert!(close(&game), "at once");
-        let start = game.camera.x;
+        let start = (game.camera.x, game.camera.z);
         for _ in 0..20 {
             game.update(0.05);
             assert!(close(&game));
         }
-        assert!(game.camera.x > start, "it went along");
+        let gone = (game.camera.x - start.0).hypot(game.camera.z - start.1);
+        assert!(gone > 0.4525, "it went along");
 
         game.handle(Event::KeyDown(Key::Char('f')));
         assert_eq!(game.following, None, "released");

@@ -5911,12 +5911,20 @@ impl Game {
     }
 
     /// On from a campaign's battle and the movies after it: into its first battle again if
-    /// that was lost, else to its map.
+    /// that was lost, to the main menu once the campaign is won, else to its map.
     fn back_to_campaign(&mut self) {
         match self.campaign.as_ref().map(Campaign::next) {
             Some(Next::Fight(Mission::Start)) => self.fight(Mission::Start),
+            Some(Next::Won) => self.leave_campaign(),
             _ => self.set_screen(Screen::CampaignMap),
         }
+    }
+
+    /// Ends the campaign under way, for the main menu.
+    fn leave_campaign(&mut self) {
+        self.leave_session();
+        self.campaign = None;
+        self.set_screen(Screen::MainMenu);
     }
 
     /// On to the campaign's next movie between its battles, or past the last to its map.
@@ -8856,11 +8864,7 @@ impl Game {
                     self.take_step(Step::Brief(mission));
                 }
             }
-            Action::CampaignMenu => {
-                self.leave_session();
-                self.campaign = None;
-                self.set_screen(Screen::MainMenu);
-            }
+            Action::CampaignMenu => self.leave_campaign(),
             Action::Defend => {
                 if let Some(Next::Defend(at, by)) = self.question() {
                     self.take_step(Step::Brief(Mission::Defend(at, by)));
@@ -11946,6 +11950,19 @@ mod tests {
         win_and_leave(&mut game);
         assert_eq!(game.screen, Screen::CampaignMap);
         assert_eq!(game.campaign.as_ref().unwrap().next(), Next::Pick);
+    }
+
+    #[test]
+    fn a_won_campaign_ends_in_the_main_menu() {
+        let mut game = campaign_battle();
+        let mut campaign = crate::campaign::tests::on_the_map(Faction::Atreides);
+        campaign.phase = 13;
+        assert_eq!(campaign.next(), Next::Fight(Mission::Final));
+        game.campaign = Some(campaign);
+        game.mission = Some(Mission::Final);
+        win_and_leave(&mut game);
+        assert_eq!(game.screen, Screen::MainMenu);
+        assert!(game.campaign.is_none());
     }
 
     #[test]

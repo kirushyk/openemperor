@@ -3524,7 +3524,7 @@ fn draw_diplomacy(canvas: &mut Canvas, game: &Game) {
     canvas.text_left("Faction", faction_x, header_y, px, QUIET);
     canvas.text_left("Allies", ally_x - 22.0 * s, header_y, px, QUIET);
 
-    for (i, row) in game.stats_rows().iter().enumerate() {
+    for (i, (row, defeated)) in game.diplomacy_rows().into_iter().enumerate() {
         let cy = y + (STATS_ROW_TOP + (i as f32 + 0.5) * STATS_ROW_STEP) * s;
         canvas.rect(
             swatch_x,
@@ -3533,7 +3533,6 @@ fn draw_diplomacy(canvas: &mut Canvas, game: &Game) {
             36.0 * s,
             team_color(row.color),
         );
-        let defeated = game.is_defeated(i);
         let (name_color, money_color) = if defeated {
             (QUIET, QUIET)
         } else {

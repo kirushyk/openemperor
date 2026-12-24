@@ -2666,13 +2666,20 @@ impl Game {
             mission::NEUTRAL_SIDE => units::NEUTRAL,
             _ => *self.script_owners.get(usize::try_from(side - 1).ok()?)?,
         };
-        let painted = self.script_colors.iter().find(|&&(of, _)| of == side);
-        let color = match (painted, self.stats_rows().get(owner)) {
-            (Some(&(_, color)), _) => color,
+        let color = match (self.painted(side), self.stats_rows().get(owner)) {
+            (Some(color), _) => color,
             (None, Some(row)) => row.color,
             (None, None) => TEAM_COLORS[NEW_SIDE_COLOR],
         };
         Some((owner, color))
+    }
+
+    /// The colour the script has painted a side, if it has.
+    fn painted(&self, side: i32) -> Option<TeamColor> {
+        self.script_colors
+            .iter()
+            .find(|&&(of, _)| of == side)
+            .map(|&(_, color)| color)
     }
 
     /// Everyone whose things are a script's side's: the player's side is both players' where
@@ -5506,9 +5513,11 @@ impl Game {
     pub fn stats_rows(&self) -> Vec<StatsRow> {
         let setup = &self.skirmish;
         if self.battle_kind != BattleKind::Skirmish {
-            // Each side in its house's colour.
+            // Each side in its house's colour, unless the script has painted the enemy's.
             let color = house_color(self.faction.unwrap_or(Faction::Atreides));
-            let enemy_color = house_color(self.faction_of(1));
+            let enemy_color = self
+                .painted(mission::SOMEONE_SIDE)
+                .unwrap_or_else(|| house_color(self.faction_of(1)));
             let mut rows = vec![
                 StatsRow {
                     name: setup.commander.clone(),
@@ -5556,6 +5565,53 @@ impl Game {
                 allies: opponent.allies,
                 money: self.money[i + 1],
             });
+        }
+        rows
+    }
+
+    /// The diplomacy window's rows, and whether each is defeated: everyone of `stats_rows`,
+    /// then the player's enemies and allies among the sides the script made, while they have
+    /// anything standing. Those alike in colour, which look like one on the map, share a row.
+    pub fn diplomacy_rows(&self) -> Vec<(StatsRow, bool)> {
+        let mut rows: Vec<(StatsRow, bool)> = self
+            .stats_rows()
+            .into_iter()
+            .enumerate()
+            .map(|(owner, row)| (row, self.is_defeated(owner)))
+            .collect();
+        for (side, &owner) in (1..).zip(&self.script_owners) {
+            let standing = self.units.iter().any(|u| {
+                u.owner == owner && u.alive && u.role.counts_for_losing() && !u.is_replica()
+            });
+            let name = if units::are_enemies(&self.teams, self.player, owner)
+                || units::are_enemies(&self.teams, owner, self.player)
+            {
+                "Enemy"
+            } else if units::are_friends(&self.teams, self.player, owner) {
+                "Ally"
+            } else {
+                continue;
+            };
+            let Some((_, color)) = self.side_owner(side).filter(|_| standing) else {
+                continue;
+            };
+            let money = self.money[owner];
+            let alike = rows
+                .iter_mut()
+                .find(|(row, _)| row.faction.is_none() && row.name == name && row.color == color);
+            if let Some((row, defeated)) = alike {
+                row.money += money;
+                *defeated = false;
+            } else {
+                let row = StatsRow {
+                    name: name.to_string(),
+                    faction: None,
+                    color,
+                    allies: [Ally::None; 2],
+                    money,
+                };
+                rows.push((row, false));
+            }
         }
         rows
     }
@@ -6316,8 +6372,7 @@ impl Game {
         let name = campaign::kind_name(kind)?;
         let thing = Role::named(name)?;
         let (owner, color) = self.side_owner(side)?;
-        let painted = self.script_colors.iter().any(|&(of, _)| of == side);
-        let color = if owner == units::NEUTRAL || painted {
+        let color = if owner == units::NEUTRAL || self.painted(side).is_some() {
             color
         } else {
             self.colour_of(thing, color)
@@ -10169,6 +10224,57 @@ mod tests {
         assert_eq!(rows[0].faction, Some(Faction::Ordos));
         assert_eq!(rows[0].color, TeamColor::Cyan);
         assert_ne!(rows[1].color, rows[0].color);
+    }
+
+    #[test]
+    fn diplomacy_lists_the_sides_a_script_makes_in_the_colours_it_paints_them() {
+        use mission::Battle;
+        use units::Stance::{Enemy, Friend};
+        let mut game = in_faction_select();
+        pick(&mut game, Faction::Atreides);
+        click(&mut game, Action::ConfirmFaction);
+        game.update(OPENING_WAIT_SECONDS + 0.05);
+        let sides: [i32; 5] = std::array::from_fn(|_| game.new_side());
+        let [green, violet, ally, neutral, absent] = sides;
+        for (side, color) in [(mission::SOMEONE_SIDE, 4), (green, 4), (violet, 5)] {
+            game.set_color(side, color);
+        }
+        for side in [green, violet, absent] {
+            game.relate(side, 0, Enemy);
+        }
+        game.relate(0, ally, Friend);
+        let like = game.units[0];
+        // Nothing left of the battle's own script's sides.
+        game.units.clear();
+        for side in [green, violet, ally, neutral] {
+            let (owner, color) = game.side_owner(side).unwrap();
+            let id = game.next_unit_id;
+            game.next_unit_id += 1;
+            let mut unit = like;
+            (unit.id, unit.owner, unit.color) = (id, owner, color);
+            (unit.role, unit.alive) = (Role::Scout, true);
+            game.units.push(unit);
+        }
+        game.money[1] = 5000;
+        game.pay(green, 2000);
+        game.reported_defeated[1] = true;
+        let listed = |game: &Game| -> Vec<(String, TeamColor, i32, bool)> {
+            let rows = game.diplomacy_rows().into_iter().skip(1);
+            rows.map(|(row, defeated)| (row.name, row.color, row.money, defeated))
+                .collect()
+        };
+        let row = |name: &str, color, money, defeated| (name.to_string(), color, money, defeated);
+        let others = [
+            row("Enemy", TeamColor::Violet, 0, false),
+            row("Ally", TeamColor::Yellow, 0, false),
+        ];
+        let greens = row("Enemy", TeamColor::Green, 7000, false);
+        assert_eq!(listed(&game), [&[greens], &others[..]].concat());
+
+        let (owner, _) = game.side_owner(green).unwrap();
+        game.units.retain(|u| u.owner != owner);
+        let beaten = row("Enemy", TeamColor::Green, 5000, true);
+        assert_eq!(listed(&game), [&[beaten], &others[..]].concat());
     }
 
     #[test]

@@ -1,12 +1,13 @@
 //! Placeholder units, buildings among them, and the geometry of selecting them.
 
 use crate::battlefield::{
-    CELL_SIDE, Going, Ground, Terrain, grid_to_world, next_random, world_to_grid,
+    CELL_SIDE, Going, Ground, Obstacle, RouteStep, Terrain, grid_to_world, next_random,
+    world_to_grid,
 };
 use crate::game::{Faction, TeamColor};
 use crate::weapons::WeaponKind;
 use std::cmp::Ordering;
-use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, TAU};
+use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, SQRT_2, TAU};
 
 /// About how tall a unit stands, in world units.
 pub const HEIGHT: f32 = 22.63;
@@ -54,6 +55,8 @@ pub fn substeps(dt: f32) -> (usize, f32) {
 const DRIVE_ALIGNMENT: f32 = 0.15;
 /// How far ahead, beyond touching, a unit starts to steer around another.
 const AVOID_MARGIN: f32 = 40.73;
+/// The same for a building: only right by it, as its route already keeps it clear of those.
+const BUILDING_MARGIN: f32 = CELL_SIDE / 4.0;
 /// How long a unit keeps pressing against water, lava or a ruin without getting any nearer
 /// before it gives up, in seconds.
 const BLOCKED_PATIENCE: f32 = 8.0;
@@ -181,9 +184,11 @@ pub const REPLICA_LIFESPAN_SECONDS: f32 = 6000.0 / UPDATES_PER_SECOND;
 /// What a replica's shots do, whatever it fires: the rules' `ReplicaBulletDamage`, which they
 /// leave at GAME.EXE's 100.
 pub const REPLICA_BULLET_DAMAGE: f32 = 100.0;
-/// How far ahead of a deployed projector, along +z where it faces, its replicas stand: 4 tiles,
-/// as GAME.EXE puts them from the projector's tiles.
-const REPLICA_AHEAD: f32 = 4.0 * CELL_SIDE;
+/// How far ahead of a deployed projector, along +z where it faces, its replicas come up: 3
+/// tiles, right before it (0x56fdb6). Once there they go on to where their nearest tile is 5
+/// ahead (0x56ff30).
+const REPLICA_AHEAD: f32 = 3.0 * CELL_SIDE;
+const REPLICA_GOES_AHEAD: f32 = 5.0 * CELL_SIDE;
 /// Seconds what the Atreides' hawk strikes flees the battle, and what the Ordos' lightning
 /// strikes turns on its own side: the rules' `HawkStrikeDuration` of 500 updates and
 /// `LightningDuration` of 300.
@@ -2470,17 +2475,32 @@ impl Role {
             Role::Palace(_) => 4,
             Role::Outpost | Role::TlFleshVat | Role::ImBarracks | Role::FrCamp => 2,
             Role::Windtrap | Role::Helipad => 1,
+            Role::Extra(extra) if extra.rules_name() == IX_REFINERY => 3,
+            Role::Extra(extra) if extra.rules_name() == "IXWindtrap" => 1,
             role if role.kind() == UnitKind::Tower => 1,
             _ => 0,
         }
     }
 
-    /// The soldier who comes out of a destroyed building of this house: its light infantry.
-    pub fn survivor(house: Faction) -> Role {
-        match house {
-            Faction::Atreides => Role::AtInfantry,
-            Faction::Harkonnen => Role::HkLightInf,
-            Faction::Ordos => Role::OrChemical,
+    /// The soldier who comes out of it as it is destroyed, for one of this house: the cheapest
+    /// armed infantry of the rules' `House` of the building itself, whoever has it (0x484f10).
+    /// The Guild and the incidental buildings have none.
+    pub fn survivor(self, house: Faction) -> Option<Role> {
+        match self {
+            Role::TlFleshVat => Some(Role::TlContaminator),
+            Role::ImBarracks => Some(Role::ImSardaukar),
+            Role::FrCamp => Some(Role::FrFremen),
+            Role::Extra(extra) => match extra.rules_name() {
+                "TLTurret" => Some(Role::TlContaminator),
+                IX_REFINERY | "IXWindtrap" => Extra::named("IXSlave").map(Role::Extra),
+                _ => None,
+            },
+            Role::IxResCentre | Role::GuPalace | Role::Prop(_) => None,
+            _ => Some(match house {
+                Faction::Atreides => Role::AtInfantry,
+                Faction::Harkonnen => Role::HkLightInf,
+                Faction::Ordos => Role::OrChemical,
+            }),
         }
     }
 
@@ -4691,7 +4711,9 @@ impl Unit {
 
     /// Whether it is high enough to fire. What lands cannot launch anything until it is up.
     pub fn can_launch(&self) -> bool {
-        (!self.role.lands() || self.altitude >= CRUISE_ALTITUDE) && !self.is_setting_up_or_packing()
+        (!self.role.lands() || self.altitude >= CRUISE_ALTITUDE)
+            && !self.is_setting_up_or_packing()
+            && !self.is_half_there()
     }
 
     /// How far set up what it deploys should be, as it is deployed or not: a Kobra's cannon
@@ -4935,8 +4957,25 @@ impl Unit {
         self.replica.is_some()
     }
 
+    /// Whether it is a replica still coming into sight or fading away, which neither goes
+    /// anywhere nor fires meanwhile (0x570dc0).
+    pub fn is_half_there(&self) -> bool {
+        self.replica
+            .is_some_and(|replica| replica.phase != Projection::Steady)
+    }
+
+    /// Whether another side's machine or soldier on the ground is within as many tiles of this
+    /// as its rules' `Size`, which a replica does not outlast (0x55ee70).
+    fn is_come_upon_by(&self, other: &Unit) -> bool {
+        let nearest_tile = other.radius() - CELL_SIDE / 2.0;
+        other.alive
+            && other.owner != self.owner
+            && matches!(other.kind, UnitKind::Vehicle | UnitKind::Infantry)
+            && (other.x - self.x).hypot(other.z - self.z) - nearest_tile <= 2.0 * self.radius()
+    }
+
     /// Has a replica fade away, as GAME.EXE's does once it is hit, struck by a superweapon,
-    /// worn out, or left without its projector.
+    /// worn out, come upon by another side's unit, or left without its projector.
     pub fn fade(&mut self) {
         if let Some(replica) = &mut self.replica
             && !matches!(replica.phase, Projection::Fading(_))
@@ -4963,10 +5002,12 @@ impl Unit {
         swell(through) / swell(1.0) + 0.01
     }
 
-    /// The share of its health it has left, as its health bar shows it: for a replica, the
-    /// share of its life, as GAME.EXE gives it its `Lifespan` for health.
-    pub fn health_share(&self) -> f32 {
+    /// The share of its health it has left, as its health bar shows it to this side: for a
+    /// replica, the share of its life, as GAME.EXE gives it its `Lifespan` for health, but to
+    /// any side but its own a whole unit's (0x4c72bc).
+    pub fn health_share(&self, viewer: usize) -> f32 {
         match self.replica {
+            Some(_) if self.owner != viewer => 1.0,
             Some(replica) => replica.left / REPLICA_LIFESPAN_SECONDS,
             None => self.health / self.max_health(),
         }
@@ -5240,6 +5281,19 @@ impl Unit {
         } else {
             self.altitude
         }
+    }
+
+    /// Whether it stands idle on the ground, free to step out of the way of this side's.
+    fn can_step_aside(&self, owner: usize) -> bool {
+        self.alive
+            && self.owner == owner
+            && !self.kind.is_building()
+            && self.altitude <= 0.0
+            && !self.deployed
+            && !self.is_moving()
+            && self.target.is_none()
+            && self.theft.is_none()
+            && self.harvest.dock().is_none()
     }
 
     /// Forgets any target and stays where it is.
@@ -6552,13 +6606,15 @@ fn pay_as_it_goes(price: (i32, f32), left: f32, dt: f32, money: &mut i32) -> f32
 /// How much slower an owner short of power builds, makes and upgrades.
 const LOW_POWER_PACE: f32 = 0.5;
 
-/// The power an owner's standing buildings make and use.
+/// The power an owner's standing buildings make and use. A building makes its share of its
+/// power by what is left of its health, as GAME.EXE counts it (0x53eb60).
 pub fn power(units: &[Unit], owner: usize) -> (i32, i32) {
     units
         .iter()
         .filter(|u| u.alive && u.owner == owner && !u.is_under_construction())
         .fold((0, 0), |(made, used), u| {
-            (made + u.role.power_made(), used + u.power_used())
+            let made_here = (u.role.power_made() as f32 * u.health / u.max_health()) as i32;
+            (made + made_here, used + u.power_used())
         })
 }
 
@@ -8364,26 +8420,30 @@ fn set_target(unit: &mut Unit, target: Target) {
 }
 
 /// Tells every selected unit able to fight this enemy, or fix this friend, to go after it.
-/// The others carry on with what they were doing.
+/// The others carry on with what they were doing. With projectors among them that can project
+/// it, whoever's it is, only they do anything, as GAME.EXE has it (0x4ba9d0, 0x4bc859).
 pub fn order_attack(units: &mut [Unit], chosen: usize, teams: &Relations) {
     let chosen = units[chosen];
-    for unit in units.iter_mut().filter(|u| u.selected) {
-        if unit.can_project(&chosen) {
+    let projects = |u: &Unit| u.selected && u.can_project(&chosen);
+    if units.iter().any(projects) {
+        for unit in units.iter_mut().filter(|u| projects(u)) {
             unit.projecting = Some(chosen.id);
-        } else if unit.can_attack_when_told(&chosen, teams) || unit.can_tend(&chosen, teams) {
+        }
+        return;
+    }
+    for unit in units.iter_mut().filter(|u| u.selected) {
+        if unit.can_attack_when_told(&chosen, teams) || unit.can_tend(&chosen, teams) {
             set_target(unit, Target::Unit(chosen.id));
         }
     }
 }
 
-/// Like `order_attack`, but those able to fire on it do so even if it is a friend, and a
-/// projector projects it whoever's it is.
+/// Like `order_attack`, but those able to fire on it do so even if it is a friend, and no
+/// projector projects it.
 pub fn order_force_attack(units: &mut [Unit], chosen: usize, teams: &Relations) {
     let chosen = units[chosen];
     for unit in units.iter_mut().filter(|u| u.selected) {
-        if unit.can_project(&chosen) {
-            unit.projecting = Some(chosen.id);
-        } else if unit.can_attack_when_told(&chosen, teams) || unit.can_tend(&chosen, teams) {
+        if unit.can_attack_when_told(&chosen, teams) || unit.can_tend(&chosen, teams) {
             set_target(unit, Target::Unit(chosen.id));
         } else if unit.can_fire_on(&chosen) {
             set_target(unit, Target::Forced(chosen.id));
@@ -8581,8 +8641,9 @@ fn prey_direction(
     best
 }
 
-/// Which way to head: straight for the destination, bending right around whatever stands
-/// close ahead. Everyone keeps right, so two units meeting head-on pass each other. Heavy
+/// Which way to head: straight for the destination, bending around whatever is close ahead.
+/// Everyone keeps right of those on the move, so two units meeting head-on pass each other,
+/// and passes what stands still on the side it is already on, as its route has it. Heavy
 /// units go out of their way for infantry they can squash, then carry on. The air and the
 /// ground ignore each other.
 fn steering(units: &[Unit], index: usize, teams: &Relations) -> (f32, f32) {
@@ -8610,7 +8671,7 @@ fn steering(units: &[Unit], index: usize, teams: &Relations) -> (f32, f32) {
         // A building is skirted by its solid squares, the nearest of them, each as round
         // about its middle as the route around it has it.
         let ((dx, dz), distance, range) = if other.kind.is_building() {
-            let range = unit.radius() + CELL_SIDE * FRAC_1_SQRT_2 + AVOID_MARGIN;
+            let range = unit.radius() + CELL_SIDE * FRAC_1_SQRT_2 + BUILDING_MARGIN;
             let near = other
                 .plot()
                 .filter(|plot| plot.distance_from((unit.x, unit.z)) < range)
@@ -8626,7 +8687,10 @@ fn steering(units: &[Unit], index: usize, teams: &Relations) -> (f32, f32) {
         };
         // Only what stands between it and where it is going is in its way.
         if distance < range && distance < length && dx * want_x + dz * want_z > 0.0 {
-            sideways += (1.0 - distance / range) * 2.0;
+            let stands = other.kind.is_building() || !other.is_moving();
+            let to_its_left = stands && dx * right_x + dz * right_z > 0.0;
+            let side = if to_its_left { -1.0 } else { 1.0 };
+            sideways += (1.0 - distance / range) * 2.0 * side;
         }
     }
     let (x, z) = (want_x + right_x * sideways, want_z + right_z * sideways);
@@ -8898,15 +8962,116 @@ fn distance_to_segment((x, z): (f32, f32), from: (f32, f32), to: (f32, f32)) -> 
 /// Close enough to a point on its way to go on to the next.
 const THROUGH: f32 = 18.1;
 
+/// Something on the ground that is not going anywhere, which units find their way round.
+#[derive(Clone, Copy, Debug)]
+struct Standing {
+    /// What it takes up, reaching no farther than it does itself.
+    place: Obstacle,
+    /// The unit it is, or whose square of a building.
+    id: u32,
+    /// Whether nothing gets it out of the way: a building's square, or who is dug in.
+    solid: bool,
+    soldier: bool,
+}
+
+/// What stands still on the ground: the middles of the buildings' solid squares, and who is
+/// not going anywhere.
+fn what_stands(units: &[Unit]) -> Vec<Standing> {
+    let squares = units
+        .iter()
+        .filter(|u| u.alive && u.kind.is_building())
+        .flat_map(|u| u.blocking_squares().map(move |square| (u.id, square)))
+        .map(|(id, (u, v))| {
+            let (x, z) = grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
+            Standing {
+                place: Obstacle {
+                    x,
+                    z,
+                    half: CELL_SIDE / 2.0,
+                    reach: 0.0,
+                },
+                id,
+                solid: true,
+                soldier: false,
+            }
+        });
+    let idle = units
+        .iter()
+        .filter(|u| u.alive && u.altitude <= 0.0 && !u.kind.is_building() && !u.is_moving())
+        .map(Standing::of);
+    squares.chain(idle).collect()
+}
+
+impl Standing {
+    /// A unit on the ground where it is.
+    fn of(unit: &Unit) -> Standing {
+        Standing {
+            place: Obstacle {
+                x: unit.x,
+                z: unit.z,
+                half: 0.0,
+                reach: unit.radius(),
+            },
+            id: unit.id,
+            solid: unit.deployed,
+            soldier: unit.kind == UnitKind::Infantry,
+        }
+    }
+
+    /// What a unit keeps its own middle clear of, not to touch it.
+    fn clear_of(&self, unit: &Unit) -> Obstacle {
+        Obstacle {
+            reach: self.place.reach + unit.radius(),
+            ..self.place
+        }
+    }
+}
+
+/// The next leg of a unit's route to where it is going round what stands about. Not round what
+/// it is going after, nor round soldiers in a heavy machine's way, who go under it or out of
+/// it.
+fn route_round(unit: &Unit, terrain: &Terrain, standing: &[Standing]) -> Option<RouteStep> {
+    /// How much more room than it takes up it would rather have beside what is solid.
+    const ELBOW_ROOM: f32 = CELL_SIDE / 4.0;
+    let (mut solid, mut costly) = (Vec::new(), Vec::new());
+    for thing in in_the_way(unit, standing) {
+        let place = thing.clear_of(unit);
+        if thing.solid {
+            // A lane it only just fits into is for want of a better way: there is no room in it
+            // to pass anyone. What is wider than two squares may fit into one with none of the
+            // grid's points in its middle.
+            solid.push(Obstacle {
+                reach: place.reach.min(CELL_SIDE),
+                ..place
+            });
+            costly.push(Obstacle {
+                reach: place.reach + ELBOW_ROOM,
+                ..place
+            });
+        } else {
+            costly.push(place);
+        }
+    }
+    let here = (unit.x, unit.z);
+    terrain.next_on_route_around(unit.going(), here, unit.destination, &solid, &costly)
+}
+
+/// What a unit has to go round of what stands about.
+fn in_the_way<'a>(
+    unit: &'a Unit,
+    standing: &'a [Standing],
+) -> impl Iterator<Item = &'a Standing> + 'a {
+    let to = unit.destination;
+    standing.iter().filter(move |thing| {
+        let place = thing.clear_of(unit);
+        thing.id != unit.id && !(thing.soldier && unit.heavy) && !place.covers(to)
+    })
+}
+
 /// Finds a way around what stands between a unit on the ground and where it is going, unless
-/// it has one or goes straight there. With no way at all it keeps heading straight, which ends
-/// with it giving up against whatever blocks it. Returns whether it had to look for a route.
-fn plan_way(
-    unit: &mut Unit,
-    terrain: &Terrain,
-    standing: &[(f32, f32, f32, bool)],
-    may_search: bool,
-) -> bool {
+/// it has one or goes straight there. With no way all the way, it goes as near as it can and
+/// stops. Returns whether it had to look for a route.
+fn plan_way(unit: &mut Unit, terrain: &Terrain, standing: &[Standing], may_search: bool) -> bool {
     /// How far a destination may have moved for a route to it to still be good.
     const STILL_GOOD: f32 = 45.25;
     let here = (unit.x, unit.z);
@@ -8918,39 +9083,45 @@ fn plan_way(
             // A step aside gets it no nearer, for all that it got there.
             unit.stall.got_nearer |= !way.aside;
         }
-        if !there && moved < STILL_GOOD {
+        if !there && moved < STILL_GOOD || !may_search {
             return false;
         }
         unit.way = None;
     }
-    let going = unit.going();
-    // What stands still is in the way as much as the land: buildings' solid squares, each as
-    // round about its middle as it reaches, and whoever is not going anywhere. Not what it
-    // stands right by, or what stands at where it is going, as what it is going after; nor
-    // soldiers in a heavy machine's way, who go under it or out of it.
+    if !may_search {
+        return false;
+    }
     let to = unit.destination;
-    let in_way: Vec<(f32, f32, f32)> = standing
-        .iter()
-        .filter(|&&(_, _, _, soldier)| !(soldier && unit.heavy))
-        .map(|&(x, z, r, _)| (x, z, r + unit.radius()))
-        .filter(|&(x, z, reach)| {
-            (x - here.0).hypot(z - here.1) >= reach && (x - to.0).hypot(z - to.1) >= reach
-        })
-        .collect();
-    let past_buildings = !in_way
-        .iter()
-        .any(|&(x, z, reach)| distance_to_segment((x, z), here, to) < reach);
-    if !may_search || past_buildings && terrain.line_is_clear(going, here, unit.destination) {
+    let blocked = in_the_way(unit, standing).any(|thing| {
+        let place = thing.clear_of(unit);
+        let (dx, dz) = (place.x - here.0, place.z - here.1);
+        let ahead = (dx * (to.0 - here.0) + dz * (to.1 - here.1)) / unit.remaining();
+        let (away, reach) = (dx.hypot(dz), place.half * SQRT_2 + place.reach);
+        // One it touches is in its way only if it would have to push it along.
+        (away >= reach || ahead > away * FRAC_1_SQRT_2)
+            && distance_to_segment((place.x, place.z), here, to) < reach
+    });
+    if !blocked && terrain.line_is_clear(unit.going(), here, to) {
         return false;
     }
     // Round what stands about even when the straight line misses it all, as the route it
     // takes instead may not: a way through a row of barrels one moment and round it the next
     // would have it go back and forth between them.
-    let route = terrain.next_on_route_around(going, here, unit.destination, &in_way);
-    let through = route.unwrap_or(unit.destination);
+    let route = route_round(unit, terrain, standing);
+    let at_its_end = route.is_some_and(|step| {
+        let (x, z) = step.through;
+        step.is_last && (x - here.0).hypot(z - here.1) < THROUGH
+    });
+    if at_its_end && route.is_some_and(|step| !step.gets_there) {
+        // This is as near as it can get.
+        unit.stand_down();
+        return true;
+    }
     unit.way = Some(Way {
-        through,
-        to: unit.destination,
+        through: route
+            .filter(|_| !at_its_end)
+            .map_or(to, |step| step.through),
+        to,
         aside: false,
     });
     true
@@ -8969,6 +9140,14 @@ fn watch_for_stall(unit: &mut Unit, dt: f32) {
     }
     let (x, z) = unit.stall.at;
     let covered = (unit.x - x).hypot(unit.z - z);
+    let enough = unit.speed() * STALL_LOOK_SECONDS * STALL_SHARE;
+    // A long leg of a route may well lead away from where it is going.
+    if let Some(way) = unit.way.filter(|way| !way.aside) {
+        let (through_x, through_z) = way.through;
+        let was = (through_x - x).hypot(through_z - z);
+        let left = (through_x - unit.x).hypot(through_z - unit.z);
+        unit.stall.got_nearer |= x < f32::MAX && was - left >= enough;
+    }
     unit.stall.at = (unit.x, unit.z);
     unit.stall.wait = STALL_LOOK_SECONDS;
     let got_nearer = std::mem::take(&mut unit.stall.got_nearer);
@@ -8976,60 +9155,123 @@ fn watch_for_stall(unit: &mut Unit, dt: f32) {
     if unit.stall.looks > STALL_LOOKS_AT_MOST {
         unit.stand_down();
         unit.stall = Stall::NOT_STALLED;
-    } else if covered < unit.speed() * STALL_LOOK_SECONDS * STALL_SHARE {
+    } else if covered < enough {
         unit.stall.rethink = true;
     }
 }
 
-/// Finds a new way for a stalled unit, around everything on the ground that is staying where it
-/// is as well as what stands on the map. With none, it tries stepping aside, a different way
-/// each time.
-fn find_new_way(units: &mut [Unit], i: usize, terrain: &Terrain) {
+/// Finds a new way for a stalled unit, round those on their way who are stalled as well too.
+/// Of two holding each other up in a lane, one goes round first, and the other only if that
+/// has not helped. With no way, it tries stepping aside, a different way each time.
+fn find_new_way(units: &mut [Unit], i: usize, terrain: &Terrain, standing: &[Standing]) {
+    /// How many looks in a row must find it held up before it goes round whoever it is.
+    const PATIENT_LOOKS: u8 = 3;
     let unit = units[i];
-    let target_id = match unit.target {
-        Some(Target::Unit(id) | Target::Forced(id) | Target::Rescue(id) | Target::RunOver(id)) => {
-            Some(id)
-        }
-        _ => None,
+    let held_up = |u: &&Unit| {
+        u.alive
+            && u.altitude <= 0.0
+            && !u.kind.is_building()
+            && u.is_moving()
+            && u.stall.looks > 0
+            && (u.id < unit.id || unit.stall.looks >= PATIENT_LOOKS)
     };
-    let obstacles: Vec<(f32, f32, f32)> = units
+    let standing: Vec<Standing> = standing
         .iter()
-        .filter(|u| {
-            u.id != unit.id
-                && u.alive
-                && u.altitude <= 0.0
-                && Some(u.id) != target_id
-                && (u.kind.is_building() || u.deployed || !u.is_moving())
-        })
-        .flat_map(|u| {
-            // A building stands in the way by its solid squares, each about its middle.
-            if u.kind.is_building() {
-                u.blocking_squares()
-                    .map(|(su, sv)| {
-                        let (x, z) = grid_to_world(su as f32 + 0.5, sv as f32 + 0.5);
-                        (x, z, CELL_SIDE * FRAC_1_SQRT_2 + unit.radius())
-                    })
-                    .collect()
-            } else {
-                vec![(u.x, u.z, u.radius() + unit.radius())]
-            }
-        })
+        .copied()
+        .chain(units.iter().filter(held_up).map(Standing::of))
         .collect();
-    let here = (unit.x, unit.z);
+    let unit = &mut units[i];
     // A route on from right where it stands would only bring it back to the same stall.
-    let route = terrain
-        .next_on_route_around(unit.going(), here, unit.destination, &obstacles)
-        .filter(|&(x, z)| (x - here.0).hypot(z - here.1) >= THROUGH);
-    let through = route.unwrap_or_else(|| {
-        let (sin, cos) = (unit.heading + FRAC_PI_2 * f32::from(unit.stall.looks)).sin_cos();
-        (unit.x + cos * 90.51, unit.z + sin * 90.51)
+    let route = route_round(unit, terrain, &standing).filter(|step| {
+        let (x, z) = step.through;
+        (x - unit.x).hypot(z - unit.z) >= THROUGH
     });
-    units[i].way = Some(Way {
+    let through = route.map_or_else(
+        || {
+            let (sin, cos) = (unit.heading + FRAC_PI_2 * f32::from(unit.stall.looks)).sin_cos();
+            (unit.x + cos * 90.51, unit.z + sin * 90.51)
+        },
+        |step| step.through,
+    );
+    unit.way = Some(Way {
         through,
         to: unit.destination,
         aside: route.is_none(),
     });
-    units[i].stall.rethink = false;
+    unit.stall.rethink = false;
+}
+
+/// Has a side's idle units on the ground step out of the way of its others whose route leads
+/// through them, there being no better way, once these come right up to them: to the nearest
+/// free place off that way.
+fn make_way_for_friends(units: &mut [Unit], terrain: &Terrain) {
+    const RINGS: usize = 12;
+    const PER_RING: usize = 16;
+    /// How far into someone a way round them may cut, by where the grid's points lie: they
+    /// stand where they are for that unless it holds the other up.
+    const GRAZING: f32 = CELL_SIDE * FRAC_1_SQRT_2;
+    /// How near where it is going a unit is only settling into its place.
+    const SETTLING: f32 = 3.0 * CELL_SIDE;
+    for m in 0..units.len() {
+        let mover = units[m];
+        let Some(way) = mover.way.filter(|way| !way.aside) else {
+            continue;
+        };
+        // Nobody shifts for one only settling into its place among them.
+        if !mover.is_moving() || mover.remaining() < SETTLING {
+            continue;
+        }
+        let held_up = mover.stall.looks > 0;
+        let here = (mover.x, mover.z);
+        let (dx, dz) = (way.through.0 - here.0, way.through.1 - here.1);
+        let long = dx.hypot(dz).max(f32::EPSILON);
+        // On past the next point of its route, as far as someone there would step.
+        let on = RINGS as f32 * CELL_SIDE / 2.0;
+        let to = (here.0 + dx / long * on, here.1 + dz / long * on);
+        for i in 0..units.len() {
+            let unit = units[i];
+            let touching = mover.radius() + unit.radius();
+            let let_by = if held_up { 0.0 } else { GRAZING };
+            if i == m
+                || !unit.can_step_aside(mover.owner)
+                || (unit.x - here.0).hypot(unit.z - here.1) > touching + CELL_SIDE
+                || distance_to_segment((unit.x, unit.z), here, way.through) >= touching - let_by
+                || (unit.x - here.0) * dx + (unit.z - here.1) * dz <= 0.0
+            {
+                continue;
+            }
+            // Not across the front of the one it makes room for.
+            let clear_by = touching.min((unit.x - here.0).hypot(unit.z - here.1)) - PROGRESS;
+            let free = |&(x, z): &(f32, f32)| {
+                unit.can_enter(terrain, x, z)
+                    && terrain.joins(unit.going(), (unit.x, unit.z), (x, z))
+                    && distance_to_segment((x, z), here, to) >= touching
+                    && distance_to_segment(here, (unit.x, unit.z), (x, z)) >= clear_by
+                    && units.iter().enumerate().all(|(j, other)| {
+                        let room = unit.radius() + other.radius();
+                        j == i
+                            || !other.alive
+                            || other.altitude > 0.0
+                            || (other.destination.0 - x).hypot(other.destination.1 - z) >= room
+                                && other
+                                    .plot()
+                                    .is_none_or(|plot| plot.distance_from((x, z)) >= unit.radius())
+                    })
+            };
+            let spot = (1..=RINGS)
+                .flat_map(|ring| (0..PER_RING).map(move |k| (ring, k)))
+                .map(|(ring, k)| {
+                    let (sin, cos) = (k as f32 / PER_RING as f32 * TAU).sin_cos();
+                    let reach = ring as f32 * CELL_SIDE / 2.0;
+                    (unit.x + cos * reach, unit.z + sin * reach)
+                })
+                .find(free);
+            if let Some(spot) = spot {
+                units[i].destination = spot;
+                units[i].reset_progress();
+            }
+        }
+    }
 }
 
 fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
@@ -9038,23 +9280,8 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
     let mut searches = SEARCHES;
     let mut held_back = vec![false; units.len()];
     let started_at: Vec<(f32, f32)> = units.iter().map(|u| (u.x, u.z)).collect();
-    // What stands still on the ground, which units find their way round: the middles of the
-    // buildings' solid squares, and who is not going anywhere, each as far as it reaches.
-    let standing: Vec<(f32, f32, f32, bool)> = units
-        .iter()
-        .filter(|u| u.alive && u.kind.is_building())
-        .flat_map(Unit::blocking_squares)
-        .map(|(u, v)| {
-            let (x, z) = grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
-            (x, z, CELL_SIDE * FRAC_1_SQRT_2, false)
-        })
-        .chain(
-            units
-                .iter()
-                .filter(|u| u.alive && u.altitude <= 0.0 && !u.kind.is_building() && !u.is_moving())
-                .map(|u| (u.x, u.z, u.radius(), u.kind == UnitKind::Infantry)),
-        )
-        .collect();
+    make_way_for_friends(units, terrain);
+    let standing = what_stands(units);
     for i in 0..units.len() {
         if units[i].is_settling() {
             settle(&mut units[i], terrain, dt);
@@ -9072,7 +9299,7 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
             continue;
         }
         // Told to go while still packing up, it sets off once it has.
-        if units[i].is_setting_up_or_packing() {
+        if units[i].is_setting_up_or_packing() || units[i].is_half_there() {
             continue;
         }
         if units[i].circles() {
@@ -9086,7 +9313,7 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
         }
         if !units[i].kind.flies() {
             if units[i].stall.rethink && searches > 0 {
-                find_new_way(units, i, terrain);
+                find_new_way(units, i, terrain, &standing);
                 searches -= 1;
             } else if plan_way(&mut units[i], terrain, &standing, searches > 0) {
                 searches -= 1;
@@ -10159,15 +10386,7 @@ fn make_way_for_harvesters(units: &mut [Unit], terrain: &Terrain) {
         for i in 0..units.len() {
             let unit = units[i];
             if i == h
-                || !unit.alive
-                || unit.owner != harvester.owner
-                || unit.kind.is_building()
-                || unit.altitude > 0.0
-                || unit.deployed
-                || unit.is_moving()
-                || unit.target.is_some()
-                || unit.theft.is_some()
-                || unit.harvest.dock().is_some()
+                || !unit.can_step_aside(harvester.owner)
                 || (unit.x - here.0).hypot(unit.z - here.1) > GIVE_WAY_AHEAD
             {
                 continue;
@@ -10737,7 +10956,8 @@ fn draw_knives(units: &mut [Unit], teams: &Relations) {
 }
 
 /// Takes each replica on through its life: it comes into sight, lasts its time, and fades away
-/// once that is up or its projector is gone, to be gone itself at the end.
+/// once that is up, its projector is gone or another side's unit comes upon it, to be gone
+/// itself at the end.
 fn age_replicas(units: &mut [Unit], dt: f32) {
     for i in 0..units.len() {
         let Some(mut replica) = units[i].replica else {
@@ -10751,7 +10971,13 @@ fn age_replicas(units: &mut [Unit], dt: f32) {
                 Projection::Steady
             }
             Projection::Appearing(since) => Projection::Appearing(since + dt),
-            Projection::Steady if replica.left <= 0.0 || !projected => Projection::Fading(0.0),
+            Projection::Steady
+                if replica.left <= 0.0
+                    || !projected
+                    || units.iter().any(|u| units[i].is_come_upon_by(u)) =>
+            {
+                Projection::Fading(0.0)
+            }
             Projection::Steady => Projection::Steady,
             Projection::Fading(since) => Projection::Fading(since + dt),
         };
@@ -10764,10 +10990,76 @@ fn age_replicas(units: &mut [Unit], dt: f32) {
     }
 }
 
+/// Where a projector's replica of a unit comes up, right before it, and where it then goes, to
+/// stand clear of the next one: further on the more tiles it takes (0x56ff30).
+fn replica_places(projector: &Unit, copied: &Unit) -> [(f32, f32); 2] {
+    let beyond = copied.radius() - CELL_SIDE / 2.0;
+    [REPLICA_AHEAD, REPLICA_GOES_AHEAD + beyond].map(|ahead| (projector.x, projector.z + ahead))
+}
+
+/// Whether anything of a unit is in the box about `at` reaching `across` along x and `along`
+/// along z: a building's solid squares, or what a unit on the ground takes, a tenth of a tile
+/// in from its edges as GAME.EXE has it (0x55cdd0).
+fn is_in_box(unit: &Unit, at: (f32, f32), (across, along): (f32, f32)) -> bool {
+    const EDGE: f32 = 0.1 * CELL_SIDE;
+    let touches = |(x, z): (f32, f32), reach: f32| {
+        (x - at.0).abs() < across + reach && (z - at.1).abs() < along + reach
+    };
+    if unit.kind.is_building() {
+        unit.blocking_squares().any(|(u, v)| {
+            touches(
+                grid_to_world(u as f32 + 0.5, v as f32 + 0.5),
+                CELL_SIDE / 2.0,
+            )
+        })
+    } else {
+        unit.altitude <= 0.0 && touches((unit.x, unit.z), unit.radius() - EDGE)
+    }
+}
+
+/// Whether a projector has room for a replica of this unit, as GAME.EXE's looks: nothing on
+/// the three tiles by three before it, which it could drive on itself (0x56fe90), and where the
+/// replica goes on to, nothing that will not make way: no building, enemy, or unit dug in
+/// (0x56ff30).
+pub fn has_room_to_project(
+    units: &[Unit],
+    terrain: &Terrain,
+    teams: &Relations,
+    projector: &Unit,
+    copied: &Unit,
+) -> bool {
+    let [up, on] = replica_places(projector, copied);
+    let reach = projector.radius();
+    let drivable = (-1..=1).all(|across| {
+        (-1..=1).all(|along| {
+            let (across, along) = (across as f32 * CELL_SIDE, along as f32 * CELL_SIDE);
+            terrain.can_go(projector.kind.going(), up.0 + across, up.1 + along)
+        })
+    });
+    let stays = |u: &Unit| {
+        u.kind.is_building() || u.deployed || are_enemies(teams, projector.owner, u.owner)
+    };
+    drivable
+        && terrain.on_map(on.0, on.1 + copied.radius())
+        && !units
+            .iter()
+            .filter(|u| u.alive && u.id != projector.id)
+            .any(|u| {
+                is_in_box(u, up, (reach, reach))
+                    || (stays(u) && is_in_box(u, on, (reach, copied.radius())))
+            })
+}
+
 /// Each deployed projector sent at a unit projects a replica of it, if it still can and there
-/// is room 4 tiles ahead of it: a unit of the same kind and house, its owner's, facing its
-/// way, drawn as what it copies, as GAME.EXE's projector makes one. Each is sent once.
-pub fn project_replicas(units: &mut Vec<Unit>, terrain: &Terrain, next_id: &mut u32) {
+/// is room for it: a unit of the same kind and house, its owner's, facing its way, drawn in the
+/// colors of what it copies, which comes out of it and goes on past, as GAME.EXE's projector
+/// makes one (0x57018e). Each is sent once.
+pub fn project_replicas(
+    units: &mut Vec<Unit>,
+    terrain: &Terrain,
+    teams: &Relations,
+    next_id: &mut u32,
+) {
     for i in 0..units.len() {
         let Some(id) = units[i].projecting.take() else {
             continue;
@@ -10779,23 +11071,19 @@ pub fn project_replicas(units: &mut Vec<Unit>, terrain: &Terrain, next_id: &mut 
         else {
             continue;
         };
-        let (x, z) = (projector.x, projector.z + REPLICA_AHEAD);
-        let radius = copied.role.radius();
-        let free = terrain.on_map(x, z)
-            && terrain.can_go(copied.kind.going(), x, z)
-            && !units.iter().any(|u| {
-                u.alive && !u.kind.flies() && (u.x - x).hypot(u.z - z) < u.radius() + radius
-            });
-        if !free {
+        if !has_room_to_project(units, terrain, teams, &projector, &copied) {
             continue;
         }
+        let [up, on] = replica_places(&projector, &copied);
         let role = copied.role;
         let side = (projector.owner, projector.color);
-        place_unit(units, terrain, (x, z), role, role.weapon(), side, *next_id);
+        place_unit(units, terrain, up, role, role.weapon(), side, *next_id);
         *next_id += 1;
         if let Some(replica) = units.last_mut() {
             replica.house = copied.house;
             replica.heading = projector.heading;
+            // It stops once this near, and is to be clear of the next one there.
+            replica.destination = (on.0, on.1 + ARRIVED);
             replica.replica = Some(Replica {
                 projector: projector.id,
                 looks: copied.color,
@@ -12192,6 +12480,15 @@ mod tests {
     }
 
     #[test]
+    fn a_damaged_windtrap_makes_power_by_what_is_left_of_its_health() {
+        let mut built = vec![produced(Role::Windtrap), produced(Role::Refinery)];
+        assert_eq!(power(&built, 0), (100, 40));
+        built[0].health = built[0].max_health() * 0.4;
+        assert_eq!(power(&built, 0), (40, 40));
+        assert_eq!(power_figure(&built, 0), 50.0);
+    }
+
+    #[test]
     fn a_team_sent_somewhere_is_paced_to_get_there_all_at_once() {
         let mut units = vec![
             unit_at(0.0, 0.0, UnitKind::Infantry),
@@ -13289,6 +13586,24 @@ mod tests {
         assert_eq!(units.len(), 1, "the engineer went in");
         assert_eq!(units[0].owner, 0);
         assert_eq!(units[0].health, units[0].max_health());
+    }
+
+    #[test]
+    fn engineers_sent_at_a_building_the_first_takes_whole_stop_and_stay() {
+        let teams = Relations::of_teams(&TWO_SIDES);
+        let mut units = engineer_and_building();
+        let mut second = units[0];
+        (second.id, second.x) = (8, units[0].x - 400.0);
+        second.destination = (second.x, second.z);
+        units.push(second);
+        order_attack(&mut units, 1, &teams);
+        advance_with_engineers(&mut units);
+        let building = units.iter().find(|u| u.id == 7).unwrap();
+        assert_eq!(building.owner, 0, "taken");
+        assert!(
+            units.iter().any(|u| u.id == 8),
+            "the second is not used up: {units:?}"
+        );
     }
 
     #[test]
@@ -15599,6 +15914,145 @@ mod tests {
         }
         let stuck: Vec<_> = units.iter().filter(|u| u.is_moving()).collect();
         assert!(stuck.is_empty(), "still going: {stuck:?}");
+    }
+
+    /// Has the first of these go somewhere, for this long at most, and says whether it got
+    /// within two squares of it.
+    fn gets_there(units: &mut [Unit], terrain: &Terrain, to: (f32, f32), seconds: f32) -> bool {
+        for (id, unit) in (1..).zip(units.iter_mut()) {
+            unit.id = id;
+        }
+        units[0].destination = to;
+        (0..(seconds / 0.05) as usize).any(|_| {
+            advance(units, terrain, &Relations::of_teams(&[0]), 0.05);
+            (units[0].x - to.0).hypot(units[0].z - to.1) < 2.0 * CELL_SIDE
+        })
+    }
+
+    #[test]
+    fn a_unit_passes_a_building_on_whichever_side_its_way_round_is_shorter() {
+        let middle = grid_to_world(80.0, 80.0);
+        let factory = new_building(
+            open_ground(),
+            middle,
+            Role::Factory,
+            (0, TeamColor::Blue),
+            0,
+        );
+        for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
+            for off in [-2.0, -1.0, 0.0, 1.0, 2.0].map(|squares| squares * CELL_SIDE) {
+                for way in [-1.0, 1.0] {
+                    let far = way * 12.0 * CELL_SIDE;
+                    let mut units = [unit_at(middle.0 - far, middle.1 + off, kind), factory];
+                    let to = (middle.0 + far, middle.1 + off);
+                    let seconds = 2.0 * 2.0 * far.abs() / units[0].speed();
+                    assert!(
+                        gets_there(&mut units, open_ground(), to, seconds),
+                        "{kind:?} {off} aside, going {way}: {:?}",
+                        (units[0].x - middle.0, units[0].z - middle.1)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn units_going_both_ways_through_a_base_all_get_through() {
+        for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
+            for seed in 0..12 {
+                let mut random = 99 + seed * 6151;
+                let mut units: Vec<Unit> = (0..8)
+                    .map(|i| {
+                        let side = if i % 2 == 0 { -15.0 } else { 15.0 };
+                        let along = 73.0 + i as f32 * 2.1;
+                        let (x, z) = grid_to_world(80.0 + side, along);
+                        let mut unit = unit_at(x, z, kind);
+                        unit.id = i;
+                        unit.destination = grid_to_world(80.0 - side, along);
+                        unit
+                    })
+                    .collect();
+                let to: Vec<(f32, f32)> = units.iter().map(|u| u.destination).collect();
+                let roles = [
+                    Role::Barracks,
+                    Role::Windtrap,
+                    Role::Refinery,
+                    Role::Factory,
+                ];
+                for (i, id) in (0..12).zip(100..) {
+                    let (across, down) = ((i % 4) as f32 * 6.0, (i / 4) as f32 * 7.0);
+                    let at = grid_to_world(
+                        71.0 + across + next_random(&mut random) * 1.5,
+                        71.0 + down + next_random(&mut random) * 1.5,
+                    );
+                    let side = (0, TeamColor::Blue);
+                    units.push(new_building(open_ground(), at, roles[i % 4], side, id));
+                }
+                let mut came = [false; 8];
+                for _ in 0..2400 {
+                    advance(&mut units, open_ground(), &Relations::of_teams(&[]), 0.05);
+                    for ((came, unit), to) in came.iter_mut().zip(&units).zip(&to) {
+                        *came |= (unit.x - to.0).hypot(unit.z - to.1) < 2.0 * CELL_SIDE;
+                    }
+                }
+                assert_eq!(came, [true; 8], "{kind:?}, base {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_unit_right_beside_a_row_of_standing_ones_goes_round_them() {
+        let (x, z) = grid_to_world(80.0, 80.0);
+        for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
+            let mut units = vec![unit_at(x, z + 66.0, kind)];
+            units.extend((-4..=4).map(|i| unit_at(x + i as f32 * 62.0, z, UnitKind::Vehicle)));
+            let row: Vec<(f32, f32)> = units[1..].iter().map(|u| (u.x, u.z)).collect();
+            assert!(
+                gets_there(&mut units, open_ground(), (x, z - 320.0), 30.0),
+                "{:?}",
+                units[0]
+            );
+            for (unit, (x, z)) in units[1..].iter().zip(row) {
+                assert!(
+                    (unit.x - x).hypot(unit.z - z) < CELL_SIDE,
+                    "round them, not through: {unit:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_friend_standing_in_the_only_way_through_a_cliff_steps_out_of_it() {
+        // A cliff right across the map, with a way through two squares wide a good way aside.
+        let terrain = &Terrain::open()
+            .with_ground(Ground::Cliff, (0, 80), (90, 2))
+            .with_ground(Ground::Cliff, (92, 80), (200, 2));
+        let (from, to) = (grid_to_world(80.0, 90.0), grid_to_world(80.0, 72.0));
+        let gap = grid_to_world(91.0, 81.0);
+        for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
+            let mut units = [
+                unit_at(from.0, from.1, kind),
+                unit_at(gap.0, gap.1, UnitKind::Vehicle),
+            ];
+            assert!(gets_there(&mut units, terrain, to, 40.0), "{:?}", units[0]);
+        }
+    }
+
+    #[test]
+    fn a_unit_sent_among_standing_ones_all_round_its_place_gets_there() {
+        let (x, z) = grid_to_world(80.0, 70.0);
+        for kind in [UnitKind::Infantry, UnitKind::Vehicle] {
+            let mut units = vec![unit_at(x, z + 640.0, kind)];
+            units.extend((0..12).map(|i| {
+                let (sin, cos) = (i as f32 / 12.0 * TAU).sin_cos();
+                unit_at(x + cos * 115.2, z + sin * 115.2, UnitKind::Vehicle)
+            }));
+            assert!(
+                gets_there(&mut units, open_ground(), (x, z), 40.0),
+                "{:?}",
+                units[0]
+            );
+        }
     }
 
     #[test]
@@ -18679,14 +19133,19 @@ mod tests {
     }
 
     #[test]
-    fn a_deployed_projector_sent_at_a_unit_projects_a_replica_of_it_four_tiles_ahead() {
+    fn a_deployed_projector_sent_at_a_unit_projects_a_replica_of_it_right_before_it() {
         let terrain = open_ground();
         let mut units = projector_and_tank();
         order_attack(&mut units, 1, &Relations::of_teams(&[0, 1]));
         assert_eq!(units[0].projecting, Some(2));
         assert_eq!(units[0].target, None, "it goes nowhere");
         let mut next_id = 3;
-        project_replicas(&mut units, terrain, &mut next_id);
+        project_replicas(
+            &mut units,
+            terrain,
+            &Relations::of_teams(&[0, 1]),
+            &mut next_id,
+        );
         assert_eq!((units.len(), next_id, units[0].projecting), (3, 4, None));
         let replica = units[2];
         assert_eq!(
@@ -18698,12 +19157,17 @@ mod tests {
         assert_eq!(replica.looks(), TeamColor::Blue, "drawn as what it copies");
         assert_eq!(
             (replica.x, replica.z),
-            (units[0].x, units[0].z + 4.0 * CELL_SIDE)
+            (units[0].x, units[0].z + 3.0 * CELL_SIDE)
         );
         assert_eq!(replica.heading, units[0].heading);
         assert!(replica.replica.is_some_and(|r| r.fresh));
         // Once is all it is sent for; and a replica, or what flies, it cannot copy.
-        project_replicas(&mut units, terrain, &mut next_id);
+        project_replicas(
+            &mut units,
+            terrain,
+            &Relations::of_teams(&[0, 1]),
+            &mut next_id,
+        );
         assert_eq!(units.len(), 3);
         let mut flier = units[1];
         flier.kind = UnitKind::Aircraft;
@@ -18720,10 +19184,10 @@ mod tests {
         let terrain = open_ground();
         let mut units = projector_and_tank();
         let mut blocker = units[1];
-        (blocker.id, blocker.x, blocker.z) = (9, units[0].x, units[0].z + 4.0 * CELL_SIDE);
+        (blocker.id, blocker.x, blocker.z) = (9, units[0].x, units[0].z + 3.0 * CELL_SIDE);
         units.push(blocker);
         order_attack(&mut units, 1, &Relations::of_teams(&[0, 1]));
-        project_replicas(&mut units, terrain, &mut 10);
+        project_replicas(&mut units, terrain, &Relations::of_teams(&[0, 1]), &mut 10);
         assert_eq!(units.len(), 3);
     }
 
@@ -18732,7 +19196,7 @@ mod tests {
         let terrain = open_ground();
         let mut units = projector_and_tank();
         order_attack(&mut units, 1, &Relations::of_teams(&[0, 1]));
-        project_replicas(&mut units, terrain, &mut 3);
+        project_replicas(&mut units, terrain, &Relations::of_teams(&[0, 1]), &mut 3);
         assert!(units[2].projection_scale() < 0.02, "it starts as a speck");
         advance(
             &mut units,
@@ -18751,7 +19215,7 @@ mod tests {
             REPLICA_APPEARS_SECONDS / 3.0 + 0.01,
         );
         assert_eq!(units[2].projection_scale(), 1.0);
-        assert!(units[2].health_share() > 0.99);
+        assert!(units[2].health_share(0) > 0.99);
         advance(
             &mut units,
             terrain,
@@ -18759,9 +19223,10 @@ mod tests {
             REPLICA_LIFESPAN_SECONDS / 2.0,
         );
         assert!(
-            (units[2].health_share() - 0.5).abs() < 0.01,
+            (units[2].health_share(0) - 0.5).abs() < 0.01,
             "its life shown as its health"
         );
+        assert_eq!(units[2].health_share(1), 1.0, "whole, to the enemy");
         // Its projector gone, it fades, and is gone once it has.
         units[0].alive = false;
         advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.04);
@@ -18780,12 +19245,106 @@ mod tests {
     }
 
     #[test]
+    fn a_replica_holds_still_and_its_fire_till_it_is_there_then_drives_out_past_its_projector() {
+        let terrain = open_ground();
+        let teams = Relations::of_teams(&[0, 1]);
+        let mut units = projector_and_tank();
+        order_attack(&mut units, 1, &teams);
+        project_replicas(&mut units, terrain, &teams, &mut 3);
+        let came_up_at = (units[2].x, units[2].z);
+        advance(&mut units, terrain, &teams, REPLICA_APPEARS_SECONDS - 0.01);
+        assert_eq!((units[2].x, units[2].z), came_up_at);
+        assert!(!units[2].can_launch());
+        for _ in 0..200 {
+            advance(&mut units, terrain, &teams, 0.04);
+        }
+        assert!(units[2].can_launch());
+        assert!(!units[2].is_moving());
+        // A tank two tiles across goes on to 5 tiles and a half ahead.
+        let ahead = (units[2].z - units[0].z) / CELL_SIDE;
+        assert!((ahead - 5.5).abs() < 0.3, "{ahead}");
+        assert!((units[2].x - units[0].x).abs() < CELL_SIDE);
+        // Which leaves room for the next.
+        order_attack(&mut units, 1, &teams);
+        project_replicas(&mut units, terrain, &teams, &mut 4);
+        assert_eq!(units.len(), 4);
+    }
+
+    #[test]
+    fn a_projector_has_room_past_friends_who_make_way_but_not_past_enemies_or_buildings() {
+        let terrain = open_ground();
+        let teams = Relations::of_teams(&[0, 1]);
+        let units = projector_and_tank();
+        let has_room = |thing: Unit| {
+            let mut units = units.clone();
+            units.push(thing);
+            has_room_to_project(&units, terrain, &teams, &units[0], &units[1])
+        };
+        let (x, z) = (units[0].x, units[0].z + 6.0 * CELL_SIDE);
+        let mut friend = unit_at(x, z, UnitKind::Vehicle);
+        friend.id = 9;
+        assert!(has_room(friend));
+        let mut enemy = friend;
+        enemy.owner = 1;
+        assert!(!has_room(enemy));
+        let mut dug_in = friend;
+        dug_in.deployed = true;
+        assert!(!has_room(dug_in));
+        let side = (0, TeamColor::Red);
+        assert!(!has_room(new_building(
+            terrain,
+            (x, z),
+            Role::Windtrap,
+            side,
+            9
+        )));
+    }
+
+    #[test]
+    fn a_replica_fades_once_another_sides_unit_is_within_its_size_in_tiles() {
+        let terrain = open_ground();
+        let teams = Relations::of_teams(&[0, 1]);
+        let fades_with = |owner: usize, tiles: f32| {
+            let mut units = projector_and_tank();
+            order_attack(&mut units, 1, &teams);
+            project_replicas(&mut units, terrain, &teams, &mut 3);
+            advance(&mut units, terrain, &teams, REPLICA_APPEARS_SECONDS + 0.01);
+            let at = (units[2].x - tiles * CELL_SIDE, units[2].z);
+            let mut soldier = unit_at(at.0, at.1, UnitKind::Infantry);
+            (soldier.id, soldier.owner) = (9, owner);
+            units.push(soldier);
+            advance(&mut units, terrain, &teams, 0.01);
+            matches!(units[2].replica.unwrap().phase, Projection::Fading(_))
+        };
+        assert!(fades_with(1, 1.9), "a tank's Size is 2");
+        assert!(!fades_with(1, 2.5));
+        assert!(!fades_with(0, 1.9), "its own side's");
+    }
+
+    #[test]
+    fn a_projector_projects_its_own_sides_units_but_not_when_told_to_fire_on_them() {
+        let teams = Relations::of_teams(&[0, 1]);
+        let mut units = projector_and_tank();
+        units[1].owner = 0;
+        order_force_attack(&mut units, 1, &teams);
+        assert_eq!(units[0].projecting, None, "with Control");
+        // A fighter selected with it does nothing of its own.
+        let mut fighter = units[1];
+        (fighter.id, fighter.selected) = (9, true);
+        units.push(fighter);
+        units[1].owner = 1;
+        order_attack(&mut units, 1, &teams);
+        assert_eq!(units[0].projecting, Some(2));
+        assert_eq!(units[2].target, None);
+    }
+
+    #[test]
     fn a_replica_neither_deploys_nor_tends_nor_is_turned_by_the_deviator() {
         let terrain = open_ground();
         let mut units = projector_and_tank();
         units[1].role = Role::Mcv;
         order_attack(&mut units, 1, &Relations::of_teams(&[0, 1]));
-        project_replicas(&mut units, terrain, &mut 3);
+        project_replicas(&mut units, terrain, &Relations::of_teams(&[0, 1]), &mut 3);
         units[2].selected = true;
         units[0].selected = false;
         toggle_deploy(&mut units, terrain);

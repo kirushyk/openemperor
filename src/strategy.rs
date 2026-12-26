@@ -170,26 +170,7 @@ impl Strategy {
         id: u32,
     ) -> Option<Unit> {
         let owner = self.owner;
-        let mcv = units
-            .iter()
-            .position(|u| u.alive && u.owner == owner && u.role == Role::Mcv)?;
-        if !units[mcv].deployed {
-            if units[mcv].is_moving() {
-                return None;
-            }
-            if units::can_deploy_here(&units[mcv], terrain) {
-                units::start_deploying(&mut units[mcv]);
-            } else if let Some(spot) = units::deploy_spot_near(
-                units,
-                terrain,
-                units[mcv].house,
-                (units[mcv].x, units[mcv].z),
-            ) {
-                // Off the sand first, onto higher ground.
-                units[mcv].destination = spot;
-            }
-            return None;
-        }
+        let mcv = deployed_mcv(units, terrain, owner)?;
         self.upgrade(units, *money);
         let (role, left) = match self.building {
             Some(building) => building,
@@ -723,7 +704,7 @@ impl Strategy {
 /// with room for it; but once it has its first pair of towers by the yard, the rest at the
 /// edge of the rock its base stands on, if there is room there, to hold the ways up. They
 /// come after the hangar and the helipad in its order, so as not to take their room.
-fn spot_for(
+pub(crate) fn spot_for(
     units: &[Unit],
     terrain: &Terrain,
     owner: usize,
@@ -745,6 +726,31 @@ fn spot_for(
         })
         .flatten()
         .or_else(|| room_near(units, terrain, role, house, at, |_| true))
+}
+
+/// An owner's construction yard, once its MCV has deployed. Until then, it has the MCV
+/// deploy where it stands, or drive off the sand first onto higher ground.
+pub(crate) fn deployed_mcv(units: &mut [Unit], terrain: &Terrain, owner: usize) -> Option<usize> {
+    let mcv = units
+        .iter()
+        .position(|u| u.alive && u.owner == owner && u.role == Role::Mcv)?;
+    if units[mcv].deployed {
+        return Some(mcv);
+    }
+    if units[mcv].is_moving() {
+        return None;
+    }
+    if units::can_deploy_here(&units[mcv], terrain) {
+        units::start_deploying(&mut units[mcv]);
+    } else if let Some(spot) = units::deploy_spot_near(
+        units,
+        terrain,
+        units[mcv].house,
+        (units[mcv].x, units[mcv].z),
+    ) {
+        units[mcv].destination = spot;
+    }
+    None
 }
 
 /// The tops of the ways up onto the rock an owner's base stands on, near enough to hold: the

@@ -15,6 +15,7 @@ use crate::menu::{
 };
 use crate::mission::{self, Script};
 use crate::net::{Found, Member, News, Search, Session, Turn, Wish, sum_of};
+use crate::original_ai::{self, OriginalAi};
 use crate::platform::{Event, Fingerprint, Key, Modifier};
 use crate::save::{self, Saved};
 use crate::strategy::Strategy;
@@ -542,6 +543,8 @@ pub enum CursorLook {
     Wait,
     /// What is selected can be told nothing now: a yard putting itself together or folding up.
     CantMove,
+    /// A selected projector could copy the unit under the cursor, had it room before it.
+    CantAttack,
 }
 
 /// What the next click on the map does instead of what it usually would.
@@ -1249,6 +1252,7 @@ pub enum Toggle {
     LivingWorld,
     Crates,
     FogOfWar,
+    OriginalOpponent,
 }
 
 /// Option values, not saved between runs. The game speed and the volumes are applied so far.
@@ -1260,6 +1264,8 @@ pub struct Settings {
     pub mouse_speed: i32,
     pub tool_tips: bool,
     pub target_lines: bool,
+    /// Whether the computer plays as GAME.EXE's own opponent does, not as ours.
+    pub original_opponent: bool,
     /// Index into `QUALITY_STOPS`.
     pub graphics_quality: i32,
     pub music_volume: i32,
@@ -1292,6 +1298,7 @@ impl Default for Settings {
             mouse_speed: 5,
             tool_tips: true,
             target_lines: true,
+            original_opponent: false,
             graphics_quality: 2,
             music_volume: 80,
             sound_volume: 80,
@@ -1318,6 +1325,8 @@ pub enum Action {
     HudWide(usize),
     BuildCell(usize),
     BuildTab(BuildTab),
+    /// The build menu's `NextPage` arrow if true, its `PrevPage` if not.
+    BuildPage(bool),
     NameField,
     MapDropdown,
     SelectMap(usize),
@@ -1420,6 +1429,8 @@ impl Button {
 /// How soon a second click on the same building counts as a double click.
 const DOUBLE_CLICK_SECONDS: f32 = 0.4;
 const SCRIPT_UPDATES_PER_SECOND: f32 = 10.0;
+/// The quarry of a side sent after whichever of its enemies it can, as no script side is.
+const ANY_ENEMY: i32 = i32::MIN;
 /// How near a script's place a unit's side is to have reached it: three squares, as a vehicle
 /// sent to a beacon stops within, big as an MCV is.
 const REACH_OF_A_PLACE: f32 = 3.0 * battlefield::CELL_SIDE;
@@ -1483,6 +1494,9 @@ impl mission::Battle for Game {
         self.short_of_harvesters.push(HARVESTER_REPLACEMENT_SECONDS);
         self.reported_defeated.push(false);
         self.strategies.push(self.new_strategy(owner));
+        if !self.original_ais.is_empty() {
+            self.original_ais.push(self.new_original_ai(owner));
+        }
         self.script_owners.push(owner);
         self.script_sides += 1;
         self.script_sides
@@ -1639,8 +1653,10 @@ impl mission::Battle for Game {
         self.keep_teams_abreast();
     }
 
+    /// GAME.EXE gives the side's computer its attack command with no side named (0x44ebd0):
+    /// its units go after whichever of its enemies they can.
     fn hunt(&mut self, side: i32) {
-        self.hunt_towards(side, 0);
+        self.hunt_towards(side, ANY_ENEMY);
     }
 
     /// Keeps the side's units running about the point they stand round now, which stands for
@@ -2481,7 +2497,9 @@ impl Game {
 
     /// Whether a thing is of the side a script's side hunts.
     fn is_quarry(&self, unit: &Unit, quarry: i32) -> bool {
-        if quarry == mission::SOMEONE_SIDE {
+        if quarry == ANY_ENEMY {
+            true
+        } else if quarry == mission::SOMEONE_SIDE {
             self.script_side(unit).is_none() && unit.owner != units::NEUTRAL
         } else {
             self.is_of_side(unit, quarry)
@@ -2639,14 +2657,17 @@ impl Game {
     /// The units of the script's sides that the computer does not run: those of a side it has
     /// given orders to, and those of a side it has not handed to the computer at all, which
     /// stand waiting for its orders, as the original's sides do until a script gives them an
-    /// AI (0x4283f0).
+    /// AI (0x4283f0). The side `GetEnemySide` names has its computer from the start
+    /// (0x47e9e0, 0x4284d0): what the script gives it joins its army while that computer runs.
     fn on_script_orders(&self) -> Vec<u32> {
         let held = |u: &&Unit| {
             self.script_side_of
                 .iter()
                 .find(|&&(id, _)| id == u.id)
                 .is_some_and(|&(_, side)| {
-                    self.script_ordered.contains(&side) || !self.script_ai.contains(&side)
+                    let handed = self.script_ai.contains(&side)
+                        || (side == mission::SOMEONE_SIDE && self.ai_runs(u.owner));
+                    self.script_ordered.contains(&side) || !handed
                 })
         };
         self.units.iter().filter(held).map(|u| u.id).collect()
@@ -2953,6 +2974,9 @@ pub struct Game {
     reinforcements: Vec<Reinforcements>,
     /// Each opponent's plan for its base and its army, in owner order from 1.
     strategies: Vec<Strategy>,
+    /// GAME.EXE's own computer for each computer side, by owner from 1, if the battle began
+    /// with it chosen; else empty, and ours plays them by `strategies`.
+    original_ais: Vec<OriginalAi>,
     pub combat: Combat,
     /// The superweapon is chosen and waiting for a click on the map.
     pub aiming_strike: bool,
@@ -3026,6 +3050,12 @@ pub struct Game {
     battles_begun: u32,
     /// Seconds since the current screen opened.
     screen_elapsed: f32,
+    /// The build tab shown, and when on the screen's clock it was first shown: its symbol
+    /// turns from then on, as GAME.EXE holds the others' at their first frame (0x4d0fc0).
+    tab_shown: (BuildTab, f32),
+    /// Which page of its menu each build tab is on, by `BuildTab`'s order: each keeps its own,
+    /// as GAME.EXE's does (0x4cf592), and pages on with its arrows past `hud::GRID_CELLS`.
+    build_pages: [usize; 5],
     /// Where saved games are kept, if anywhere: `platform::saves_folder`.
     pub saves_folder: Option<std::path::PathBuf>,
     /// The load and save screen: the saved games it lists, how far down the list is scrolled,
@@ -3155,6 +3185,7 @@ impl Game {
             side_starts: [None; 3],
             reinforcements: Vec::new(),
             strategies: Vec::new(),
+            original_ais: Vec::new(),
             combat: Combat::default(),
             aiming_strike: false,
             click_mode: None,
@@ -3191,6 +3222,8 @@ impl Game {
             battle_time: 0.0,
             battles_begun: 0,
             screen_elapsed: 0.0,
+            tab_shown: (BuildTab::Infantry, 0.0),
+            build_pages: [0; 5],
             saves_folder: None,
             saves: Vec::new(),
             saves_scroll: 0,
@@ -3420,21 +3453,38 @@ impl Game {
             && self.is_click_so_far()
     }
 
-    /// Who a click would send the selected units after: an enemy they can fight or a deployed
-    /// projector among them can copy, or a friendly vehicle a repair vehicle among them can
-    /// fix. It must be under the cursor and no farther from it than any other of the player's
-    /// own.
+    /// The unit under the cursor, whoever's it is, that a deployed projector among the selected
+    /// would project a replica of, and whether one of them has room for it. GAME.EXE offers it
+    /// before all else, and only with no key held (0x4b9f56, 0x4ba9d0).
+    fn projectable_under_cursor(&self) -> Option<(usize, bool)> {
+        if self.control_held || !self.can_order_attack_here() {
+            return None;
+        }
+        let (at, _) = self.unit_near_cursor(|_| true)?;
+        let copied = &self.units[at];
+        let terrain = battlefield::terrain(self.battle_map);
+        let mut rooms = self
+            .selected_units()
+            .into_iter()
+            .filter(|s| s.can_project(copied))
+            .map(|s| units::has_room_to_project(&self.units, terrain, &self.teams, s, copied))
+            .peekable();
+        rooms.peek()?;
+        Some((at, rooms.any(|room| room)))
+    }
+
+    /// Who a click would send the selected units after: an enemy they can fight, or a friendly
+    /// vehicle a repair vehicle among them can fix. It must be under the cursor and no farther
+    /// from it than any other of the player's own.
     fn attackable_under_cursor(&self) -> Option<usize> {
         if !self.can_order_attack_here() {
             return None;
         }
         let selected = self.selected_units();
         let able = |u: &Unit| {
-            selected.iter().any(|s| {
-                s.can_attack_when_told(u, &self.teams)
-                    || s.can_tend(u, &self.teams)
-                    || (s.can_project(u) && units::are_enemies(&self.teams, s.owner, u.owner))
-            })
+            selected
+                .iter()
+                .any(|s| s.can_attack_when_told(u, &self.teams) || s.can_tend(u, &self.teams))
         };
         // What is nobody's is fired at only with Control held, as GAME.EXE's side 15, neutral
         // to all, is (0x4ba100). A sandworm is everyone's enemy.
@@ -3581,9 +3631,37 @@ impl Game {
         })
     }
 
-    /// What a cell of a build menu holds.
+    /// What a cell of a build menu holds, on the page of it shown.
     pub fn build_entry(&self, tab: BuildTab, cell: usize) -> Option<Entry> {
-        self.menu(tab).get(cell).copied()
+        let first = self.build_page(tab) * hud::GRID_CELLS;
+        self.menu(tab).get(first + cell).copied()
+    }
+
+    /// The page of a build menu shown: the one it was turned to, or if that has emptied the
+    /// last it has, as GAME.EXE steps back (0x4cd9c1).
+    pub fn build_page(&self, tab: BuildTab) -> usize {
+        let pages = self.menu(tab).len().div_ceil(hud::GRID_CELLS).max(1);
+        self.build_pages[tab as usize].min(pages - 1)
+    }
+
+    /// Whether a build menu has a page after the one shown, and one before it: GAME.EXE
+    /// shows its `NextPage` and `PrevPage` arrows while it has (0x4cda0d).
+    pub fn build_pages_beside(&self, tab: BuildTab) -> (bool, bool) {
+        let page = self.build_page(tab);
+        let later = self.menu(tab).len() > (page + 1) * hud::GRID_CELLS;
+        (later, page > 0)
+    }
+
+    /// Turns the shown build menu to its next page, or its previous one, if it has it.
+    fn turn_build_page(&mut self, next: bool) {
+        let tab = self.build_tab;
+        let (later, earlier) = self.build_pages_beside(tab);
+        let page = self.build_page(tab);
+        if next && later {
+            self.build_pages[tab as usize] = page + 1;
+        } else if !next && earlier {
+            self.build_pages[tab as usize] = page - 1;
+        }
     }
 
     /// What a cell of a build menu makes.
@@ -3689,11 +3767,22 @@ impl Game {
 
     /// Whether the player has a building of this role that could be upgraded now.
     pub fn can_upgrade(&self, role: Role) -> bool {
-        role.upgrade_tech_level(self.faction_of(self.player)) <= self.tech()
+        role.upgrade_tech_level(self.upgrade_house(role)) <= self.tech()
             && self
                 .units
                 .iter()
                 .any(|u| u.owner == self.player && u.role == role && u.can_be_upgraded())
+    }
+
+    /// The house of the player's building of this role that the Upgrades menu upgrades: the one
+    /// being upgraded, else the one `units::start_upgrade` would take, else the player's own.
+    pub fn upgrade_house(&self, role: Role) -> Faction {
+        let own = |u: &&Unit| u.alive && u.owner == self.player && u.role == role;
+        let units = || self.units.iter().filter(own);
+        units()
+            .find(|u| u.upgrading.is_some())
+            .or_else(|| units().find(|u| u.can_be_upgraded()))
+            .map_or(self.faction_of(self.player), |u| u.house)
     }
 
     /// How far along the upgrade of the player's building of this role is, from 0 to 1, if
@@ -3794,15 +3883,22 @@ impl Game {
         let palace = self.units[palace];
         self.combat
             .launch_superweapon(weapon, &palace, (x, ground, z));
-        if let Some(charge) = self.recharges.get_mut(owner) {
-            *charge = Some(weapon.charge_seconds());
+        let charge = self.charge_seconds(owner, weapon);
+        if let Some(left) = self.recharges.get_mut(owner) {
+            *left = Some(charge);
         }
-        self.units[palace_index].charge_left = weapon.charge_seconds();
+        self.units[palace_index].charge_left = charge;
         if owner == self.player {
             self.announce(Speech::SuperweaponLaunched(weapon));
         } else if units::are_enemies(&self.teams, self.player, owner) {
             self.announce(Speech::SuperweaponIncoming(weapon));
         }
+    }
+
+    /// How long a side's superweapon takes to come ready: its `BuildTime` on the side's
+    /// build-time share, as GAME.EXE charges it (0x53d2a3, 0x53c930).
+    fn charge_seconds(&self, owner: usize, weapon: Superweapon) -> f32 {
+        weapon.charge_seconds() * self.build_terms(owner).time
     }
 
     /// Charges each side's superweapon while it has a palace to fire it and power, from empty
@@ -3820,7 +3916,7 @@ impl Game {
                 continue;
             };
             let weapon = Superweapon::of(house);
-            let left = self.recharges[owner].unwrap_or(weapon.charge_seconds());
+            let left = self.recharges[owner].unwrap_or(self.charge_seconds(owner, weapon));
             // It charges only while its side is powered (0x53d22e).
             let now = if units::is_powered(&self.units, owner) {
                 (left - dt).max(0.0)
@@ -3847,38 +3943,59 @@ impl Game {
         }
     }
 
-    /// Where a side fires its superweapon: at the enemy's thing round which the most of what
-    /// it would strike is worth the most, as the original's computer picks a square of its
-    /// enemy's to fire at once charged. The original aims the Death Hand only at buildings,
-    /// the others only at units (0x4400c4). None with nothing of its enemies' to aim at.
+    /// Where a side fires its superweapon, as GAME.EXE's special-weapon pattern picks it
+    /// (0x440020): of the megatiles of eight by eight squares, the one whose enemies it knows
+    /// of add up to the most `AIThreat` (0x45f670) and that holds something to aim at, a
+    /// building for the Death Hand and a unit for the others; there at the one of those
+    /// with the most threat. It knows only of what its own see (0x45f7e0) until
+    /// `TicksUntilAISeesIntoShroud`. What the rules give no threat counts for nothing. None
+    /// with nothing known to aim at.
     fn superweapon_target(&self, owner: usize, weapon: Superweapon) -> Option<(f32, f32)> {
-        let reach = weapon.reach();
-        let aimed_at = |u: &Unit| match weapon {
-            Superweapon::HkDeathHand => u.kind.is_building(),
-            Superweapon::AtHawkWeapon | Superweapon::OrBeamWeapon => !u.kind.is_building(),
-        };
-        let struck = |u: &Unit| {
-            u.alive
-                && u.owner != units::NEUTRAL
-                && units::are_enemies(&self.teams, owner, u.owner)
-                && match weapon {
-                    Superweapon::HkDeathHand => true,
-                    Superweapon::AtHawkWeapon => u.mark().is_some() && !u.kind.is_building(),
-                    Superweapon::OrBeamWeapon => u.mark().is_some(),
-                }
-        };
-        let worth = |at: &Unit| -> i32 {
-            self.units
+        const MEGATILE: f32 = 8.0 * battlefield::CELL_SIDE;
+        // ai.ini's TicksUntilAISeesIntoShroud, 3000 updates.
+        const SEES_INTO_SHROUD: f32 = 3000.0 / units::UPDATES_PER_SECOND;
+        let sees_all = self.battle_time >= SEES_INTO_SHROUD;
+        let lookers: Vec<&Unit> = self
+            .units
+            .iter()
+            .filter(|u| u.alive && u.owner == owner)
+            .collect();
+        let threat = |u: &Unit| i32::from(u.role.ai_threat(u.house));
+        let known: Vec<&Unit> = self
+            .units
+            .iter()
+            .filter(|u| {
+                u.alive
+                    && u.owner != units::NEUTRAL
+                    && units::are_enemies(&self.teams, owner, u.owner)
+                    && threat(u) > 0
+                    && (sees_all
+                        || lookers
+                            .iter()
+                            .any(|l| (u.x - l.x).hypot(u.z - l.z) <= l.sight()))
+            })
+            .collect();
+        let megatile = |u: &Unit| ((u.x / MEGATILE).floor(), (u.z / MEGATILE).floor());
+        let aimed_at = |u: &Unit| u.kind.is_building() == (weapon == Superweapon::HkDeathHand);
+        let worth = |tile: (f32, f32)| -> i32 {
+            known
                 .iter()
-                .filter(|u| struck(u) && (u.x - at.x).hypot(u.z - at.z) <= reach)
-                .map(|u| u.role.cost(u.house).max(1))
+                .filter(|u| megatile(u) == tile)
+                .map(|u| threat(u))
                 .sum()
         };
-        self.units
-            .iter()
-            .filter(|u| struck(u) && aimed_at(u))
-            .max_by_key(|u| worth(u))
-            .map(|u| (u.x, u.z))
+        let mut best: Option<(i32, &Unit)> = None;
+        for &u in known.iter().filter(|u| aimed_at(u)) {
+            let here = (worth(megatile(u)), threat(u));
+            let better = best.is_none_or(|(tile_worth, at)| {
+                here.0 > tile_worth
+                    || (here.0 == tile_worth && megatile(at) == megatile(u) && here.1 > threat(at))
+            });
+            if better {
+                best = Some((here.0, u));
+            }
+        }
+        best.map(|(_, u)| (u.x, u.z))
     }
 
     /// Each opponent keeps its buildings busy with what it can pay for: once a building is
@@ -4099,10 +4216,13 @@ impl Game {
                 self.announce(Speech::UnitReady);
             } else if !self.teams.is_played(self.units[new].owner) {
                 let owner = self.units[new].owner;
-                let rally = self
-                    .strategies
-                    .get(owner - 1)
-                    .and_then(|plan| plan.rally(&self.units, &self.teams));
+                let rally = match self.original_ais.get(owner - 1) {
+                    Some(ai) => ai.home(),
+                    None => self
+                        .strategies
+                        .get(owner - 1)
+                        .and_then(|plan| plan.rally(&self.units, &self.teams)),
+                };
                 let point =
                     rally.unwrap_or_else(|| terrain.random_point(&mut self.opponent_random));
                 units::send_to_spot(&mut self.units, new, point, terrain);
@@ -4480,6 +4600,18 @@ impl Game {
 
     pub fn tab_enabled(&self, tab: BuildTab) -> bool {
         !self.menu(tab).is_empty()
+    }
+
+    /// Turns the build bar to a tab with something on it once the one it shows has nothing:
+    /// the first of them, so the only one there is at once.
+    fn follow_build_tabs(&mut self) {
+        const TABS: [BuildTab; 3] = [BuildTab::Infantry, BuildTab::Vehicles, BuildTab::Buildings];
+        if self.tab_enabled(self.build_tab) {
+            return;
+        }
+        if let Some(tab) = TABS.into_iter().find(|&tab| self.tab_enabled(tab)) {
+            self.build_tab = tab;
+        }
     }
 
     /// Whether each unit is deployed, and how far along an MCV is with it.
@@ -4907,6 +5039,17 @@ impl Game {
         })
     }
 
+    /// What the tip says under a unit's name: that it is a replica, to its own side only
+    /// (0x4bd701).
+    pub fn tip_note(&self) -> Option<&'static str> {
+        if !self.cursor_on_battlefield() || self.selection_anchor.is_some() {
+            return None;
+        }
+        self.unit_near_cursor(|_| true)
+            .filter(|&(i, _)| self.units[i].is_replica() && self.units[i].owner == self.player)
+            .map(|_| "Replica")
+    }
+
     /// With Control held, what a click would make the selected units fire on: anyone they
     /// are able to under the cursor, or else the ground there.
     fn forced_order_under_cursor(&self) -> Option<AttackOrder> {
@@ -4919,7 +5062,6 @@ impl Game {
                 s.can_fire_on(u)
                     || s.can_attack_when_told(u, &self.teams)
                     || s.can_tend(u, &self.teams)
-                    || s.can_project(u)
             })
         };
         if let Some((unit, _)) = self.unit_near_cursor(able) {
@@ -4941,7 +5083,6 @@ impl Game {
             let armed = |s: &&Unit| {
                 s.can_attack_when_told(u, &self.teams)
                     || s.can_bomb(u, &self.teams)
-                    || s.can_project(u)
                     || (self.control_held && s.can_fire_on(u))
             };
             if selected.iter().any(|s| s.can_go_into(u, &self.teams)) {
@@ -4967,6 +5108,11 @@ impl Game {
             && self.unit_under_cursor().is_none()
         {
             return CursorLook::CantMove;
+        }
+        match self.projectable_under_cursor() {
+            Some((_, true)) => return CursorLook::Attack,
+            Some((_, false)) => return CursorLook::CantAttack,
+            None => {}
         }
         match self.forced_order_under_cursor() {
             Some(AttackOrder::Place(_)) => CursorLook::Attack,
@@ -5352,6 +5498,12 @@ impl Game {
             }
         } else if self.selection_is_held() && self.unit_under_cursor().is_none() {
             // A yard putting itself together or folding up is told nothing meanwhile.
+        } else if let Some((copied, has_room)) = self.projectable_under_cursor().filter(|_| !adding)
+        {
+            if has_room {
+                self.order(Order::Attack(self.chosen(), self.units[copied].id));
+                self.answer(Said::Attacking);
+            }
         } else if let Some(order) = self.forced_order_under_cursor() {
             self.order(match order {
                 AttackOrder::Unit(unit) => Order::ForceAttack(self.chosen(), self.units[unit].id),
@@ -5549,6 +5701,18 @@ impl Game {
             strategy.terms = units::BuildTerms::for_computer(self.skirmish.difficulty);
         }
         strategy
+    }
+
+    /// GAME.EXE's own computer for running an opponent: by the AI settings of its house, the
+    /// map's territory and the battle's tech level, building as ours would.
+    fn new_original_ai(&self, owner: usize) -> OriginalAi {
+        let settings = original_ai::Settings::new(
+            original_ai::data(),
+            self.faction_of(owner),
+            maps::tag(self.battle_map).as_deref(),
+            self.tech(),
+        );
+        OriginalAi::new(owner, settings, self.new_strategy(owner).terms)
     }
 
     fn colour_of(&self, (role, house): (Role, Faction), side: TeamColor) -> TeamColor {
@@ -5759,7 +5923,9 @@ impl Game {
         units::join_walls(&mut self.units);
         let terrain = battlefield::terrain(self.battle_map);
         for (building, side) in survivors {
-            let role = Role::survivor(building.house);
+            let Some(role) = building.role.survivor(building.house) else {
+                continue;
+            };
             for _ in 0..building.role.infantry_when_gone(building.house) {
                 let id = self.next_unit_id;
                 let placed = units::put(
@@ -6172,7 +6338,8 @@ impl Game {
                 let near = kept.first().map(|kept| kept.at);
                 let start = terrain.player_start(from);
                 self.side_starts = [start, terrain.computer_start(near), start.map(beside)];
-                self.add_starting_forces(tech, &[house, enemy, house], &kept);
+                let sides = [(0, house), (1, enemy), (SECOND_PLAYER, house)];
+                self.add_starting_forces(tech, &sides, &kept);
                 let tech = (tech + 1).min(MOST_TECH);
                 let from = reinforced_from.unwrap_or_default();
                 let from = [&from[0], &from[1], &from[0]];
@@ -6182,6 +6349,9 @@ impl Game {
                     .take(self.money.len())
                     .map(|(&h, from)| Reinforcements::new(h, tech, from, &mut self.opponent_random))
                     .collect();
+            } else {
+                let forces: Vec<_> = given_forces(mission).iter().map(|&o| (o, house)).collect();
+                self.add_starting_forces(tech, &forces, &kept);
             }
             self.run_first_script(lines);
             // Put back after the script's first run, so as not to stand where it builds.
@@ -6189,16 +6359,22 @@ impl Game {
         }
     }
 
-    /// What GAME.EXE gives the player's side and the enemy's in a territory's battle, whether
-    /// the player attacks or defends, before its script first runs (its CreateGame and
+    /// What GAME.EXE gives each of these owners, of these houses, in a battle of the campaign,
+    /// whether the player attacks or defends, before its script first runs (its CreateGame and
     /// AddStartingUnitsToWorld): the player an MCV, and the enemy a construction yard, built,
     /// unless it has one of those `kept` for it (0x42e9b0); and each units of its house up to
     /// its tech level, one above the campaign's, worth the rules' `UnitValueAttacker` for the
     /// player and `UnitValueDefender` for the enemy, put down a little apart.
-    fn add_starting_forces(&mut self, tech: u32, houses: &[Faction], kept: &[campaign::Kept]) {
+    fn add_starting_forces(
+        &mut self,
+        tech: u32,
+        sides: &[(usize, Faction)],
+        kept: &[campaign::Kept],
+    ) {
         let has_yard = kept.iter().any(|kept| kept.role == Role::Mcv);
         let terrain = battlefield::terrain(self.battle_map);
-        for (owner, &house) in houses.iter().enumerate().take(self.money.len()) {
+        let fought_by = self.money.len();
+        for &(owner, house) in sides.iter().filter(|&&(owner, _)| owner < fought_by) {
             let player = self.teams.is_played(owner);
             let color = self
                 .stats_rows()
@@ -6641,6 +6817,7 @@ impl Game {
         self.battle_time = 0.0;
         self.battles_begun += 1;
         self.build_tab = BuildTab::Infantry;
+        self.build_pages = [0; 5];
         self.money = if skirmish {
             vec![self.skirmish.money; 1 + self.skirmish.ai_players as usize]
         } else {
@@ -6691,6 +6868,12 @@ impl Game {
         self.strategies = (1..colors.len())
             .map(|owner| self.new_strategy(owner))
             .collect();
+        self.original_ais = match self.settings.original_opponent {
+            true => (1..colors.len())
+                .map(|owner| self.new_original_ai(owner))
+                .collect(),
+            false => Vec::new(),
+        };
         self.combat = Combat::default();
         self.worms = units::Worms::new(map as u32 * 2 + 5);
         self.aiming_strike = false;
@@ -6831,6 +7014,17 @@ impl Game {
         self.screen_elapsed
     }
 
+    /// How far a build tab's symbol has turned: the shown tab's since it was shown, the
+    /// others' none.
+    pub fn tab_turned(&self, tab: BuildTab) -> f32 {
+        let (shown, since) = self.tab_shown;
+        if tab == shown && tab == self.build_tab {
+            (self.screen_elapsed - since).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
     pub fn slider_value(&self, id: SliderId) -> i32 {
         match id {
             SliderId::GameSpeed => self.settings.game_speed,
@@ -6893,6 +7087,7 @@ impl Game {
             Toggle::LivingWorld => self.skirmish.living_world,
             Toggle::Crates => self.skirmish.crates,
             Toggle::FogOfWar => self.skirmish.fog_of_war,
+            Toggle::OriginalOpponent => self.settings.original_opponent,
         }
     }
 
@@ -6905,6 +7100,7 @@ impl Game {
             Toggle::LivingWorld => &mut self.skirmish.living_world,
             Toggle::Crates => &mut self.skirmish.crates,
             Toggle::FogOfWar => &mut self.skirmish.fog_of_war,
+            Toggle::OriginalOpponent => &mut self.settings.original_opponent,
         };
         *field = !*field;
     }
@@ -7174,6 +7370,18 @@ impl Game {
             .filter(|&set| set)
             .count();
         format!("{set} put at rank {rank}")
+    }
+
+    /// The credits: as GAME.EXE's credits screen has its `CreditsManager` play the movie
+    /// called `Credits` (0x55ade0), that movie, back to where they were asked for after it;
+    /// without it, the credits screen's own scene.
+    fn show_credits(&mut self) {
+        const CREDITS: &str = "Credits";
+        if campaign::movie_files().contains(&CREDITS) {
+            self.play_movie(CREDITS);
+        } else {
+            self.set_screen(Screen::Credits);
+        }
     }
 
     /// The sneak peek: the movie `Movies.txt` calls `SneakPeek`, a trailer of Red Alert 2:
@@ -8269,7 +8477,12 @@ impl Game {
         for eye in units::release_eyes(&mut self.units, terrain, &mut self.next_unit_id) {
             self.combat.drop_bombs(&eye, terrain);
         }
-        units::project_replicas(&mut self.units, terrain, &mut self.next_unit_id);
+        units::project_replicas(
+            &mut self.units,
+            terrain,
+            &self.teams,
+            &mut self.next_unit_id,
+        );
         units::hatch_leeches(&mut self.units, terrain, &mut self.next_unit_id);
         // A thumper's worm shows its sign before it comes.
         for unit in &mut self.units {
@@ -8311,7 +8524,9 @@ impl Game {
             let opponents_play = self.battle_kind != BattleKind::Tutorial || self.script.is_none();
             self.charge_superweapons(dt, opponents_play);
             if self.outcome.is_none() || is_shared {
-                if opponents_play {
+                if opponents_play && !self.original_ais.is_empty() {
+                    self.run_original_ais(terrain, dt);
+                } else if opponents_play {
                     self.run_opponents();
                     let run: Vec<bool> = (0..=self.strategies.len())
                         .map(|owner| self.ai_runs(owner))
@@ -8343,9 +8558,37 @@ impl Game {
                 self.retreat_armed = (self.retreat_armed - dt).max(0.0);
                 self.work_on_making(dt);
                 self.work_on_upgrades(dt);
-                self.for_each_person(|game| game.work_on_site(dt));
+                self.for_each_person(|game| {
+                    game.work_on_site(dt);
+                    game.follow_build_tabs();
+                });
                 self.deliver_harvesters(dt);
                 self.drop_crates(dt);
+            }
+        }
+    }
+
+    /// Has GAME.EXE's own computer play each side it runs.
+    fn run_original_ais(&mut self, terrain: &battlefield::Terrain, dt: f32) {
+        let held = self.on_script_orders();
+        for i in 0..self.original_ais.len() {
+            let owner = i + 1;
+            if !self.ai_runs(owner) {
+                continue;
+            }
+            let built = self.original_ais[i].play(
+                &mut self.units,
+                terrain,
+                &self.teams,
+                &mut self.money[owner],
+                &held,
+                dt,
+                self.next_unit_id,
+            );
+            if let Some(building) = built {
+                self.script_constructed.push(building.id);
+                self.units.push(building);
+                self.next_unit_id += 1;
             }
         }
     }
@@ -8366,6 +8609,9 @@ impl Game {
 
     pub fn update(&mut self, dt: f32) {
         self.menu_seconds += dt;
+        if self.tab_shown.0 != self.build_tab {
+            self.tab_shown = (self.build_tab, self.screen_elapsed);
+        }
         self.screen_elapsed += dt;
         self.service_network();
         if self.is_shared() {
@@ -8880,7 +9126,7 @@ impl Game {
             Action::Back => self.go_back(),
             Action::Exit => self.quit = true,
             Action::Tab(Tab::SneakPeek) => self.show_sneak_peek(),
-            Action::Tab(Tab::Credits) => self.set_screen(Screen::Credits),
+            Action::Tab(Tab::Credits) => self.show_credits(),
             Action::Tab(tab) => self.tab = tab,
             Action::Toggle(toggle) => self.flip(toggle),
             Action::Tutorial => self.start_tutorial(),
@@ -8997,6 +9243,7 @@ impl Game {
             Action::BuildTab(tab) if self.tab_enabled(tab) => self.build_tab = tab,
             Action::BuildTab(_) => {}
             Action::BuildCell(cell) => self.activate_build_cell(cell),
+            Action::BuildPage(next) => self.turn_build_page(next),
             Action::HudWide(UPGRADE_BUTTON) if self.tab_enabled(BuildTab::Upgrades) => {
                 self.build_tab = BuildTab::Upgrades;
             }
@@ -9165,6 +9412,18 @@ fn player_start(terrain: &battlefield::Terrain, mission: Mission) -> Option<(f32
     match mission {
         Mission::Start => None,
         _ => terrain.player_start(None),
+    }
+}
+
+/// Who is given starting forces in a battle past the territories, besides what its script
+/// puts down, as GAME.EXE has it by the campaign's phase (0x495fc0): never the computer.
+fn given_forces(mission: Mission) -> &'static [usize] {
+    match mission {
+        Mission::Homeworld(_) | Mission::Final | Mission::CivilWar(Side::Copec) => {
+            &[0, SECOND_PLAYER]
+        }
+        Mission::CivilWar(Side::Gunseng) => &[0],
+        _ => &[],
     }
 }
 
@@ -9340,7 +9599,7 @@ battle_state! {
         script_side_of, script_owners, script_hunting, script_chickens, script_shufflers, script_entering, script_frigates, script_threats, script_constructed, script_delivered, script_timer, script_building, script_attacks, script_leaving, script_ai,
         script_ordered, script_teams, script_tips, script_colors, radar_given, radar_alert,
         player, here, commanders, frigate, worms, mission_lines, units, carried, following, site, site_house,
-        opponent_random, placing_facing, wall_plan, start_random, home, strategies, combat,
+        opponent_random, placing_facing, wall_plan, start_random, home, strategies, original_ais, combat,
         routes, market, health_seen, was_short_of_power, constructing_seen, retreat_armed,
         recharges, control_groups, next_unit_id, build_tab, money, refineries_served,
         short_of_harvesters, crates, crate_wait, crate_random, chat, reported_defeated, fog,
@@ -9348,7 +9607,7 @@ battle_state! {
     ],
     not: [
         seats, session, relay, own_setup, search, picked_game, lobby_notice, turn_seconds,
-        turn_steps, steps, standing, script_camera, files_read, screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
+        turn_steps, steps, standing, script_camera, tab_shown, build_pages, files_read, screen, width, height, mouse, pressed, quit, tab, settings, dragging, confirming,
         cut_buildings, console, name_focused, dropdown_open, map_folder, map_scroll, color_open, focused,
         key_paused, stats_open, minimap_dragging, pip, ui_sounds, reply, last_pick, placing_press, wall_start,
         aiming_strike, click_mode, speeches, last_said, selection_anchor, press_point,
@@ -9919,7 +10178,7 @@ mod tests {
             .iter()
             .map(|b| b.label)
             .collect();
-        assert_eq!(boxes, ["Tool Tips", "Target Lines"]);
+        assert_eq!(boxes, ["Tool Tips", "Target Lines", "Original Computer"]);
         assert!(checkboxes(Tab::Sound, W, H).is_empty());
         for tab in [
             Tab::MultiplayerInfo,
@@ -10025,17 +10284,18 @@ mod tests {
     }
 
     #[test]
-    fn credits_tab_opens_a_screen_that_returns_to_options() {
+    fn credits_tab_plays_the_credits_movie_then_returns_to_options() {
         let mut game = in_options();
         click(&mut game, Action::Tab(Tab::Sound));
         click(&mut game, Action::Tab(Tab::Credits));
-        assert_eq!(game.screen, Screen::Credits);
-        click(&mut game, Action::Back);
+        assert_eq!(game.interlude_movie(), Some("Credits"));
+        game.handle(Event::KeyDown(Key::Escape));
         assert_eq!(game.screen, Screen::Options);
         assert_eq!(game.tab, Tab::Sound, "the previous tab is still selected");
 
-        click(&mut game, Action::Tab(Tab::Credits));
-        game.handle(Event::KeyDown(Key::Escape));
+        // The credits screen's own way back, when there is no movie.
+        game.set_screen(Screen::Credits);
+        click(&mut game, Action::Back);
         assert_eq!(game.screen, Screen::Options);
     }
 
@@ -10244,8 +10504,8 @@ mod tests {
         );
 
         click(&mut game, Action::Tab(Tab::Credits));
-        assert_eq!(game.screen, Screen::Credits);
-        click(&mut game, Action::Back);
+        assert_eq!(game.interlude_movie(), Some("Credits"));
+        game.handle(Event::KeyDown(Key::Escape));
         assert_eq!(game.screen, Screen::Options);
 
         let s = slider(&game, SliderId::ScrollRate);
@@ -11081,6 +11341,26 @@ mod tests {
     }
 
     #[test]
+    fn what_a_script_gives_the_enemy_joins_its_army_while_its_computer_runs() {
+        use mission::Battle;
+        let mut game = in_battle();
+        let enemy = mission::SOMEONE_SIDE;
+        let (x, z) = game.home;
+        let given = game.place(enemy, 2, (x + 1500.0, z + 1500.0), 0).unwrap();
+        let owner = game.side_owner(enemy).unwrap().0;
+        game.script = Some(Script::new(&[]));
+        assert!(!game.ai_runs(owner));
+        assert_eq!(
+            game.on_script_orders(),
+            [given],
+            "waits while nobody runs it"
+        );
+        game.script = None;
+        assert!(game.ai_runs(owner));
+        assert!(game.on_script_orders().is_empty(), "joins the army");
+    }
+
+    #[test]
     fn a_team_a_script_sends_keeps_abreast_and_is_let_go_once_there() {
         use mission::Battle;
         let mut game = in_battle();
@@ -11296,6 +11576,34 @@ mod tests {
     }
 
     #[test]
+    fn a_side_of_the_players_friends_told_to_be_aggressive_goes_after_its_own_enemies() {
+        use mission::Battle;
+        let mut game = in_battle();
+        let (fremen, foe) = (game.new_side(), game.new_side());
+        game.relate(fremen, 0, units::Stance::Friend);
+        game.relate(0, fremen, units::Stance::Friend);
+        at_war(&mut game, fremen, foe);
+        let (x, z) = game.home;
+        let (fx, fz) = (x + 3000.0, z + 3000.0);
+        let hunting = game.bring(fremen, 2, (fx, fz));
+        let unit = game
+            .units
+            .iter_mut()
+            .find(|u| Some(u.id) == hunting)
+            .unwrap();
+        units::turn_into(unit, Role::HkAssault);
+        let hunted = game.bring(foe, 2, (fx + 600.0, fz));
+        game.bring(0, 2, (fx - 200.0, fz));
+        game.hunt(fremen);
+        let unit = game.units.iter().find(|u| Some(u.id) == hunting).unwrap();
+        assert_eq!(
+            unit.target,
+            Some(units::Target::Unit(hunted.unwrap())),
+            "its enemy's, not its friend the player's"
+        );
+    }
+
+    #[test]
     fn a_thing_detonated_is_gone_in_an_explosion() {
         use mission::Battle;
         let mut game = in_battle();
@@ -11466,10 +11774,44 @@ mod tests {
         assert_eq!(game.combat.ruins[0].unit.role, Role::Refinery);
         let out: Vec<&Unit> = game.units[before - 1..]
             .iter()
-            .filter(|u| u.owner == 1 && u.role == Role::survivor(house))
+            .filter(|u| u.owner == 1 && Some(u.role) == Role::Refinery.survivor(house))
             .collect();
         assert_eq!(out.len(), 3, "its NumInfantryWhenGone");
         assert!(out.iter().all(|u| (u.x - at.0).hypot(u.z - at.2) < 300.0));
+    }
+
+    #[test]
+    fn a_minor_houses_building_lets_out_its_own_soldiers() {
+        for (building, soldier, count) in [
+            ("TLTurret", Some("TLContaminator"), 1),
+            ("TLFleshVat", Some("TLContaminator"), 2),
+            ("IMBarracks", Some("IMSardaukar"), 2),
+            ("FRCamp", Some("FRFremen"), 2),
+            ("IXRefinery", Some("IXSlave"), 3),
+            ("IXWindtrap", Some("IXSlave"), 1),
+            ("GUMegaCannon", None, 0),
+        ] {
+            let role = |name| Role::named(name).unwrap().0;
+            let mut game = in_battle();
+            let at = opponents_building(&mut game, role(building));
+            game.units[at].alive = false;
+            let before: Vec<u32> = game.units.iter().map(|u| u.id).collect();
+            game.update(0.01);
+            let out: Vec<Role> = game
+                .units
+                .iter()
+                .filter(|u| !before.contains(&u.id))
+                .map(|u| u.role)
+                .collect();
+            assert_eq!(
+                out,
+                vec![soldier.map(role); count]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>(),
+                "{building}"
+            );
+        }
     }
 
     #[test]
@@ -11725,6 +12067,40 @@ mod tests {
     }
 
     #[test]
+    fn the_last_battles_give_the_player_an_mcv_and_units_the_computer_none() {
+        let mut fought = 0;
+        for house in [Faction::Atreides, Faction::Harkonnen, Faction::Ordos] {
+            for (mission, given) in [
+                (Mission::Start, false),
+                (Mission::Heighliner, false),
+                (Mission::HomeDefence, false),
+                (Mission::Homeworld(Faction::Atreides), true),
+                (Mission::Homeworld(Faction::Harkonnen), true),
+                (Mission::Homeworld(Faction::Ordos), true),
+                (Mission::CivilWar(Side::Copec), true),
+                (Mission::CivilWar(Side::Gunseng), true),
+                (Mission::Final, true),
+            ] {
+                assert_eq!(!given_forces(mission).is_empty(), given, "{mission:?}");
+                assert!(!given_forces(mission).contains(&1), "{mission:?}");
+                if !given || campaign::battle_script(house, mission).is_none() {
+                    continue;
+                }
+                let mut game = Game::new(1280.0, 800.0);
+                game.campaign = Some(Campaign::new(house, 1));
+                game.fight(mission);
+                let mcvs = game
+                    .units
+                    .iter()
+                    .filter(|u| u.owner == 0 && u.role == Role::Mcv && !u.deployed);
+                assert_eq!(mcvs.count(), 1, "{house:?} {mission:?}");
+                fought += 1;
+            }
+        }
+        assert!(fought > 0, "a script of these to fight by");
+    }
+
+    #[test]
     fn past_the_territories_the_player_comes_in_at_the_maps_first_entrance() {
         let map = battlefield::Terrain::blank(64, 64)
             .with_entrance(6, (100.0, 0.0))
@@ -11750,7 +12126,8 @@ mod tests {
         let (player, enemy) = ((900.0, 3000.0), (3000.0, 900.0));
         game.side_starts = [Some(player), Some(enemy), None];
         game.units.clear();
-        game.add_starting_forces(1, &[Faction::Ordos, Faction::Harkonnen], &[]);
+        let sides = [(0, Faction::Ordos), (1, Faction::Harkonnen)];
+        game.add_starting_forces(1, &sides, &[]);
         let near = |(x, z): (f32, f32), u: &Unit| (u.x - x).hypot(u.z - z) < 600.0;
         let mcv = game.units.iter().find(|u| u.role == Role::Mcv).unwrap();
         assert!(near(player, mcv), "the MCV at the player's start");
@@ -12891,6 +13268,8 @@ mod tests {
         click_widget(&mut game, Action::StartBattle);
         game.update(LOADING_SECONDS);
         game.skirmish.crates = false;
+        // The most it had at once: what it put up may be shot down again by the end.
+        let (mut refineries, mut harvesters) = (0, 0);
         for _ in 0..180 * 10 {
             game.update(0.1);
             assert!(
@@ -12898,18 +13277,17 @@ mod tests {
                 "{:?}",
                 game.money
             );
+            let theirs = |role: Role| {
+                game.units
+                    .iter()
+                    .filter(|u| u.owner == 1 && u.role == role)
+                    .count()
+            };
+            refineries = refineries.max(theirs(Role::Refinery));
+            harvesters = harvesters.max(theirs(Role::Harvester));
         }
-        let theirs = |role: Role| {
-            game.units
-                .iter()
-                .filter(|u| u.owner == 1 && u.role == role)
-                .count()
-        };
-        assert!(theirs(Role::Refinery) >= 1);
-        assert!(
-            theirs(Role::Harvester) >= 2,
-            "the one it brought and one made"
-        );
+        assert!(refineries >= 1);
+        assert!(harvesters >= 2, "the one it brought and one made");
         assert!(game.money[1] < DEFAULT_BATTLE_MONEY, "it spends");
     }
 
@@ -13210,6 +13588,7 @@ mod tests {
     #[test]
     fn the_computers_death_hand_waits_for_a_building_to_aim_at() {
         let mut game = in_battle();
+        game.battle_time = 200.0;
         let enemy = game.units.iter().position(|u| u.owner == 1).unwrap();
         let mut palace = game.units[enemy];
         palace.role = Role::Palace(Faction::Harkonnen);
@@ -13238,12 +13617,21 @@ mod tests {
             "no building of its enemies' to aim at"
         );
 
-        let mut yard = *game.units.iter().find(|u| u.owner == 0).unwrap();
-        yard.role = Role::Windtrap;
-        yard.kind = UnitKind::Building;
-        yard.id = game.next_unit_id;
+        let mut built = *game.units.iter().find(|u| u.owner == 0).unwrap();
+        built.role = Role::Windtrap;
+        built.kind = UnitKind::Building;
+        built.id = game.next_unit_id;
         game.next_unit_id += 1;
-        game.units.push(yard);
+        game.units.push(built);
+        game.update(0.05);
+        assert!(
+            game.combat.launches.is_empty(),
+            "a windtrap, which the rules give no threat, is no target"
+        );
+
+        let turret = game.units.len() - 1;
+        game.units[turret].role = Role::HkGunTurret;
+        game.units[turret].kind = UnitKind::Tower;
         game.update(0.05);
         assert_eq!(game.combat.launches.len(), 1, "it fires once there is one");
         let to = game.combat.launches[0].to;
@@ -13252,6 +13640,71 @@ mod tests {
                 .iter()
                 .any(|&(x, z)| (x - to.0).hypot(z - to.2) < 1.0),
             "at the building"
+        );
+    }
+
+    /// A battle with only the computer's palace and a soldier of the player's there.
+    fn hawk_strike_against(at: (f32, f32)) -> Game {
+        let mut game = in_battle();
+        let mut palace = *game.units.iter().find(|u| u.owner == 1).unwrap();
+        palace.role = Role::Palace(Faction::Atreides);
+        palace.kind = UnitKind::Building;
+        let mut soldier = palace;
+        soldier.owner = 0;
+        soldier.role = Role::HkTrooper;
+        soldier.house = Faction::Harkonnen;
+        soldier.kind = UnitKind::Infantry;
+        (soldier.x, soldier.z) = at;
+        soldier.id += 1;
+        game.units = vec![palace, soldier];
+        game
+    }
+
+    #[test]
+    fn the_computer_knows_only_what_it_sees_until_it_sees_into_the_shroud() {
+        let near_or_far = |away: f32, time: f32| {
+            let palace = hawk_strike_against((0.0, 0.0)).units[0];
+            let mut game = hawk_strike_against((palace.x + away, palace.z));
+            game.battle_time = time;
+            game.superweapon_target(1, Superweapon::AtHawkWeapon)
+        };
+        let far = 60.0 * battlefield::CELL_SIDE;
+        assert_eq!(near_or_far(far, 119.0), None, "unseen at first");
+        assert!(
+            near_or_far(2.0 * battlefield::CELL_SIDE, 119.0).is_some(),
+            "seen"
+        );
+        assert!(
+            near_or_far(far, 120.0).is_some(),
+            "known after 3000 updates"
+        );
+    }
+
+    #[test]
+    fn the_computers_superweapon_strikes_the_megatile_of_most_threat() {
+        let mut game = hawk_strike_against((100.0, 100.0));
+        game.battle_time = 200.0;
+        let lone = game.units[1];
+        let mut add = |role: Role, x: f32| {
+            let mut unit = lone;
+            unit.role = role;
+            unit.x = x;
+            unit.id = game.next_unit_id;
+            game.next_unit_id += 1;
+            game.units.push(unit);
+        };
+        let block = 8.0 * battlefield::CELL_SIDE;
+        // A trooper (40) and a scout (none) in one megatile, two troopers in the next.
+        add(Role::Scout, 110.0);
+        add(Role::HkTrooper, block + 10.0);
+        add(Role::HkAssault, block + 20.0);
+        let at = game
+            .superweapon_target(1, Superweapon::AtHawkWeapon)
+            .unwrap();
+        assert_eq!(
+            at,
+            (block + 20.0, 100.0),
+            "the assault tank, of most threat there"
         );
     }
 
@@ -13267,8 +13720,10 @@ mod tests {
         click_at(&mut game, W / 2.0, H / 2.0);
         assert_eq!(game.take_speeches(), [Speech::SuperweaponLaunched(weapon)]);
 
-        // The opponent's palace, charged: it fires at once at the player's things.
+        // The opponent's palace, charged: it fires at once at the player's things, all
+        // known to it this far into the battle.
         let mut game = in_battle();
+        game.battle_time = 200.0;
         let enemy = game.units.iter().position(|u| u.owner == 1).unwrap();
         let mut palace = game.units[enemy];
         palace.role = Role::Palace(Faction::Ordos);
@@ -13694,6 +14149,29 @@ mod tests {
         click(&mut game, Action::SinglePlayer);
         click(&mut game, Action::Tutorial);
         assert_eq!(game.build_tab, BuildTab::Infantry);
+    }
+
+    #[test]
+    fn the_build_bar_turns_to_the_only_tab_with_something_on_it() {
+        let mut game = in_battle();
+        let player = game.player;
+        game.units
+            .retain(|u| u.owner != player || u.role == Role::Mcv);
+        assert!(game.tab_enabled(BuildTab::Buildings));
+        assert!(!game.tab_enabled(BuildTab::Infantry));
+        game.update(0.04);
+        assert_eq!(game.build_tab, BuildTab::Buildings);
+    }
+
+    #[test]
+    fn only_the_shown_tabs_symbol_turns_from_when_it_was_shown() {
+        let mut game = in_battle();
+        game.update(1.0);
+        click_hud(&mut game, Action::BuildTab(BuildTab::Vehicles));
+        game.update(0.5);
+        let turned = game.tab_turned(BuildTab::Vehicles);
+        assert!(turned > 0.0 && turned <= 0.5, "{turned}");
+        assert_eq!(game.tab_turned(BuildTab::Infantry), 0.0);
     }
 
     #[test]
@@ -15423,6 +15901,42 @@ mod tests {
     }
 
     #[test]
+    fn a_build_menu_past_its_cells_pages_on_with_its_arrows_each_tab_keeping_its_page() {
+        let mut game = in_battle();
+        let theirs = game
+            .units
+            .iter()
+            .position(|u| u.role == Role::Factory && u.owner != 0)
+            .unwrap();
+        game.units[theirs].house = Faction::Harkonnen;
+        game.units[theirs].owner = 0;
+        click_hud(&mut game, Action::BuildTab(BuildTab::Vehicles));
+        let menu = game.menu(BuildTab::Vehicles);
+        assert!(menu.len() > hud::GRID_CELLS, "{}", menu.len());
+        assert_eq!(game.build_pages_beside(BuildTab::Vehicles), (true, false));
+        click_hud(&mut game, Action::BuildPage(false));
+        assert_eq!(
+            game.build_page(BuildTab::Vehicles),
+            0,
+            "no page before the first"
+        );
+        click_hud(&mut game, Action::BuildPage(true));
+        assert_eq!(game.build_page(BuildTab::Vehicles), 1);
+        assert_eq!(
+            game.build_entry(BuildTab::Vehicles, 0),
+            Some(menu[hud::GRID_CELLS])
+        );
+        assert_eq!(game.build_pages_beside(BuildTab::Vehicles), (false, true));
+        click_hud(&mut game, Action::BuildTab(BuildTab::Infantry));
+        assert_eq!(game.build_page(BuildTab::Infantry), 0);
+        click_hud(&mut game, Action::BuildTab(BuildTab::Vehicles));
+        assert_eq!(game.build_page(BuildTab::Vehicles), 1, "it keeps its page");
+        // Once it no longer fills a second page, it shows its first.
+        game.units[theirs].alive = false;
+        assert_eq!(game.build_page(BuildTab::Vehicles), 0);
+    }
+
+    #[test]
     fn taking_another_houses_factory_offers_what_that_house_makes_its_mcv_among_them() {
         let mut game = in_battle();
         assert_eq!(game.faction_of(0), Faction::Atreides);
@@ -17131,12 +17645,13 @@ mod tests {
             (unit.x - game.camera.x).hypot(unit.z - game.camera.z) < 0.4525
         };
         assert!(close(&game), "at once");
-        let start = game.camera.x;
+        let start = (game.camera.x, game.camera.z);
         for _ in 0..20 {
             game.update(0.05);
             assert!(close(&game));
         }
-        assert!(game.camera.x > start, "it went along");
+        let gone = (game.camera.x - start.0).hypot(game.camera.z - start.1);
+        assert!(gone > 0.4525, "it went along");
 
         game.handle(Event::KeyDown(Key::Char('f')));
         assert_eq!(game.following, None, "released");
@@ -21063,6 +21578,38 @@ mod tests {
     }
 
     #[test]
+    fn the_upgrades_menu_upgrades_and_shows_the_house_of_the_building_it_upgrades() {
+        let mut game = in_battle();
+        assert_eq!(game.faction_of(0), Faction::Atreides);
+        let factory = |game: &Game| {
+            game.units
+                .iter()
+                .position(|u| u.owner == 0 && u.role == Role::Factory)
+                .unwrap()
+        };
+        let own = factory(&game);
+        game.units[own].upgrades = 1;
+        assert_eq!(
+            game.upgrade_house(Role::Factory),
+            Faction::Atreides,
+            "none to upgrade"
+        );
+        // A Harkonnen factory taken, not yet upgraded, is the one the menu upgrades.
+        let theirs = game
+            .units
+            .iter()
+            .position(|u| u.role == Role::Factory && u.owner != 0)
+            .unwrap();
+        game.units[theirs].owner = 0;
+        game.units[theirs].house = Faction::Harkonnen;
+        game.units[theirs].upgrades = 0;
+        assert_eq!(game.upgrade_house(Role::Factory), Faction::Harkonnen);
+        assert!(units::start_upgrade(&mut game.units, 0, Role::Factory));
+        assert!(game.units[theirs].upgrading.is_some());
+        assert_eq!(game.upgrade_house(Role::Factory), Faction::Harkonnen);
+    }
+
+    #[test]
     fn buildings_are_upgraded_from_the_upgrades_tab_and_what_needs_it_waits_for_it() {
         let mut game = in_battle();
         // Nothing left to upgrade on a base upgraded all the way.
@@ -21595,13 +22142,13 @@ mod tests {
         (projector.role, projector.id, projector.selected) = (Role::IxProjector, 900, true);
         projector.x += 8.0 * battlefield::CELL_SIDE;
         units::switch_deployed(&mut projector);
-        // Nothing else where the replica is to stand, 4 tiles ahead of the projector.
+        // Nothing else where the replica is to come up and go on to.
         let spot = (projector.x, projector.z + 4.0 * battlefield::CELL_SIDE);
         game.units
             .retain(|u| u.id == tank.id || (u.x - spot.0).hypot(u.z - spot.1) > 300.0);
         game.units.push(projector);
         let at = game.units.iter().position(|u| u.id == tank.id).unwrap();
-        units::order_force_attack(&mut game.units, at, &game.teams);
+        units::order_attack(&mut game.units, at, &game.teams);
         game.combat.noises.clear();
         game.advance_world(0.04);
         let replica = game
@@ -21618,6 +22165,59 @@ mod tests {
             count - 1,
             "gone, and nothing in its place"
         );
+    }
+
+    #[test]
+    fn pointing_a_deployed_projector_at_a_friend_offers_to_copy_it_and_a_click_does() {
+        let mut game = in_battle();
+        game.fog = None;
+        let tank = game
+            .units
+            .iter()
+            .position(|u| u.owner == 0 && u.kind == UnitKind::Vehicle);
+        let mut tank = game.units[tank.unwrap()];
+        tank.selected = false;
+        let mut projector = tank;
+        (projector.role, projector.id, projector.selected) = (Role::IxProjector, 900, true);
+        projector.x += 8.0 * battlefield::CELL_SIDE;
+        units::switch_deployed(&mut projector);
+        game.units = vec![tank, projector];
+        let (x, y) = game
+            .view()
+            .project(tank.x, tank.pick_height(), tank.z)
+            .unwrap();
+        game.handle(Event::MouseMove(x, y));
+        assert_eq!(game.cursor_look(), CursorLook::Attack);
+        assert_eq!(game.tip_note(), None);
+
+        game.handle(Event::Control(true));
+        assert_eq!(game.projectable_under_cursor(), None, "with Control");
+        game.handle(Event::Control(false));
+
+        // Something in the way: the cursor says it cannot, and a click does nothing.
+        let mut blocker = tank;
+        (blocker.id, blocker.owner) = (901, 1);
+        (blocker.x, blocker.z) = (projector.x, projector.z + 3.0 * battlefield::CELL_SIDE);
+        game.units.push(blocker);
+        assert_eq!(game.cursor_look(), CursorLook::CantAttack);
+        click_at(&mut game, x, y);
+        assert_eq!(game.units[1].projecting, None);
+        assert!(game.units[1].selected, "nor does it pick the tank");
+        game.units.pop();
+
+        click_at(&mut game, x, y);
+        assert_eq!(game.units[1].projecting, Some(tank.id));
+        game.advance_world(0.04);
+        let replica = game.units[2];
+        assert!(replica.is_replica());
+        let (x, y) = game
+            .view()
+            .project(replica.x, replica.pick_height(), replica.z)
+            .unwrap();
+        game.handle(Event::MouseMove(x, y));
+        assert_eq!(game.tip_note(), Some("Replica"));
+        game.units[2].owner = 1;
+        assert_eq!(game.tip_note(), None, "to its own side only");
     }
 
     #[test]
@@ -21736,6 +22336,32 @@ mod tests {
         click(game, Action::SinglePlayer);
         click(game, Action::LoadGame);
         assert_eq!(game.screen, Screen::LoadGame);
+    }
+
+    #[test]
+    fn a_battle_keeps_the_computer_opponent_it_began_with_saves_included() {
+        let mut game = in_setup();
+        let row = Toggle::OriginalOpponent;
+        assert!(!game.toggle_value(row), "ours, unless asked");
+        game.flip(row);
+        click_widget(&mut game, Action::StartBattle);
+        game.update(LOADING_SECONDS);
+        assert_eq!(game.original_ais.len(), game.strategies.len());
+        assert!(!game.original_ais.is_empty());
+        game.flip(row);
+        for _ in 0..50 {
+            game.update(0.04);
+        }
+        assert!(!game.original_ais.is_empty(), "the battle's choice holds");
+
+        let bytes = battle_bytes(&game);
+        let mut loaded = Game::new(W, H);
+        loaded.take_battle(&mut save::Reader::new(&bytes)).unwrap();
+        assert_eq!(loaded.original_ais, game.original_ais);
+
+        // Ours, the next battle.
+        game.start_battle(0, None, BattleKind::Skirmish);
+        assert!(game.original_ais.is_empty());
     }
 
     #[test]
@@ -22235,7 +22861,7 @@ mod tests {
             game.order(Order::Sell(foe));
             let house = game.faction_of(owner);
             game.order(Order::Construct(Role::Windtrap, house));
-            let soldier = Role::survivor(house);
+            let soldier = Role::Barracks.survivor(house).unwrap();
             game.order(Order::Make(soldier, house));
         }
         play_turns(&mut games, 2);

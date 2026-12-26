@@ -241,6 +241,40 @@ turns that into a cursor, kept at `0x812df0` in memory.
   `GPSFXLavasmokeNL`, `GPSFXGreensmoke`, `GPSFXGreensmokeNL`, `INGUCyclopseHouse`, `CubScout`,
   `INYakHauder`, `GUWormCatcher`, `FakeHarvester`, `SmallWorm`, `SurfaceWorm`, `BigWorm`.
 
+## How the projector makes its replicas
+
+The projector is `0x16f890`–`0x1706eb`, its replicas `0x170b50`–`0x1710f9`.
+
+- **Order.** The cursor asks each selected unit, before all but deploying what it is on and only
+  with no key held, whether it would project what is under it (`0xba9d0`, `+0xd8` of its virtual
+  table, `0x16fd10`): any unit, whoever's, that is `Projectable`, not flying and not a replica.
+  With room it shows `ATTACK`, without it `CANT_ATTACK`; the click goes to the projectors alone
+  (`0xbc859`).
+- **Room.** The three tiles by three from the third ahead of it must be ones it could drive on
+  with nothing there (`0x16fe90`). Where the replica goes on to, from the fifth ahead, there may
+  be no building, no enemy and no deployed unit (`0x16ff30`).
+- **Birth.** The replica is made at the first (`0x194250`) and told to go to the second
+  (`0x1701fd`). It stands and holds its fire over `ReplicaProjectionTime` and
+  `ReplicaVanishTime` (`0x170dc0`), scaled by `0x170f40`.
+- **End.** Its health is the projector's `Lifespan`, one less an update. It fades at none, at any
+  hit (`0x170cb0`), without its projector, or with another side's unit within its own `Size` in
+  tiles (`0x15ee70`).
+- **Looks.** It has the colours of what it copies (`+0x184`). `0xf8260` gives its model white
+  vertex colours, and `0x11fad` then builds its corners with those and no normals, so no light
+  shades it. Its health bar is a whole unit's to all but its own side (`0xc72bc`), whose tip also
+  says `Replica` (`0xbd701`).
+
+## Who comes out of a destroyed building
+
+`0x878b0` makes the building's `NumInfantryWhenGone` (`+0x348` of its type) of what `0x84f10`
+picks: its `ObjectTypeWhenGone` (`+0x35c`) if it has one, else the cheapest `Infantry` with a
+weapon (`+0x3cd`, set by a `TurretAttach` that has a bullet) of the building type's own `House`
+(`+0x80`), not of the side that has it. They go to that side, or to the killer with
+`GiftsToKiller`. So `HKLightInf`, `ATInfantry` and `ORChemical` come only out of their own
+houses' buildings, `TLContaminator` out of the Tleilaxu's, `IMSardaukar` out of the Imperial,
+`FRFremen` out of the Fremen's and `IXSlave` out of Ix's. The Guild and `Incidental` have no such
+infantry, so no one comes out of theirs.
+
 ## How pictures are blended
 
 The picture loader at `0x41c931` reads the marks in a picture's name: `!` sets flag `0x4`, and

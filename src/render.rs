@@ -511,6 +511,162 @@ impl Canvas {
     }
 }
 
+/// The first-run screen, over nothing of a world: as there are none of the original's
+/// pictures yet, its boxes are plain and its letters the system's monospace font's.
+pub fn build_first_run_frame(screen: &crate::first_run::FirstRun) -> Frame {
+    const IDENTITY: [f32; 16] = [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let mut canvas = Canvas::default();
+    draw_first_run(&mut canvas, screen);
+    Frame {
+        lights: Vec::new(),
+        ground: Vec::new(),
+        water: Vec::new(),
+        decals: Vec::new(),
+        objects: Vec::new(),
+        casters: Vec::new(),
+        screens: Vec::new(),
+        effects: Vec::new(),
+        over: canvas.vertices,
+        time: 0.0,
+        view: IDENTITY,
+        mirror: IDENTITY,
+        sea: 0.0,
+        sun_view: IDENTITY,
+        camera: [0.0; 3],
+        sun: [0.0, 1.0, 0.0],
+        ambient: [1.0; 3],
+        sunlight: [0.0; 3],
+        model_ambient: [1.0; 3],
+        model_sunlight: [0.0; 3],
+        wash: [0.0; 2],
+        size: (screen.width, screen.height),
+        pip: None,
+    }
+}
+
+/// What the first-run screen says, then the discs it lists, the path being typed, how the
+/// import goes, and its buttons.
+fn draw_first_run(canvas: &mut Canvas, screen: &crate::first_run::FirstRun) {
+    use crate::first_run::Stage;
+    const INTRO: [&str; 3] = [
+        "The game plays with the original Emperor: Battle for Dune's data, from its discs.",
+        "Pick the discs or their images below and import them once: after that none need",
+        "be in the drive. The first disc is needed; the other three add each house's movies.",
+    ];
+    let Some(font) = console_font() else {
+        return;
+    };
+    let layout = screen.layout();
+    let s = ui_scale(screen.height);
+    let px = (3.0 * s).round().max(1.0);
+    let small = (2.0 * s).round().max(1.0);
+    let text = |canvas: &mut Canvas, line: &str, x: f32, y: f32, px: f32, c: Color| {
+        canvas.mono_letters(font, line, (x, y), px, c);
+    };
+    let title_px = (6.0 * s).round().max(1.0);
+    let title = "OpenEmperor";
+    let title_x = screen.width / 2.0 - font::text_width(title) * title_px / 2.0;
+    text(canvas, title, title_x, layout.title_y, title_px, GOLD);
+    for (i, line) in INTRO.iter().enumerate() {
+        let y = layout.text_y + i as f32 * 14.0 * px;
+        text(canvas, line, layout.left, y, small, TEXT);
+    }
+    let border = (2.0 * s).max(1.0);
+    for (found, &row) in screen.found.iter().zip(&layout.rows) {
+        let edge = if screen.hovered(row) { GOLD } else { BORDER };
+        canvas.bordered_rect(row, border, edge, PANEL);
+        let mark = if found.picked { "[x]" } else { "[ ]" };
+        let kind = if found.source.is_image() {
+            "image"
+        } else {
+            "disc"
+        };
+        let line = format!(
+            "{mark} {}  {kind}  {}",
+            found.source.name(),
+            found.source.path().display()
+        );
+        let color = if found.picked { TEXT } else { QUIET };
+        text(
+            canvas,
+            &line,
+            row.0 + 12.0 * s,
+            row.1 + row.3 / 2.0,
+            small,
+            color,
+        );
+    }
+    if screen.found.is_empty() {
+        let y = layout.text_y + 4.0 * 14.0 * px;
+        let none = "No disc or image of the game is in sight: type where they are below.";
+        text(canvas, none, layout.left, y, small, QUIET);
+    }
+    let field = layout.field;
+    canvas.bordered_rect(field, border, BORDER, PANEL);
+    let typed = if screen.typed.is_empty() {
+        "Type a folder or an image's path here, then Enter".to_string()
+    } else {
+        format!("{}_", screen.typed)
+    };
+    let color = if screen.typed.is_empty() { QUIET } else { TEXT };
+    text(
+        canvas,
+        &typed,
+        field.0 + 12.0 * s,
+        field.1 + field.3 / 2.0,
+        small,
+        color,
+    );
+    match &screen.stage {
+        Stage::Choosing(Some(told)) => {
+            text(canvas, told, layout.left, layout.told_y, small, GOLD);
+        }
+        Stage::Importing { .. } => {
+            if let Some((done, total, file)) = screen.progress() {
+                let (x, y, w, h) = layout.progress;
+                canvas.bordered_rect(layout.progress, border, BORDER, PANEL);
+                let share = if total == 0 {
+                    0.0
+                } else {
+                    done as f32 / total as f32
+                };
+                canvas.rect(
+                    x + border,
+                    y + border,
+                    (w - border * 2.0) * share,
+                    h - border * 2.0,
+                    GOLD,
+                );
+                let line = format!("Importing {:.0}%  {file}", share * 100.0);
+                text(canvas, &line, layout.left, layout.told_y, small, TEXT);
+            }
+        }
+        _ => {}
+    }
+    for (rect, label, on) in [
+        (layout.quit, "Quit", true),
+        (layout.import, "Import", screen.can_import()),
+    ] {
+        let edge = if on && screen.hovered(rect) {
+            GOLD
+        } else {
+            BORDER
+        };
+        canvas.bordered_rect(rect, border, edge, PANEL);
+        let x = rect.0 + rect.2 / 2.0 - font::text_width(label) * px / 2.0;
+        text(
+            canvas,
+            label,
+            x,
+            rect.1 + rect.3 / 2.0,
+            px,
+            if on { TEXT } else { QUIET },
+        );
+    }
+}
+
 pub fn clear_color(game: &Game) -> [f32; 3] {
     if game.in_battle
         || matches!(
@@ -824,9 +980,6 @@ fn canvas_of(game: &Game) -> Canvas {
             if game.screen == Screen::Options {
                 draw_options_panel(&mut canvas, game);
             }
-            if game.screen == Screen::Credits {
-                canvas.text_centered("Credits placeholder", cx, game.height / 2.0, 4.0 * s, QUIET);
-            }
             match game.screen {
                 Screen::CampaignMap => draw_campaign_map(&mut canvas, game),
                 Screen::Briefing => draw_briefing(&mut canvas, game),
@@ -885,7 +1038,7 @@ fn canvas_of(game: &Game) -> Canvas {
     }
 
     if let Some(tip) = game.tip() {
-        draw_tip(&mut canvas, game, tip);
+        draw_tip(&mut canvas, game, tip, game.tip_note());
     }
     if game.console.open {
         draw_console(&mut canvas, game);
@@ -963,14 +1116,16 @@ fn lay_cursor_on_map(canvas: &mut Canvas, game: &Game, drawn: usize) {
 }
 
 /// A small label below and to the right of the cursor, kept on the screen.
-fn draw_tip(canvas: &mut Canvas, game: &Game, text: &str) {
+fn draw_tip(canvas: &mut Canvas, game: &Game, text: &str, note: Option<&str>) {
     let s = ui_scale(game.height);
     let px = small_text_px(game.height);
     let pad = 6.0 * s;
     let border = border_px(game.height);
+    let lines = || [Some(text), note].into_iter().flatten();
+    let line = font::CAP_HEIGHT * px + pad;
     let (w, h) = (
-        font::text_width(text) * px + pad * 2.0,
-        font::CAP_HEIGHT * px + pad * 2.0,
+        lines().map(font::text_width).fold(0.0, f32::max) * px + pad * 2.0,
+        line * lines().count() as f32 + pad,
     );
     let x = (game.mouse.0 + 26.0 * s).min(game.width - w);
     let y = (game.mouse.1 + 34.0 * s).min(game.height - h);
@@ -982,7 +1137,10 @@ fn draw_tip(canvas: &mut Canvas, game: &Game, text: &str) {
         BORDER,
     );
     canvas.rect(x, y, w, h, PANEL);
-    canvas.text_left(text, x + pad, y + h / 2.0, px, TEXT);
+    for (n, text) in lines().enumerate() {
+        let middle = y + (line * (2 * n + 1) as f32 + pad) / 2.0;
+        canvas.text_left(text, x + pad, middle, px, TEXT);
+    }
 }
 
 fn draw_button(canvas: &mut Canvas, game: &Game, b: Button) {
@@ -1149,7 +1307,7 @@ fn draw_lobby(canvas: &mut Canvas, game: &Game) {
     let name = &game.skirmish.commander;
     canvas.text_left(name, text_x, cy, px, TEXT);
     if game.screen_elapsed().fract() < 0.5 {
-        let caret_x = text_x + font::text_width(name) * px;
+        let caret_x = text_x + drawn_width(name, px);
         canvas.rect(caret_x, cy - 4.0 * px, px, 8.0 * px, GOLD);
     }
 
@@ -1200,7 +1358,7 @@ fn draw_load_save(canvas: &mut Canvas, game: &Game) {
     canvas.text_left(&game.save_name, text_x, cy, px, TEXT);
     let blink_on = game.screen_elapsed().fract() < 0.5;
     if game.screen == Screen::SaveGame && blink_on {
-        let caret_x = text_x + font::text_width(&game.save_name) * px;
+        let caret_x = text_x + drawn_width(&game.save_name, px);
         canvas.rect(caret_x, cy - 4.0 * px, px, 8.0 * px, GOLD);
     }
 
@@ -2681,7 +2839,7 @@ fn draw_unit(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &
             draw_glare(canvas, view, glint, GLINT_SIZE, GLINT_COLOR);
         }
     }
-    if seen == Seen::OnScreen && unit.wear() > units::BURNS_PAST {
+    if seen == Seen::OnScreen && burns_with_flames(unit) {
         draw_flames(canvas, game, view, unit);
     }
 }
@@ -2784,6 +2942,12 @@ fn stain_model(canvas: &mut Canvas, drawn: usize, unit: &Unit) {
     }
 }
 
+/// Whether flames stand on it: what is badly damaged, but a building or a tower, which burns
+/// as its badly damaged model shows it, with that model's own fire, as the original's do.
+fn burns_with_flames(unit: &Unit) -> bool {
+    unit.wear() > units::BURNS_PAST && !unit.kind.is_building()
+}
+
 /// Flames standing on what is badly damaged: blades of light licking up from it, more of them
 /// on what is bigger.
 fn draw_flames(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
@@ -2820,19 +2984,38 @@ fn draw_flames(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit:
     }
 }
 
-/// A unit's model, a replica's swelling or shrinking as it comes or fades.
+/// A unit's model, a projector's replica's made to look like one.
 fn draw_unit_model(canvas: &mut Canvas, game: &Game, unit: &Unit) {
-    let drawn = canvas.objects.len();
+    let drawn = [&canvas.objects, &canvas.decals, &canvas.screens].map(Vec::len);
     let [r, g, b, _] = team_color(unit.looks());
     original::draw(canvas, unit, [r, g, b], game.battle_time());
-    let scale = unit.projection_scale();
-    if scale != 1.0 {
-        for vertex in &mut canvas.objects[drawn..] {
-            vertex.x = unit.x + (vertex.x - unit.x) * scale;
-            vertex.y = unit.y + (vertex.y - unit.y) * scale;
-            vertex.z = unit.z + (vertex.z - unit.z) * scale;
-        }
+    if unit.is_replica() {
+        show_as_replica(canvas, drawn, unit);
     }
+}
+
+/// Makes what was drawn since there were this many corners of objects, decals and screens look
+/// a replica: unshaded, at its pictures' own brightness, as GAME.EXE draws one, its corners
+/// white with no normals to light them by (0x4f8260, 0x411fad), and swelling or shrinking as it
+/// comes or fades.
+fn show_as_replica(canvas: &mut Canvas, drawn: [usize; 3], unit: &Unit) {
+    let scale = unit.projection_scale();
+    let place = |vertex: &mut WorldVertex| {
+        vertex.x = unit.x + (vertex.x - unit.x) * scale;
+        vertex.y = unit.y + (vertex.y - unit.y) * scale;
+        vertex.z = unit.z + (vertex.z - unit.z) * scale;
+    };
+    let [objects, decals, screens] = drawn;
+    for vertex in &mut canvas.objects[objects..] {
+        vertex.level = original::UNSHADED;
+        place(vertex);
+    }
+    for vertex in &mut canvas.decals[decals..] {
+        // What is seen through and lit as the model is shown in its own colors.
+        vertex.level = vertex.level.min(original::SEEN_THROUGH);
+        place(vertex);
+    }
+    canvas.screens[screens..].iter_mut().for_each(place);
 }
 
 /// A box turned to any heading: (x, z, half length, half width, heading). The air reaches its
@@ -2882,12 +3065,18 @@ fn draw_turned_box(
 
 fn draw_selected_ring(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
     let updates = game.battle_time() * units::UPDATES_PER_SECOND;
-    original::draw_halo(&mut canvas.vertices, view, unit, rings(unit), updates);
+    original::draw_halo(
+        &mut canvas.vertices,
+        view,
+        unit,
+        rings(unit, game.player),
+        updates,
+    );
 }
 
-/// What a selected thing's halo shows: its health, what a harvester carries or an APC has on
+/// What a selected thing's halo shows this side: its health, what a harvester carries or an APC has on
 /// board, and its shield.
-fn rings(unit: &Unit) -> original::Rings {
+fn rings(unit: &Unit, viewer: usize) -> original::Rings {
     let carry = if unit.role == Role::Harvester {
         Some(unit.load / units::HARVESTER_LOAD)
     } else if unit.role.carries_infantry() {
@@ -2897,7 +3086,7 @@ fn rings(unit: &Unit) -> original::Rings {
         None
     };
     original::Rings {
-        health: unit.health_share().clamp(0.0, 1.0),
+        health: unit.health_share(viewer).clamp(0.0, 1.0),
         carry,
         spice: None,
         shield: unit.shield_share().map(|(left, _)| left),
@@ -3134,6 +3323,14 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
             canvas.text_centered(&count.to_string(), x, y, px, GOLD);
         }
     }
+    // The arrows to the menu's other pages, each while there is one, as GAME.EXE shows them.
+    let (later, earlier) = game.build_pages_beside(game.build_tab);
+    let [prev, next] = hud::page_arrows(game.width, game.height);
+    for (arrow, shown) in [(prev, earlier), (next, later)] {
+        if shown {
+            draw_button(canvas, game, arrow);
+        }
+    }
     for tab in hud::build_tabs(game.width, game.height) {
         let Action::BuildTab(kind) = tab.action else {
             continue;
@@ -3174,8 +3371,9 @@ fn draw_sidebar(canvas: &mut Canvas, game: &Game) {
         if enabled && game.tab_has_ready(kind) {
             original::draw_tab_glow(&mut canvas.vertices, tab_symbol(kind), middle, tab.w);
         }
-        // The tabs' symbols turn round as their models' own runs play.
-        let turning = enabled.then(|| game.screen_elapsed());
+        // The shown tab's symbol turns round as its model's own run plays; the others stand
+        // at its start.
+        let turning = Some(game.tab_turned(kind));
         draw_symbol(
             canvas,
             tab_symbol(kind),
@@ -3307,6 +3505,8 @@ fn command_symbol(action: Action) -> Option<Symbol> {
         Action::HudSmall(hud::GUARD_BUTTON) => Some(Symbol::Guard),
         Action::HudWide(hud::UPGRADE_BUTTON) => Some(Symbol::Upgrades),
         Action::HudWide(hud::STARPORT_BUTTON) => Some(Symbol::Starport),
+        Action::BuildPage(false) => Some(Symbol::PrevPage),
+        Action::BuildPage(true) => Some(Symbol::NextPage),
         _ => None,
     }
 }
@@ -3329,7 +3529,7 @@ fn draw_upgrade_cell(canvas: &mut Canvas, game: &Game, cell: Button, role: Role)
     let (cx, cy) = (cell.x + cell.w / 2.0, cell.y + cell.h / 2.0);
     let can = game.can_upgrade(role);
     let cost = role.upgrade_cost().unwrap_or(0);
-    if let Some(layer) = original_upgrade_icon(role, game.faction_of(game.player), !can) {
+    if let Some(layer) = original_upgrade_icon(role, game.upgrade_house(role), !can) {
         let half = cell.w / 2.0 - border_px(game.height) * 2.0;
         canvas.picture((cx, cy), half, layer);
     }
@@ -3667,8 +3867,7 @@ fn draw_skirmish_setup(canvas: &mut Canvas, game: &Game) {
                 canvas.text_left(&setup.commander, text_x, cy, px, TEXT);
                 let blink_on = game.screen_elapsed().fract() < 0.5;
                 if game.name_focused && blink_on {
-                    let caret_x =
-                        text_x + (setup.commander.len() as f32 * crate::font::ADVANCE) * px;
+                    let caret_x = text_x + drawn_width(&setup.commander, px);
                     canvas.rect(caret_x, cy - 4.0 * px, px, 8.0 * px, GOLD);
                 }
             }
@@ -4126,6 +4325,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_badly_damaged_building_burns_only_with_its_models_own_fire() {
+        let mut factory = Unit::for_test(0.0, 0.0, UnitKind::Building);
+        factory.role = Role::Factory;
+        let mut tank = Unit::for_test(0.0, 0.0, UnitKind::Vehicle);
+        for unit in [&mut factory, &mut tank] {
+            unit.health = unit.max_health() * 0.1;
+        }
+        assert!(!burns_with_flames(&factory));
+        assert!(burns_with_flames(&tank));
+        // Its badly damaged model, `_h2`, gives off its own `!fire`.
+        let disc = std::path::Path::new("/Volumes/EMPEROR1");
+        let Some(index) =
+            crate::archive::from_cabinet(&disc.join("INSTALL/Game1.cab"), "\\data\\3DDATA0001.RFH")
+        else {
+            return;
+        };
+        let data = disc.join("INSTALL/DATA/3DDATA0001.RFD");
+        let archive = crate::archive::Archive::open(&index, &data).unwrap();
+        let model = crate::xbf::parse(&archive.read("Buildings\\at_Factory_h2.xbf").unwrap());
+        let systems = model.unwrap().particle_systems;
+        assert!(systems.iter().any(|system| system.picture == "!fire"));
+    }
+
+    #[test]
+    fn each_sides_colour_is_the_recolor_the_discs_artini_gives_it() {
+        let disc = std::path::Path::new("/Volumes/EMPEROR1");
+        let cabinet = disc.join("INSTALL/Game1.cab");
+        let Ok(cabinet) = std::fs::read(cabinet) else {
+            return;
+        };
+        let index = crate::archive::in_cabinet(&cabinet, "\\data\\MODEL0001.RFH").unwrap();
+        let data = crate::archive::in_cabinet(&cabinet, "\\data\\MODEL0001.RFD").unwrap();
+        let text = crate::archive::read_in(&index, &data, "ArtIni.txt").unwrap();
+        let text = String::from_utf8_lossy(&text);
+        // `Recolor (r, g, b);` after each `Side (n);`, the first eight being the sides'.
+        let recolors: Vec<[f32; 4]> = text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("Recolor"))
+            .map(|rest| {
+                let inside = rest.trim().trim_start_matches('(');
+                let inside = inside.split(')').next().unwrap();
+                let rgb: Vec<f32> = inside
+                    .split(',')
+                    .map(|n| n.trim().parse::<f32>().unwrap() / 255.0)
+                    .collect();
+                [rgb[0], rgb[1], rgb[2], 1.0]
+            })
+            .collect();
+        let ours: Vec<Color> = crate::game::TEAM_COLORS
+            .iter()
+            .map(|&c| team_color(c))
+            .collect();
+        assert_eq!(ours, recolors[..ours.len()]);
+    }
+
+    #[test]
     fn a_range_wall_is_painted_down_its_picture_from_a_64th_to_a_256th_of_its_height() {
         // A picture 32 texels tall, its alpha the texel's row.
         let colors: Vec<[f32; 4]> = (0..32).map(|row| [1.0, 1.0, 1.0, row as f32]).collect();
@@ -4236,6 +4491,36 @@ mod tests {
         let corner = |(x, y)| canvas.vertices.iter().find(|v| (v.x, v.y) == (x, y));
         assert_eq!(corner((90.0, 40.0)).map(|v| (v.u, v.v)), Some((0.0, 0.0)));
         assert_eq!(corner((110.0, 60.0)).map(|v| (v.u, v.v)), Some((1.0, 1.0)));
+    }
+
+    #[test]
+    fn a_replica_is_shown_unshaded_and_all_of_it_shrinks_as_it_fades() {
+        let corner =
+            |level| WorldVertex::shiny((40.0, 20.0, 0.0), [0.0, 1.0, 0.0], [1.0; 3], level);
+        let mut canvas = Canvas::default();
+        canvas.objects.extend([corner(0.3), corner(0.3)]);
+        canvas.decals.extend([corner(2.0), corner(-1.0)]);
+        canvas.screens.push(corner(2.0));
+        let mut tank = Unit::for_test(0.0, 0.0, units::UnitKind::Vehicle);
+        tank.replica = Some(units::Replica {
+            projector: 7,
+            looks: tank.color,
+            phase: units::Projection::Fading(units::REPLICA_FADES_SECONDS),
+            left: 100.0,
+            fresh: false,
+        });
+        show_as_replica(&mut canvas, [1, 0, 0], &tank);
+        assert_eq!(
+            canvas.objects[0],
+            corner(0.3),
+            "what was drawn before stays"
+        );
+        assert_eq!(canvas.objects[1].level, original::UNSHADED);
+        assert_eq!(canvas.decals[0].level, original::SEEN_THROUGH);
+        assert_eq!(canvas.decals[1].level, -1.0, "a glow still adds");
+        for vertex in [canvas.objects[1], canvas.decals[0], canvas.screens[0]] {
+            assert!(vertex.x < 1.0 && vertex.y < 1.0, "all but gone");
+        }
     }
 
     #[test]

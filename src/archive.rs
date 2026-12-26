@@ -174,6 +174,13 @@ pub fn read_in(index: &[u8], data: &[u8], name: &str) -> Option<Vec<u8>> {
     entry.unpack(data.get(start..start + entry.size as usize)?.to_vec())
 }
 
+/// The names an index has, in lower case, in order: the same each time it is read.
+pub fn names_in(index: &[u8]) -> Vec<String> {
+    let mut names: Vec<String> = entries(index).map_or_else(Vec::new, |e| e.into_keys().collect());
+    names.sort_unstable();
+    names
+}
+
 /// What an index names, each by its name in lower case.
 fn entries(index: &[u8]) -> Option<HashMap<String, Entry>> {
     let mut entries = HashMap::new();

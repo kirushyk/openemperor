@@ -63,6 +63,59 @@ pub fn ui_scale(height: f32) -> f32 {
     height / 1080.0
 }
 
+/// Where the first-run screen's parts are: its rows of discs, as many as fit, the field a path
+/// is typed in, the bar of the import's progress, and its two buttons.
+pub struct FirstRunLayout {
+    pub left: f32,
+    pub title_y: f32,
+    pub text_y: f32,
+    pub rows: Vec<Rect>,
+    pub field: Rect,
+    pub told_y: f32,
+    pub progress: Rect,
+    pub import: Rect,
+    pub quit: Rect,
+}
+
+/// The first-run screen's layout for this many discs listed, authored for a 1080-pixel-tall
+/// screen as the rest are.
+pub fn first_run_layout(width: f32, height: f32, discs: usize) -> FirstRunLayout {
+    const WIDE: f32 = 1100.0;
+    const MOST_ROWS: usize = 8;
+    const ROW_H: f32 = 44.0;
+    const ROW_GAP: f32 = 8.0;
+    const BUTTON_W: f32 = 240.0;
+    let s = ui_scale(height);
+    let wide = WIDE * s;
+    let left = (width - wide) / 2.0;
+    let rows = (0..discs.min(MOST_ROWS))
+        .map(|i| {
+            (
+                left,
+                (360.0 + i as f32 * (ROW_H + ROW_GAP)) * s,
+                wide,
+                ROW_H * s,
+            )
+        })
+        .collect();
+    FirstRunLayout {
+        left,
+        title_y: 130.0 * s,
+        text_y: 210.0 * s,
+        rows,
+        field: (left, 790.0 * s, wide, 48.0 * s),
+        told_y: 870.0 * s,
+        progress: (left, 900.0 * s, wide, 24.0 * s),
+        import: (
+            left + wide - BUTTON_W * s,
+            960.0 * s,
+            BUTTON_W * s,
+            56.0 * s,
+        ),
+        quit: (left, 960.0 * s, BUTTON_W * s, 56.0 * s),
+    }
+}
+
 /// Font pixel size for tabs and option rows. Rounds down so text never outgrows its slot.
 pub fn small_text_px(height: f32) -> f32 {
     (3.0 * ui_scale(height) + 0.01).floor().max(1.0)
@@ -161,6 +214,7 @@ const SOUND_SLIDERS: &[SliderRow] = &[
 const GAME_TOGGLES: &[(Toggle, &str)] = &[
     (Toggle::ToolTips, "Tool Tips"),
     (Toggle::TargetLines, "Target Lines"),
+    (Toggle::OriginalOpponent, "Original Computer"),
 ];
 
 pub fn sliders(tab: Tab, width: f32, height: f32) -> Vec<Slider> {

@@ -1065,7 +1065,7 @@ const UI_DATA: &str = "\\data\\UI0001.RFD";
 const SIDEBAR: &str = "SIDEBAR\\SIDEBAR1.XBF";
 /// The original's cursors in the interface's data, each for the look it gives the cursor:
 /// models of their own, most lying on the ground under it.
-const CURSORS: [(CursorLook, &str); 16] = [
+const CURSORS: [(CursorLook, &str); 17] = [
     (CursorLook::Arrow, "CU_Pointer_H0"),
     (CursorLook::Attack, "CU_attack_H0"),
     (CursorLook::Heal, "CU_Repair_H0"),
@@ -1082,6 +1082,7 @@ const CURSORS: [(CursorLook, &str); 16] = [
     (CursorLook::Repair, "CU_Repair_H0"),
     (CursorLook::Wait, "CU_Wait_H0"),
     (CursorLook::CantMove, "CU_Cant_Move_H0"),
+    (CursorLook::CantAttack, "CU_Cant_attack_H0"),
 ];
 const CURSOR_FOLDER: &str = "CURSORS\\";
 /// The parts of the sidebar's model that are its frame: its back, then its glowing rims.
@@ -1104,6 +1105,8 @@ pub enum Symbol {
     Waypoint,
     Retreat,
     Guard,
+    PrevPage,
+    NextPage,
 }
 
 /// The glow the sidebar's model has over each tab's symbol, lit while the tab has something
@@ -1117,7 +1120,7 @@ const TAB_GLOWS: [(Symbol, &str); 5] = [
 ];
 
 /// The parts of the sidebar's model each symbol is made of.
-const SYMBOLS: [(Symbol, &[&str]); 10] = [
+const SYMBOLS: [(Symbol, &[&str]); 12] = [
     (Symbol::Infantry, &["infantrybody"]),
     (Symbol::Vehicles, &["vehiclebody"]),
     (Symbol::Buildings, &["buildingbody"]),
@@ -1128,6 +1131,8 @@ const SYMBOLS: [(Symbol, &[&str]); 10] = [
     (Symbol::Waypoint, &["concreteicon"]),
     (Symbol::Retreat, &["flagpole", "flag"]),
     (Symbol::Guard, &["sheild"]),
+    (Symbol::PrevPage, &["LArrow"]),
+    (Symbol::NextPage, &["RArrow"]),
 ];
 
 /// What the name of its model as it is destroyed ends with.
@@ -1476,6 +1481,9 @@ struct Part {
     /// Whether it is the leech a vehicle's model shows feeding on it, its `?~~2{LEECH}`, which
     /// shows only while one does.
     leech: bool,
+    /// Whether it is the shield an Ordos machine's model has, its `?{SHIELD}`, which GAME.EXE
+    /// shows while the shield is up (0x4f9792), glowing in its `!%ENGshield.tga`.
+    shield: bool,
     /// Whether it is the gun a soldier sets up, standing apart from the one he carries: it
     /// holds the turret of the gun he fires once dug in (`::1`) and stays put but for its recoil,
     /// and shows only once he is, as a mortar's `Mortorgun01`.
@@ -3251,10 +3259,12 @@ fn gather(
     // A mark that bends glows as its frames have it, as a NIAB tank's portal opening; a body
     // that bends, as a worm's, is lit as the rest of the model.
     let bends = object.bending.is_some() && is_marker(&object.name);
-    let lit = is_light(&object.name) || flows || shape.glows || bends;
+    let shield = object.name.contains(SHIELD_MARK);
+    let lit = is_light(&object.name) || flows || shape.glows || bends || shield;
     // A shot's, a flash's or a hit's box that only marks where an effect plays shows nothing.
     let leech = object.name.contains(LEECH_MARK);
     let shown = leech
+        || shield
         || !object.name.contains(CONDITION_MARK)
             && !(shape.glows && object.name.contains(GLINT_MARK));
     let veils = object
@@ -3334,6 +3344,7 @@ fn gather(
             }),
         turn: None,
         leech,
+        shield,
         set_up: object
             .children
             .iter()
@@ -4203,6 +4214,8 @@ const CONDITION_MARK: char = '{';
 /// What a vehicle model's part that is the leech feeding on it has in its name, as GAME.EXE
 /// finds it: `?~~2{LEECH}`, painted with the see-through `Leeched_128.tga`.
 const LEECH_MARK: &str = "{LEECH}";
+/// What marks the part of a model that is its shield.
+const SHIELD_MARK: &str = "{SHIELD}";
 
 /// What the name of a part of a refinery's model holds before the number of its pad, for the
 /// pads it slides out as it is upgraded; and what the sequence that slides one out is called,
@@ -4304,10 +4317,19 @@ fn pose_by(
     worlds
 }
 
+/// How long into his model's run of firing, standing or crouching, a Fedaykin has his gun up,
+/// just before it kicks back: the middle of its tenth frame.
+const FEDAYKIN_RAISES_GUN: f32 = 9.5 / FRAMES_PER_SECOND;
+
 /// Where the ends of the weapons of the unit's model are on the battlefield, by their numbers,
 /// if it has a model with any.
 pub fn muzzles(unit: &Unit) -> Vec<(f32, f32, f32)> {
-    shape_of(unit).map_or_else(Vec::new, |shape| ends_of(shape, unit))
+    let mut unit = *unit;
+    // A Fedaykin fires with his gun still at his hip: his wave leaves where he raises it to.
+    if unit.role == Role::FrAdvFremen && unit.revealed > 0.0 {
+        unit.revealed = unit.revealed.min(REVEAL_SECONDS - FEDAYKIN_RAISES_GUN);
+    }
+    shape_of(&unit).map_or_else(Vec::new, |shape| ends_of(shape, &unit))
 }
 
 /// Where the ends of the weapons of this model are on the battlefield, drawn for the unit.
@@ -4505,6 +4527,7 @@ pub(super) fn draw(canvas: &mut Canvas, unit: &Unit, team: [f32; 3], time: f32) 
         }),
         set_up: shows_set_up(unit),
         leeched: unit.leech.is_some(),
+        shielded: unit.shield_is_up(),
     };
     draw_posed(canvas, shape, &posed, team);
     true
@@ -4556,6 +4579,8 @@ struct Posed {
     set_up: bool,
     /// Whether a leech feeds on it, and its model's leech shows.
     leeched: bool,
+    /// Whether its shield is up, and its model's shield shows.
+    shielded: bool,
 }
 
 /// Draws a dead soldier with the original's model, as far into its death as it has got, and
@@ -4576,6 +4601,7 @@ pub(super) fn draw_body(canvas: &mut Canvas, body: &Body, team: [f32; 3]) -> boo
         worlds: pose(shape, unit.tube_pitch, unit.gun_turn, frame),
         set_up: shows_set_up(&unit),
         leeched: false,
+        shielded: false,
     };
     draw_posed(canvas, shape, &posed, team);
     true
@@ -4651,6 +4677,7 @@ pub(super) fn draw_tornado(canvas: &mut Canvas, tornado: &Tornado, time: f32) ->
         worlds: pose(shape, 0.0, 0.0, frame),
         set_up: true,
         leeched: false,
+        shielded: false,
     };
     draw_posed(canvas, shape, &posed, [0.0; 3]);
     true
@@ -4765,6 +4792,7 @@ fn draw_effect_shape(
         worlds: pose(shape, 0.0, 0.0, frame),
         set_up: true,
         leeched: false,
+        shielded: false,
     };
     draw_posed(canvas, shape, &posed, [0.0; 3]);
 }
@@ -4794,6 +4822,7 @@ pub(super) fn draw_frigate(
         worlds: pose(shape, 0.0, 0.0, frame),
         set_up: true,
         leeched: false,
+        shielded: false,
     };
     draw_posed(canvas, shape, &posed, team);
     true
@@ -4949,6 +4978,7 @@ pub(super) fn draw_ruin(canvas: &mut Canvas, ruin: &Ruin, team: [f32; 3]) -> boo
         worlds: pose_by(shape, 0.0, 0.0, |_| frame),
         set_up: true,
         leeched: false,
+        shielded: false,
     };
     draw_posed(canvas, shape, &posed, team);
     true
@@ -5300,6 +5330,7 @@ fn posed(shape: &Shape, body: Place, frame: usize, seconds: f32) -> Posed {
         worlds: pose(shape, 0.0, 0.0, frame),
         set_up: true,
         leeched: false,
+        shielded: false,
     }
 }
 
@@ -5350,6 +5381,7 @@ pub(super) fn draw_crate(canvas: &mut Canvas, kind: CrateKind, at: [f32; 3], tim
         worlds: pose(shape, 0.0, 0.0, frame),
         set_up: true,
         leeched: false,
+        shielded: false,
     };
     draw_posed(canvas, shape, &posed, [0.0; 3]);
     true
@@ -5379,6 +5411,7 @@ pub(super) fn draw_debris(
         worlds: pose(shape, 0.0, 0.0, 0),
         set_up: true,
         leeched: false,
+        shielded: false,
     };
     draw_posed(canvas, shape, &posed, [0.0; 3]);
     true
@@ -5421,6 +5454,7 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
         ref worlds,
         set_up,
         leeched,
+        shielded,
     } = *posed;
     let pivot = shape.pivot.unwrap_or_default();
     let mut veils = Vec::new();
@@ -5442,7 +5476,13 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
     for (at, part) in shape.parts.iter().enumerate() {
         let within = part.parent.is_none_or(|parent| shown[parent]);
         let away = standing && shape.warhead == Some(at);
-        shown.push(within && (set_up || !part.set_up) && !away && (leeched || !part.leech));
+        shown.push(
+            within
+                && (set_up || !part.set_up)
+                && !away
+                && (leeched || !part.leech)
+                && (shielded || !part.shield),
+        );
     }
     for ((part, world), _) in shape
         .parts
@@ -5551,6 +5591,8 @@ pub(super) const SEEN_THROUGH: f32 = 1.0;
 /// What it is for a model's part that is seen through, such as a worm's dust or the joins of
 /// its skin: all of its picture, lit by the light the models are lit by, as its solid parts.
 const LIT_SEEN_THROUGH: f32 = 2.0;
+/// What an object's level is when it is shown at its picture's own brightness, unshaded.
+pub(super) const UNSHADED: f32 = -1.0;
 
 #[cfg(test)]
 mod tests {
@@ -5715,7 +5757,7 @@ mod tests {
             layer: 7,
         };
         let mut shape = Shape::default();
-        for name in ["?tornado", "?{SHIELD}"] {
+        for name in ["?tornado", "?{patch}"] {
             gather(
                 &triangle(name),
                 None,
@@ -5741,6 +5783,7 @@ mod tests {
             worlds: pose(&shape, 0.0, 0.0, 0),
             set_up: true,
             leeched: false,
+            shielded: false,
         };
         let mut canvas = Canvas::default();
         draw_posed(&mut canvas, &shape, &posed, [0.0; 3]);
@@ -6600,6 +6643,28 @@ mod tests {
     }
 
     #[test]
+    fn an_ordos_laser_tank_on_the_disc_shows_its_shield_while_it_is_up() {
+        let disc = Path::new("/Volumes/EMPEROR1");
+        let Some(original) = read_shapes(disc) else {
+            return;
+        };
+        let _ = ORIGINAL.set(original);
+        let mut tank = Unit::for_test(1000.0, 1000.0, UnitKind::Vehicle);
+        tank.role = Role::OrLaserTank;
+        tank.house = Faction::Ordos;
+        let drawn = |unit: &Unit| {
+            let mut canvas = Canvas::default();
+            assert!(draw(&mut canvas, unit, [0.0; 3], 0.0));
+            canvas.decals.len()
+        };
+        assert!(tank.shield_is_up());
+        let shielded = drawn(&tank);
+        tank.shield.down = true;
+        // Its `?{SHIELD}`: 34 faces of `!%ENGshield.tga`, glowing.
+        assert_eq!(drawn(&tank), shielded - 34 * 3);
+    }
+
+    #[test]
     fn the_death_hands_missile_on_the_disc_shows_all_the_way_to_where_it_lands() {
         let disc = Path::new("/Volumes/EMPEROR1");
         let Some(original) = read_shapes(disc) else {
@@ -6831,6 +6896,25 @@ mod tests {
         }
         assert_eq!(normals[2], [0.0, 1.0, 0.0]);
         assert_eq!(normals[3], [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_fedaykins_wave_leaves_from_his_raised_gun() {
+        if read_original().is_none() {
+            return;
+        }
+        let mut fedaykin = Unit::for_test(1000.0, 1000.0, UnitKind::Infantry);
+        (fedaykin.role, fedaykin.weapon) = (Role::FrAdvFremen, WeaponKind::Sonic);
+        for (on_inf_rock, least) in [(false, 25.0), (true, 12.0)] {
+            fedaykin.on_inf_rock = on_inf_rock;
+            fedaykin.revealed = REVEAL_SECONDS;
+            let fired_from = fedaykin.y + least;
+            let at_once = muzzles(&fedaykin)[0];
+            assert!(at_once.1 > fired_from, "{at_once:?}");
+            // Where his gun is drawn once it is up.
+            fedaykin.revealed = REVEAL_SECONDS - FEDAYKIN_RAISES_GUN;
+            assert_eq!(at_once, ends_of(shape_of(&fedaykin).unwrap(), &fedaykin)[0]);
+        }
     }
 
     #[test]

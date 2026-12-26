@@ -32,6 +32,10 @@ pub const GUARD_BUTTON: usize = 4;
 
 pub const GRID_COLUMNS: usize = 3;
 pub const GRID_ROWS: usize = 5;
+/// How many cells a page of a build menu has, as GAME.EXE's (0x4cda07).
+pub const GRID_CELLS: usize = GRID_COLUMNS * GRID_ROWS;
+/// How tall the row of the build menu's page arrows under its grid is.
+const PAGE_H: f32 = 40.0;
 
 const SMALL_SIZE: f32 = (PANEL_W - GAP * (SMALL_COUNT - 1) as f32) / SMALL_COUNT as f32;
 const GRID_TOP: f32 = SMALL_ROW_Y + SMALL_SIZE + GAP + WIDE_H + GAP;
@@ -189,6 +193,23 @@ pub fn grid_cells(width: f32, height: f32) -> Vec<Button> {
     all
 }
 
+/// The build menu's page arrows, in a row under its grid: the previous page's on the left,
+/// the next's on the right, as the original's `LArrow` and `RArrow`.
+pub fn page_arrows(width: f32, height: f32) -> [Button; 2] {
+    let s = ui_scale(height);
+    let left = panel_x(width, height);
+    let half = (PANEL_W - GAP) / 2.0;
+    let y = GRID_TOP + GRID_ROWS as f32 * (CELL_SIZE + GAP);
+    [(false, "<"), (true, ">")].map(|(next, label)| Button {
+        action: Action::BuildPage(next),
+        label,
+        x: left + if next { (half + GAP) * s } else { 0.0 },
+        y: y * s,
+        w: half * s,
+        h: PAGE_H * s,
+    })
+}
+
 /// The three tabs, standing out to the left of the grid: the Upgrades and Starport menus open
 /// from the wide buttons.
 pub fn build_tabs(width: f32, height: f32) -> Vec<Button> {
@@ -216,8 +237,8 @@ pub fn build_tabs(width: f32, height: f32) -> Vec<Button> {
 /// Whether a screen point is on the sidebar, gaps included, rather than on the battlefield.
 pub fn covers(x: f32, y: f32, width: f32, height: f32) -> bool {
     let s = ui_scale(height);
-    let cells = grid_cells(width, height);
-    let bottom = cells.last().map_or(0.0, |c| c.y + c.h);
+    let arrows = page_arrows(width, height);
+    let bottom = arrows[0].y + arrows[0].h;
     let tabs = build_tabs(width, height);
     let tabs_bottom = tabs.last().map_or(0.0, |t| t.y + t.h);
     let in_panel = x >= panel_x(width, height) && x <= width - MARGIN * s && y <= bottom;
@@ -231,6 +252,7 @@ pub fn covers(x: f32, y: f32, width: f32, height: f32) -> bool {
 pub fn all_buttons(width: f32, height: f32) -> Vec<Button> {
     let mut all = command_buttons(width, height);
     all.extend(grid_cells(width, height));
+    all.extend(page_arrows(width, height));
     all.extend(build_tabs(width, height));
     all
 }

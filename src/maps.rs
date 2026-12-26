@@ -129,6 +129,18 @@ pub fn file(map: usize, name: &str) -> Option<Vec<u8>> {
     maps.archive.as_ref()?.read(&format!("{folder}\\{name}"))
 }
 
+/// A map's tag, as GAME.EXE names a territory's own AI settings by it (0x4310bf): the two
+/// characters after its folder's `#`, and a third unless that is a space; in lower case.
+pub fn tag(map: usize) -> Option<String> {
+    let folder = &maps()?.list.get(map)?.folder;
+    let id = folder.strip_prefix('#')?;
+    let end = match id.as_bytes().get(2) {
+        Some(b' ') | None => 2,
+        Some(_) => 3,
+    };
+    Some(id.get(..end.min(id.len()))?.to_ascii_lowercase())
+}
+
 fn read_maps(disc: &Path, campaign: bool) -> Option<Maps> {
     let cabinet = disc.join(CABINET);
     let index = archive::from_cabinet(&cabinet, INDEX)?;

@@ -902,14 +902,38 @@ impl Platform {
     }
 }
 
-/// The folder this user's saved games are kept in, where each system keeps a program's data
-/// for its user: `~/Library/Application Support` on macOS, `%APPDATA%` on Windows, and the XDG
-/// data folder elsewhere, `~/.local/share` unless `XDG_DATA_HOME` says otherwise.
+/// The folder this user's saved games are kept in: see `app_folder_in`.
 pub fn saves_folder() -> Option<std::path::PathBuf> {
     saves_folder_in(std::env::consts::OS, |name| std::env::var_os(name))
 }
 
+/// The folder the game's discs are imported into, beside the saved games.
+pub fn discs_folder() -> Option<std::path::PathBuf> {
+    let os = std::env::consts::OS;
+    let named = if matches!(os, "macos" | "windows") {
+        "Discs"
+    } else {
+        "discs"
+    };
+    Some(app_folder_in(os, |name| std::env::var_os(name))?.join(named))
+}
+
 fn saves_folder_in(
+    os: &str,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    let named = if matches!(os, "macos" | "windows") {
+        "Saved Games"
+    } else {
+        "saves"
+    };
+    Some(app_folder_in(os, var)?.join(named))
+}
+
+/// Where each system keeps a program's data for its user: `~/Library/Application Support` on
+/// macOS, `%APPDATA%` on Windows, and the XDG data folder elsewhere, `~/.local/share` unless
+/// `XDG_DATA_HOME` says otherwise.
+fn app_folder_in(
     os: &str,
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Option<std::path::PathBuf> {
@@ -920,19 +944,48 @@ fn saves_folder_in(
             .map(PathBuf::from)
     };
     match os {
-        "macos" => Some(
-            set("HOME")?
-                .join("Library/Application Support/OpenEmperor")
-                .join("Saved Games"),
-        ),
-        "windows" => Some(set("APPDATA")?.join("OpenEmperor").join("Saved Games")),
+        "macos" => Some(set("HOME")?.join("Library/Application Support/OpenEmperor")),
+        "windows" => Some(set("APPDATA")?.join("OpenEmperor")),
         _ => Some(
             set("XDG_DATA_HOME")
                 .or_else(|| Some(set("HOME")?.join(".local/share")))?
-                .join("openemperor")
-                .join("saves"),
+                .join("openemperor"),
         ),
     }
+}
+
+/// Every disc and disc image the system has mounted, each where its files show.
+pub fn mounted_volumes() -> Vec<std::path::PathBuf> {
+    let os = std::env::consts::OS;
+    if os == "windows" {
+        return (b'A'..=b'Z')
+            .map(|letter| std::path::PathBuf::from(format!("{}:\\", letter as char)))
+            .filter(|drive| drive.is_dir())
+            .collect();
+    }
+    let user = std::env::var("USER").unwrap_or_default();
+    mount_folders_in(os, &user)
+        .into_iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flat_map(|entries| entries.flatten().map(|entry| entry.path()))
+        .filter(|volume| volume.is_dir())
+        .collect()
+}
+
+/// The folders each system mounts discs in: macOS in `/Volumes`; Linux's desktops in
+/// `/run/media/USER` or `/media/USER`, and by hand often `/media` or `/mnt`.
+fn mount_folders_in(os: &str, user: &str) -> Vec<std::path::PathBuf> {
+    let folders: Vec<String> = match os {
+        "macos" => vec!["/Volumes".into()],
+        _ if user.is_empty() => vec!["/media".into(), "/mnt".into()],
+        _ => vec![
+            format!("/run/media/{user}"),
+            format!("/media/{user}"),
+            "/media".into(),
+            "/mnt".into(),
+        ],
+    };
+    folders.into_iter().map(std::path::PathBuf::from).collect()
 }
 
 impl Drop for Platform {
@@ -1089,6 +1142,18 @@ mod tests {
             Some(PathBuf::from("/data/openemperor/saves"))
         );
         assert_eq!(saves_folder_in("linux", vars(&[])), None);
+    }
+
+    #[test]
+    fn discs_are_looked_for_where_each_system_mounts_them() {
+        use std::path::PathBuf;
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(mount_folders_in("macos", "paul"), paths(&["/Volumes"]));
+        assert_eq!(
+            mount_folders_in("linux", "paul"),
+            paths(&["/run/media/paul", "/media/paul", "/media", "/mnt"])
+        );
+        assert_eq!(mount_folders_in("linux", ""), paths(&["/media", "/mnt"]));
     }
 
     #[test]

@@ -350,13 +350,19 @@ impl WeaponKind {
         tiles * CELL_SIDE
     }
 
-    /// Mortar shells, plasma and invisible bullets only reach the ground, where aircraft that have
-    /// landed are too; the automatic gun is the one bullet weapon that can aim up. Anti-air
-    /// missiles only go for what is up in the air. Everything else can aim up.
+    /// What reaches aircraft is what the rules mark `AntiAircraft`; the rest only reaches the
+    /// ground, where aircraft that have landed are too: mortar shells, plasma, bullets but the
+    /// automatic gun's, and the sonic tank's `Sound_B`, the deviator's `Deviate_B`, the leech's
+    /// `Leech_B` and the pop-up turret's `PopUp_B`. Anti-air missiles only go for what is up in
+    /// the air.
     pub fn can_target(self, altitude: f32) -> bool {
         match self {
             WeaponKind::Unarmed | WeaponKind::Repair => false,
-            WeaponKind::Mortar
+            WeaponKind::Sonic
+            | WeaponKind::Deviate
+            | WeaponKind::Leech
+            | WeaponKind::RapidLaser
+            | WeaponKind::Mortar
             | WeaponKind::Bombard
             | WeaponKind::Siege
             | WeaponKind::Bullet
@@ -2717,10 +2723,11 @@ impl Combat {
                 || unit.unpowered
                 || unit.theft.is_some()
                 || unit.caught.is_some()
+                || unit.is_half_there()
             {
                 continue;
             }
-            let Some(target) = choose_target(units, i, teams) else {
+            let Some(target) = choose_target(units, i, teams, WeaponKind::Rockets) else {
                 continue;
             };
             units[i].rocket_reload = WALKER_LAUNCHER_RELOAD_SECONDS;
@@ -3429,13 +3436,13 @@ fn hurt(unit: &mut Unit, damage: f32) {
 }
 
 /// Everything armed turns to face what it fires at before it fires: soldiers, vehicles,
-/// towers and what flies alike. Only what cannot turn does not: a building that is not a tower,
-/// something dug in, and the air drone, which fires as it circles past.
+/// towers and what flies alike, and a repair vehicle, which has no turret, what it mends. Only
+/// what cannot turn does not: a building that is not a tower, something dug in, and the air
+/// drone, which fires as it circles past.
 fn must_turn_to_fire(unit: &Unit) -> bool {
     // Infantry dug in turn round with their gun, whose turret the original's rules give no
     // way to swing sideways: a Kindjal's `ATKindjalBigGun`, a mortar's `ORMortarInfBigGun`.
-    unit.weapon.is_armed()
-        && unit.weapon != WeaponKind::Repair
+    (unit.weapon.is_armed() || unit.weapon == WeaponKind::Repair)
         && (!unit.deployed || swings_gun(unit) || unit.kind == UnitKind::Infantry)
         && unit.role != Role::AtAdp
         && unit.kind != UnitKind::Building
@@ -3502,7 +3509,7 @@ fn choose_aim(units: &[Unit], shooter: usize, teams: &Relations, terrain: &Terra
             return Some(Aim::Place(place));
         }
     }
-    choose_target(units, shooter, teams).map(Aim::Unit)
+    choose_target(units, shooter, teams, unit.weapon).map(Aim::Unit)
 }
 
 /// Turns whatever must face its aim towards what it would fire at. A tower with nothing to fire at
@@ -3599,8 +3606,14 @@ fn pitch_tubes(unit: &mut Unit, wanted: f32, dt: f32) -> bool {
     (wanted - unit.tube_pitch).abs() <= AIM_ALIGNMENT
 }
 
-/// The enemy it was told to attack if that one is in range, otherwise whoever is nearest.
-fn choose_target(units: &[Unit], shooter: usize, teams: &Relations) -> Option<usize> {
+/// The enemy it was told to attack if that one is in range, otherwise whoever is nearest, of
+/// those this weapon of its reaches.
+fn choose_target(
+    units: &[Unit],
+    shooter: usize,
+    teams: &Relations,
+    weapon: WeaponKind,
+) -> Option<usize> {
     let unit = &units[shooter];
     if unit.weapon == WeaponKind::Repair {
         return nearest_to_repair(units, shooter, teams);
@@ -3618,9 +3631,10 @@ fn choose_target(units: &[Unit], shooter: usize, teams: &Relations) -> Option<us
             } else {
                 unit.can_attack_when_told(&units[t], teams)
             };
-            fit && distance(unit.center(), units[t].center()) <= unit.range()
+            fit && reaches(unit, weapon, &units[t])
+                && distance(unit.center(), units[t].center()) <= unit.range()
         })
-        .or_else(|| nearest_enemy(units, shooter, teams))
+        .or_else(|| nearest_enemy(units, shooter, teams, weapon))
 }
 
 /// The vehicle it was sent to if that is hurt and within reach, otherwise the nearest other
@@ -3653,12 +3667,18 @@ fn nearest_to_repair(units: &[Unit], repairer: usize, teams: &Relations) -> Opti
 }
 
 /// The nearest living enemy within a unit's weapon range.
-fn nearest_enemy(units: &[Unit], shooter: usize, teams: &Relations) -> Option<usize> {
+fn nearest_enemy(
+    units: &[Unit],
+    shooter: usize,
+    teams: &Relations,
+    weapon: WeaponKind,
+) -> Option<usize> {
     let from = units[shooter].center();
     let mut best = None;
     let mut best_distance = f32::INFINITY;
     for (i, unit) in units.iter().enumerate() {
         if units[shooter].fires_on_sight(unit, teams)
+            && reaches(&units[shooter], weapon, unit)
             && distance(from, unit.center()) <= units[shooter].range()
             && unit.kind != UnitKind::Building
         {
@@ -3670,6 +3690,13 @@ fn nearest_enemy(units: &[Unit], shooter: usize, teams: &Relations) -> Option<us
         }
     }
     best
+}
+
+/// Whether this one of its weapons reaches what it would fire at. A Devastator has two: its
+/// plasma, `DevPlasma_B`, stays on the ground, and only its rockets, `DevRocket_B`, are
+/// `AntiAircraft`. Anyone else's one weapon reaches whatever it can aim at.
+fn reaches(shooter: &Unit, weapon: WeaponKind, target: &Unit) -> bool {
+    shooter.role != Role::HkDevastator || weapon.can_target(target.height_as_target())
 }
 
 /// Has each system that has waited long enough give off its particles at its part, the
@@ -5239,6 +5266,27 @@ mod tests {
     }
 
     #[test]
+    fn only_what_the_rules_mark_anti_aircraft_reaches_the_air() {
+        use WeaponKind::*;
+        // Sound_B, Deviate_B, Leech_B and PopUp_B are not `AntiAircraft`.
+        for weapon in [Sonic, Deviate, Leech, RapidLaser] {
+            assert!(!weapon.can_target(135.8), "{weapon:?}");
+            assert!(weapon.can_target(0.0), "{weapon:?}");
+        }
+        // HEAT_B, Rocket_B, Gunship_B, HKADP_B, HKGunTurret_B and TrailMissile_B are.
+        for weapon in [
+            Missile,
+            Rockets,
+            HeavyRockets,
+            AutoGun,
+            TowerRockets,
+            TowerGun,
+        ] {
+            assert!(weapon.can_target(135.8), "{weapon:?}");
+        }
+    }
+
+    #[test]
     fn a_laser_tank_never_fires_at_aircraft() {
         let mut units = [
             as_role(Role::OrLaserTank, 0.0, 2715.0),
@@ -6353,6 +6401,17 @@ mod tests {
     }
 
     #[test]
+    fn a_repair_vehicle_turns_to_face_what_it_mends() {
+        // The friend behind it, as its heading of 0 faces along x.
+        let mut units = repair_scene(0, -90.51, UnitKind::Vehicle);
+        let mut combat = Combat::default();
+        run(&mut combat, &mut units, 10.0);
+        assert!(units[1].health > 50.0);
+        let facing = units[0].heading.rem_euclid(std::f32::consts::TAU);
+        assert!((facing - std::f32::consts::PI).abs() < 0.2, "{facing}");
+    }
+
+    #[test]
     fn a_repair_vehicle_helps_allies_but_not_enemies_infantry_or_those_far_off() {
         let run_scene = |units: &mut [Unit; 2], teams: &Relations| {
             let mut combat = Combat::default();
@@ -6673,7 +6732,10 @@ mod tests {
         let mut units = [units[0], units[1], other];
         units[0].target = Some(Target::Unit(3));
         let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+        // Turned onto it first.
+        for _ in 0..20 {
+            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+        }
         assert_eq!(units[1].health, 50.0, "the nearer one waits");
         assert!(units[2].health > 50.0);
     }
@@ -7243,6 +7305,50 @@ mod tests {
     }
 
     #[test]
+    fn a_huge_walker_keeps_its_plasma_on_the_ground_with_an_aircraft_nearer() {
+        let mut devastator = as_role(Role::HkDevastator, 0.0, 2715.0);
+        devastator.heading = 0.0;
+        let mut plane = target_at(-135.8, 2715.0);
+        plane.kind = UnitKind::Aircraft;
+        plane.altitude = 135.8;
+        plane.id = 2;
+        let mut tank = target_at(226.3, 2715.0);
+        tank.id = 3;
+        let mut units = [devastator, plane, tank];
+        let teams = Relations::of_teams(&TEAMS);
+        assert_eq!(
+            choose_target(&units, 0, &teams, WeaponKind::Plasma),
+            Some(2)
+        );
+        assert_eq!(
+            choose_target(&units, 0, &teams, WeaponKind::Rockets),
+            Some(1)
+        );
+        units[0].target = Some(Target::Unit(2));
+        assert_eq!(
+            choose_target(&units, 0, &teams, WeaponKind::Plasma),
+            Some(2),
+            "told to attack the aircraft, its plasma still keeps to the ground"
+        );
+        let mut combat = Combat::default();
+        combat.advance(&mut units, &teams, flat(), 0.05);
+        let plasma = combat
+            .missiles
+            .iter()
+            .filter(|m| m.weapon == WeaponKind::Plasma);
+        assert!(plasma.clone().all(|m| m.target_id == 3));
+        assert!(
+            plasma.count() > 0,
+            "it fires on the tank at once, not turning to the plane"
+        );
+        assert!(combat.walker_rockets.iter().all(|r| r.target_id == 2));
+        assert!(
+            !combat.walker_rockets.is_empty(),
+            "its rockets go after the plane"
+        );
+    }
+
+    #[test]
     fn a_deployed_huge_walker_goes_up_with_the_death_hands_bomb() {
         let mut devastator = as_role(Role::HkDevastator, 0.0, 2715.0);
         let mut enemy = target_at(60.0, 2715.0);
@@ -7804,13 +7910,13 @@ mod tests {
         prisoner.id = 7;
         let mut units = [guard, prisoner];
         assert_eq!(
-            choose_target(&units, 0, &Relations::of_teams(&TEAMS)),
+            choose_target(&units, 0, &Relations::of_teams(&TEAMS), WeaponKind::Pistol),
             None,
             "left alone"
         );
         units[0].target = Some(Target::Unit(7));
         assert_eq!(
-            choose_target(&units, 0, &Relations::of_teams(&TEAMS)),
+            choose_target(&units, 0, &Relations::of_teams(&TEAMS), WeaponKind::Pistol),
             Some(1),
             "unless told"
         );

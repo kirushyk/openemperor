@@ -224,6 +224,8 @@ static float4 world_pixel(WorldOut in, constant Sky &sky, texture2d<float> mirro
     color = water_pixel(color, p, -in.level / TILE_DIAGONAL, in_sun, in.pos.xy / sky.size, sky, mirror, smooth);
     return float4(color * in.seen, 1.0);
   }
+  /* An object whose level is below 0, a projector's replica, shows at its own brightness. */
+  if (sky.material == 8 && in.level < 0.0) return float4(color * in.seen, 1.0);
   float3 lit = light_on(color, in.world, normal, in_sun, sky);
   /* The ground's color as much its wash's as the wash's alpha says, the wash being the
    * colors of the map's sand and rock with no light in them; and then lit as all the ground

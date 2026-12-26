@@ -192,6 +192,32 @@ for each kind and side are filled at `0x13d79e`, and the checks of what a side m
 order are at `0x13cb80` and `0x13d840`. Not yet traced through: which of those the starport's
 offers go by.
 
+## When a side has lost
+
+`0x57aa80` says whether a side has lost, and `0x57a8a0` asks it of every player's side on each
+update. Sides a script makes are not asked about.
+
+- **Skirmish and network games** (game type 1). A side stands while it has a unit or a building
+  whose kind is not `ExcludeFromSkirmishLose` (`+0x3b9`), or an MCV; a building of the
+  `Incidental` house does not count. The rules mark the harvester, the carryalls, the scouts,
+  the gunship, the ornithopter, the Atreides' and Ordos' drones, the eye in the sky, the
+  frigates, the sub-houses' flyers, the small windtraps and the great houses' walls; the
+  Harkonnen drone `HKADP` they do not.
+- **The campaign's battles for a territory** (types 2 and 3). A side stands while it has a
+  building that is neither `ExcludeFromCampaignLose` (`+0x3ba`: walls and small windtraps) nor
+  `Incidental`, or an MCV. No other unit counts. A side in a counted retreat (`0x5240c0`) has
+  not lost yet.
+- **Scripted missions** (`+0x50` of the game's setup, set by `SetupMissionData`, `0x490f30`).
+  Never by itself: only the script ends them. The first missions' scripts never lose, but send
+  more units once the player has none. `NormalConditionLose` asks by the campaign's rule.
+- **What is left** of a side that has lost, units and buildings, has its health set to nothing
+  (`0x53b4c0`).
+
+A computer's side has a building to stand by from the start: its construction manager puts a
+finished construction yard of its house at its start point if it has neither a yard nor an MCV
+(`0x42e9b0`, from `0x47e9e0`), after the buildings kept from an earlier battle are put back
+(`0x480000`).
+
 ## What the cursor does over a thing
 
 The battlefield's hover code (`0xbb0e0` to `0xbba09`) finds what the cursor is on, puts up its

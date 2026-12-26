@@ -1888,16 +1888,18 @@ impl mission::Battle for Game {
 
     fn beaten(&self, side: i32) -> bool {
         self.side_owner(side).is_some_and(|(owner, _)| {
+            let stands = |owner| {
+                self.units.iter().any(|u| {
+                    u.alive
+                        && u.owner == owner
+                        && u.role.counts_for_losing_in_campaign()
+                        && !u.is_replica()
+                })
+            };
             if side == 0 && self.is_for_two() {
-                return self
-                    .teams
-                    .people()
-                    .iter()
-                    .all(|&owner| self.is_defeated(owner));
+                return !self.teams.people().iter().any(|&owner| stands(owner));
             }
-            !self.units.iter().any(|u| {
-                u.alive && u.owner == owner && u.role.counts_for_losing() && !u.is_replica()
-            })
+            !stands(owner)
         })
     }
 
@@ -5666,7 +5668,8 @@ impl Game {
     }
 
     /// Counts the dead, clears them away, and decides the battle if that ends it: it is won
-    /// when no enemy of the player is left, and lost when the player has nothing left.
+    /// when no enemy of the player is left, and lost when the player has nothing left, unless
+    /// that is its script's to say.
     fn settle_casualties(&mut self) {
         // A replica that has faded away is simply gone, as is a worm's body: the worm goes
         // below by itself.
@@ -5782,15 +5785,19 @@ impl Game {
         for speech in lost_speeches {
             self.announce(speech);
         }
+        if self.script_decides() {
+            return;
+        }
         self.report_defeats();
         if self.outcome.is_some() {
             return;
         }
-        // A replica keeps no side standing.
+        // Whom a script brings in besides those who fight the battle need not be beaten.
+        let fought_by = self.stats_rows().len();
         let standing = || {
             self.units
                 .iter()
-                .filter(|u| u.role.counts_for_losing() && !u.is_replica())
+                .filter(|u| u.owner < fought_by && self.keeps_its_side(u))
         };
         // Two allies win and lose together.
         let player_left = standing()
@@ -5802,6 +5809,28 @@ impl Game {
         } else if !enemies_left {
             self.decide(Outcome::Victory);
         }
+    }
+
+    /// Whether only the battle's script says who has won: in every scripted one but those for
+    /// a territory, as in GAME.EXE (0x57ab5b).
+    fn script_decides(&self) -> bool {
+        self.script.is_some() && !self.is_for_territory()
+    }
+
+    /// Whether the battle is one of the campaign's for a territory.
+    fn is_for_territory(&self) -> bool {
+        self.battle_kind == BattleKind::Campaign
+            && matches!(self.mission, Some(Mission::Attack(_) | Mission::Defend(..)))
+    }
+
+    /// Whether a unit's side is not beaten while it has it. A replica keeps no side standing.
+    fn keeps_its_side(&self, unit: &Unit) -> bool {
+        let counts = if self.script.is_some() && self.is_for_territory() {
+            unit.role.counts_for_losing_in_campaign()
+        } else {
+            unit.role.counts_for_losing()
+        };
+        counts && !unit.is_replica()
     }
 
     /// The battle is decided, unless it already was.
@@ -5840,15 +5869,14 @@ impl Game {
             let beaten = !self
                 .units
                 .iter()
-                .any(|u| u.owner == owner && u.role.counts_for_losing() && !u.is_replica());
+                .any(|u| u.owner == owner && self.keeps_its_side(u));
             if beaten && !self.reported_defeated[owner] {
                 self.reported_defeated[owner] = true;
                 self.post_chat(format!("{} defeated", row.name));
-                // What it has left standing, its windtraps and walls, goes up with it.
+                // All it has left, units and buildings, dies with it (0x53b4c0).
                 for unit in self.units.iter_mut().filter(|u| {
                     u.owner == owner
                         && u.alive
-                        && u.kind.is_building()
                         && !matches!(u.role, Role::Prop(_) | Role::Extra(_))
                         && !u.role.is_incidental()
                 }) {
@@ -6144,7 +6172,7 @@ impl Game {
                 let near = kept.first().map(|kept| kept.at);
                 let start = terrain.player_start(from);
                 self.side_starts = [start, terrain.computer_start(near), start.map(beside)];
-                self.add_starting_forces(tech, &[house, enemy, house]);
+                self.add_starting_forces(tech, &[house, enemy, house], &kept);
                 let tech = (tech + 1).min(MOST_TECH);
                 let from = reinforced_from.unwrap_or_default();
                 let from = [&from[0], &from[1], &from[0]];
@@ -6163,10 +6191,12 @@ impl Game {
 
     /// What GAME.EXE gives the player's side and the enemy's in a territory's battle, whether
     /// the player attacks or defends, before its script first runs (its CreateGame and
-    /// AddStartingUnitsToWorld): the player an MCV; and each units of its house up to its tech
-    /// level, one above the campaign's, worth the rules' `UnitValueAttacker` for the player
-    /// and `UnitValueDefender` for the enemy, put down a little apart.
-    fn add_starting_forces(&mut self, tech: u32, houses: &[Faction]) {
+    /// AddStartingUnitsToWorld): the player an MCV, and the enemy a construction yard, built,
+    /// unless it has one of those `kept` for it (0x42e9b0); and each units of its house up to
+    /// its tech level, one above the campaign's, worth the rules' `UnitValueAttacker` for the
+    /// player and `UnitValueDefender` for the enemy, put down a little apart.
+    fn add_starting_forces(&mut self, tech: u32, houses: &[Faction], kept: &[campaign::Kept]) {
+        let has_yard = kept.iter().any(|kept| kept.role == Role::Mcv);
         let terrain = battlefield::terrain(self.battle_map);
         for (owner, &house) in houses.iter().enumerate().take(self.money.len()) {
             let player = self.teams.is_played(owner);
@@ -6182,22 +6212,24 @@ impl Game {
                 UNIT_VALUE_DEFENDER
             };
             let tech = (tech + 1).min(MOST_TECH);
-            let put = |units: &mut Vec<Unit>, thing, at, id| {
+            let put = |units: &mut Vec<Unit>, thing, at, dug_in, id| {
                 units::put(
                     units,
                     terrain,
                     at,
                     thing,
                     (owner, color),
-                    (false, None, units::Anchor::Nearest),
+                    (dug_in, None, units::Anchor::Nearest),
                     id,
                 )
             };
-            if player
+            let mcv_at = if player { (x, z - 128.0) } else { (x, z) };
+            if (player || !has_yard)
                 && put(
                     &mut self.units,
                     (Role::Mcv, house),
-                    (x, z - 128.0),
+                    mcv_at,
+                    !player,
                     self.next_unit_id,
                 )
                 .is_some()
@@ -6211,6 +6243,7 @@ impl Game {
                     &mut self.units,
                     thing,
                     (x + 128.0 + apart, z),
+                    false,
                     self.next_unit_id,
                 )
                 .is_some()
@@ -10329,7 +10362,7 @@ mod tests {
             game.next_unit_id += 1;
             let mut unit = like;
             (unit.id, unit.owner, unit.color) = (id, owner, color);
-            (unit.role, unit.alive) = (Role::Scout, true);
+            (unit.role, unit.alive) = (Role::AtInfantry, true);
             game.units.push(unit);
         }
         game.money[1] = 5000;
@@ -10404,6 +10437,10 @@ mod tests {
     fn win(game: &mut Game) {
         let enemies = all_enemies(game);
         kill_owners(game, &enemies);
+        if game.script_decides() {
+            assert_eq!(game.outcome, None, "its script's to say");
+            mission::Battle::win(game);
+        }
         assert_eq!(game.outcome, Some(Outcome::Victory));
     }
 
@@ -11673,7 +11710,13 @@ mod tests {
                 .count()
         };
         assert_eq!(mcvs(&game, 0), 1, "defending");
-        assert_eq!(mcvs(&game, 1), 0, "not the enemy");
+        let yards: Vec<&Unit> = game
+            .units
+            .iter()
+            .filter(|u| u.owner == 1 && u.role == Role::Mcv)
+            .collect();
+        assert_eq!(yards.len(), 1);
+        assert!(yards[0].deployed, "the enemy a construction yard");
         assert!(
             game.units
                 .iter()
@@ -11707,7 +11750,7 @@ mod tests {
         let (player, enemy) = ((900.0, 3000.0), (3000.0, 900.0));
         game.side_starts = [Some(player), Some(enemy), None];
         game.units.clear();
-        game.add_starting_forces(1, &[Faction::Ordos, Faction::Harkonnen]);
+        game.add_starting_forces(1, &[Faction::Ordos, Faction::Harkonnen], &[]);
         let near = |(x, z): (f32, f32), u: &Unit| (u.x - x).hypot(u.z - z) < 600.0;
         let mcv = game.units.iter().find(|u| u.role == Role::Mcv).unwrap();
         assert!(near(player, mcv), "the MCV at the player's start");
@@ -11874,7 +11917,10 @@ mod tests {
         game.units.clear();
         let apc = mission::Battle::bring(&mut game, 0, apc_kind, (2000.0, 2000.0));
         assert!(apc.is_some());
+        assert!(mission::Battle::beaten(&game, 0), "neither yard nor MCV");
+        game.units[0].role = Role::Mcv;
         assert!(!mission::Battle::beaten(&game, 0));
+        game.units[0].role = Role::AtApc;
         let soldier = mission::Battle::bring_aboard(&mut game, 0, kindjal, apc);
         assert!(soldier.is_some());
         units::board_apcs(&mut game.units);
@@ -11965,6 +12011,8 @@ mod tests {
         let mut game = campaign_battle();
         assert_eq!(game.mission, Some(Mission::Start));
         kill_owners(&mut game, &[0]);
+        assert_eq!(game.outcome, None, "its script may send more");
+        mission::Battle::lose(&mut game);
         game.handle(Event::KeyDown(Key::Escape));
         leave_stats(&mut game);
         assert_eq!(game.screen, Screen::Loading, "the first battle again");
@@ -13753,6 +13801,57 @@ mod tests {
         game.units[enemy].alive = false;
         game.update(0.01);
         assert!(chat_texts(&game).is_empty());
+    }
+
+    /// Leaves an owner one unit of each of these kinds, all else of it gone, and lets the game
+    /// notice.
+    fn leave_only(game: &mut Game, owner: usize, roles: &[Role]) {
+        let like = *game.units.iter().find(|u| u.owner == owner).unwrap();
+        game.units.retain(|u| u.owner != owner);
+        for &role in roles {
+            let mut unit = like;
+            (unit.id, unit.role, unit.kind) = (game.next_unit_id, role, role.kind());
+            game.next_unit_id += 1;
+            game.units.push(unit);
+        }
+        game.update(0.01);
+    }
+
+    #[test]
+    fn what_the_rules_leave_out_keeps_no_side_in_a_skirmish_and_dies_with_it() {
+        let mut game = in_battle();
+        leave_only(&mut game, 1, &[Role::Harvester, Role::Engineer]);
+        assert!(!game.is_defeated(1), "an engineer does keep it");
+        leave_only(&mut game, 1, &[Role::HkAdp]);
+        assert!(!game.is_defeated(1), "the one drone the rules do not mark");
+        let left_out = [
+            Role::Harvester,
+            Role::Carryall,
+            Role::AdvCarryall,
+            Role::Scout,
+            Role::HkGunship,
+            Role::AtOrni,
+            Role::OrEits,
+            Role::Windtrap,
+        ];
+        leave_only(&mut game, 1, &left_out);
+        assert!(game.is_defeated(1));
+        game.update(0.01);
+        assert!(!game.units.iter().any(|u| u.owner == 1), "all of it dies");
+    }
+
+    #[test]
+    fn a_side_in_a_territorys_battle_stands_by_its_buildings_and_mcv_alone() {
+        let mut game = Game::new(1280.0, 800.0);
+        assert!(game.play_mission("ORP3D30TL"));
+        game.update(LOADING_SECONDS);
+        assert_eq!(game.outcome, None);
+        leave_only(&mut game, 1, &[Role::Mcv]);
+        assert_eq!(game.outcome, None);
+        leave_only(&mut game, 1, &[Role::HkAssault, Role::HkTrooper]);
+        assert_eq!(game.outcome, Some(Outcome::Victory));
+        game.update(0.01);
+        assert!(!game.units.iter().any(|u| u.owner == 1), "all of it dies");
     }
 
     #[test]

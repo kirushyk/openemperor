@@ -2484,10 +2484,46 @@ impl Role {
         }
     }
 
-    /// Whether a side with nothing else left still stands while it has one: not so a wall, as
-    /// the original's `ExcludeFromSkirmishLose`.
+    /// Whether a side with nothing else left still stands in a skirmish while it has one: not
+    /// so those the original's rules mark `ExcludeFromSkirmishLose`, nor what is nobody's.
     pub fn counts_for_losing(self) -> bool {
-        !matches!(self, Role::Wall | Role::Windtrap | Role::Prop(_)) && !self.is_incidental()
+        match self {
+            Role::Wall
+            | Role::Windtrap
+            | Role::Harvester
+            | Role::Scout
+            | Role::Carryall
+            | Role::AdvCarryall
+            | Role::HkGunship
+            | Role::AtOrni
+            | Role::AtAdp
+            | Role::OrAdp
+            | Role::OrEits
+            | Role::Prop(_) => false,
+            Role::Extra(extra) => {
+                !extra.is_incidental()
+                    && !matches!(
+                        extra.rules_name(),
+                        "FakeHarvester"
+                            | "Frigate"
+                            | "GUNIAP"
+                            | "GUScavenger"
+                            | "IMDropShip"
+                            | "IXWindtrap"
+                            | "StuntATADVCarryall"
+                            | "StuntFrigate"
+                            | "TLINFlyer"
+                    )
+            }
+            _ => !self.is_incidental(),
+        }
+    }
+
+    /// Whether a side with nothing else left still stands in a battle of the campaign while it
+    /// has one, as GAME.EXE has it (0x57aa80): an MCV, or a building the rules do not mark
+    /// `ExcludeFromCampaignLose`, which are the walls and windtraps. No other unit does.
+    pub fn counts_for_losing_in_campaign(self) -> bool {
+        self == Role::Mcv || self.kind().is_building() && self.counts_for_losing()
     }
 
     /// The crate it leaves where it stood once destroyed, of those we have: the rules'
@@ -17967,6 +18003,10 @@ mod tests {
         let sonic = role("ATSonicTank");
         assert_eq!(Role::named("ATSonicTank").unwrap().1, Faction::Atreides);
         assert!(sonic.crushes() && !sonic.is_incidental() && sonic.counts_for_losing());
+        assert!(!sonic.counts_for_losing_in_campaign());
+        let turret = role("ATRocketTurret");
+        assert!(turret.counts_for_losing() && turret.counts_for_losing_in_campaign());
+        assert!(!role("GUNIAP").counts_for_losing() && !role("FakeHarvester").counts_for_losing());
         assert_eq!(sonic.max_health(Faction::Atreides), 2000.0);
         assert_eq!(role("ORAATrooper").kind(), UnitKind::Infantry);
         assert_eq!(role("GUNIAP").kind(), UnitKind::Aircraft);

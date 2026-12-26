@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::battlefield::{Ground, Terrain, grid_to_world, next_random, world_to_grid};
+use crate::battlefield::{CELL_SIDE, Ground, Terrain, grid_to_world, next_random, world_to_grid};
 use crate::game::{Faction, OpponentKind};
 use crate::units::{self, BuildTerms, Facing, Plot, Relations, Role, Unit, UnitKind};
 use crate::weapons::WeaponKind;
@@ -718,14 +718,16 @@ pub(crate) fn spot_for(
         .filter(|u| u.alive && u.owner == owner && towers.contains(&u.role))
         .count();
     let to_edge = towers.contains(&role) && standing >= towers.len();
+    let open = |plot| units::leaves_lanes(units, plot, LANE);
     to_edge
         .then(|| {
             room_near(units, terrain, role, house, at, |plot| {
-                at_edge(terrain, plot)
+                open(plot) && at_edge(terrain, plot)
             })
         })
         .flatten()
-        .or_else(|| room_near(units, terrain, role, house, at, |_| true))
+        .or_else(|| room_near(units, terrain, role, house, at, open))
+        .or_else(|| last_room_near(units, terrain, role, house, at))
 }
 
 /// An owner's construction yard, once its MCV has deployed. Until then, it has the MCV
@@ -857,10 +859,45 @@ fn room_near(
             let plot = role.plot_at(house, (x + reach * angle.cos(), z + reach * angle.sin()));
             let fits =
                 units::can_place_building(units, terrain, role, house, plot, Facing::default())
-                    && units::leaves_lanes(units, plot, LANE)
                     && fit(plot);
             fits.then(|| plot.center())
         })
+    })
+}
+
+/// The middle of the plot nearest a point that a building fits on, any within its widest ring,
+/// for when there is no room with lanes round it: it makes do with the least lane that can be
+/// driven through.
+fn last_room_near(
+    units: &[Unit],
+    terrain: &Terrain,
+    role: Role,
+    house: Faction,
+    (x, z): (f32, f32),
+) -> Option<(f32, f32)> {
+    let farthest = (BUILD_RINGS[BUILD_RINGS.len() - 1] / CELL_SIDE) as i32;
+    let first = role.plot_at(house, (x, z));
+    (1..=farthest).find_map(|ring| {
+        (-ring..=ring)
+            .flat_map(|du| (-ring..=ring).map(move |dv| (du, dv)))
+            .filter(|&(du, dv)| du.abs() == ring || dv.abs() == ring)
+            .map(|(du, dv)| Plot {
+                u: first.u + du,
+                v: first.v + dv,
+                ..first
+            })
+            .find(|&plot| {
+                units::leaves_lanes(units, plot, 1)
+                    && units::can_place_building(
+                        units,
+                        terrain,
+                        role,
+                        house,
+                        plot,
+                        Facing::default(),
+                    )
+            })
+            .map(|plot| plot.center())
     })
 }
 

@@ -24,6 +24,7 @@
 
 use crate::battlefield::{Terrain, next_random};
 use crate::game::Faction;
+use crate::rules::Section;
 use crate::units::{self, BuildTerms, Relations, Role, Unit, UnitKind};
 use std::sync::OnceLock;
 
@@ -55,112 +56,33 @@ pub enum Category {
 }
 
 impl Category {
-    fn named(name: &str) -> Option<Self> {
+    const ALL: [Category; 9] = {
         use Category::*;
-        Some(match name.to_ascii_lowercase().as_str() {
-            "critical" => Critical,
-            "core" => Core,
-            "defence" => Defence,
-            "manufacturing" => Manufacturing,
-            "resource" => Resource,
-            "foot" => Foot,
-            "tank" => Tank,
-            "air" => Air,
-            "special" => Special,
-            _ => return None,
-        })
+        [
+            Critical,
+            Core,
+            Defence,
+            Manufacturing,
+            Resource,
+            Foot,
+            Tank,
+            Air,
+            Special,
+        ]
+    };
+
+    fn named(name: &str) -> Option<Self> {
+        Category::ALL
+            .into_iter()
+            .find(|category| format!("{category:?}").eq_ignore_ascii_case(name))
     }
-}
 
-/// The rules' `Ai…` flag of each kind that has one.
-const CATEGORIES: [(&str, Category); 66] = {
-    use Category::*;
-    [
-        ("HKConYard", Critical),
-        ("HKSmWindtrap", Critical),
-        ("HKBarracks", Manufacturing),
-        ("HKFlameTurret", Defence),
-        ("HKGunTurret", Defence),
-        ("HKOutpost", Core),
-        ("HKRefinery", Resource),
-        ("HKFactory", Manufacturing),
-        ("HKHanger", Manufacturing),
-        ("HKHelipad", Critical),
-        ("HKStarport", Manufacturing),
-        ("HKPalace", Core),
-        ("ATConYard", Critical),
-        ("ATSmWindtrap", Critical),
-        ("ATBarracks", Manufacturing),
-        ("ATPillBox", Defence),
-        ("ATRocketTurret", Defence),
-        ("ATRefinery", Resource),
-        ("ATOutpost", Core),
-        ("ATFactory", Manufacturing),
-        ("ATHanger", Manufacturing),
-        ("ATHelipad", Critical),
-        ("ATStarport", Manufacturing),
-        ("ATPalace", Core),
-        ("ORConYard", Critical),
-        ("ORSmWindtrap", Critical),
-        ("ORBarracks", Manufacturing),
-        ("ORRefinery", Resource),
-        ("OROutpost", Core),
-        ("ORFactory", Manufacturing),
-        ("ORStarport", Manufacturing),
-        ("ORPalace", Core),
-        ("ORHanger", Manufacturing),
-        ("ORPopUpTurret", Defence),
-        ("ORGasTurret", Defence),
-        ("Harvester", Critical),
-        ("MCV", Special),
-        ("Carryall", Critical),
-        ("ATKindjal", Foot),
-        ("ATInfantry", Foot),
-        ("ATSniper", Foot),
-        ("ATEngineer", Special),
-        ("HKLightInf", Foot),
-        ("HKFlamer", Foot),
-        ("HKTrooper", Foot),
-        ("HKEngineer", Special),
-        ("ORMortar", Foot),
-        ("ORChemical", Foot),
-        ("ORAATrooper", Foot),
-        ("ORSaboteur", Special),
-        ("OREngineer", Special),
-        ("HKFlame", Tank),
-        ("HKAssault", Tank),
-        ("HKBuzzsaw", Tank),
-        ("HKGunship", Air),
-        ("HKInkVine", Tank),
-        ("HKADVCarryall", Air),
-        ("ATTrike", Tank),
-        ("ATMongoose", Tank),
-        ("ATOrni", Air),
-        ("ATADVCarryall", Air),
-        ("ORLaserTank", Tank),
-        ("ORDustScout", Tank),
-        ("ORAPC", Tank),
-        ("ORADVCarryall", Air),
-        ("HKMissile", Special),
-    ]
-};
-
-/// The category of a kind of a house's: its house's own entry, or the shared one.
-pub fn category(role: Role, house: Faction) -> Option<Category> {
-    // The rules' names, looked up once.
-    static NAMED: OnceLock<Vec<(Role, Faction, Category)>> = OnceLock::new();
-    let named = NAMED.get_or_init(|| {
-        CATEGORIES
-            .iter()
-            .filter_map(|&(name, category)| Role::named(name).map(|(r, h)| (r, h, category)))
-            .collect()
-    });
-    let mut of_role = named.iter().filter(|&&(r, ..)| r == role);
-    of_role
-        .clone()
-        .find(|&&(_, h, _)| h == house)
-        .or_else(|| of_role.next())
-        .map(|&(.., category)| category)
+    /// The one whose flag a kind's section of the rules has.
+    pub fn of(section: &Section) -> Option<Self> {
+        Category::ALL
+            .into_iter()
+            .find(|category| section.is(&format!("Ai{category:?}")))
+    }
 }
 
 /// A section's keys and numbers, as an `.ini` of the AI's has them; the last wins.
@@ -779,7 +701,7 @@ impl OriginalAi {
         }
         let tech = self.settings.tech;
         let fits = |role: Role, category: Category| {
-            self::category(role, house) == Some(category)
+            role.ai_category(house) == Some(category)
                 && can(role)
                 && match category {
                     Category::Resource => {
@@ -818,7 +740,7 @@ impl OriginalAi {
         let section = "BuildingConstructionRatios";
         let built = |category: Category| {
             self.count(units, |u| {
-                u.kind.is_building() && self::category(u.role, u.house) == Some(category)
+                u.kind.is_building() && u.role.ai_category(u.house) == Some(category)
             }) as f32
         };
         let total: f32 = [
@@ -895,7 +817,7 @@ impl OriginalAi {
                 let section = "UnitConstructionRatios";
                 let of = |c: Category| {
                     self.count(units, |u| {
-                        !u.kind.is_building() && category(u.role, u.house) == Some(c)
+                        !u.kind.is_building() && u.role.ai_category(u.house) == Some(c)
                     }) as f32
                 };
                 let kinds = [
@@ -919,7 +841,7 @@ impl OriginalAi {
                 let roll = next_random(&mut self.random);
                 order.into_iter().find_map(|(_, c)| {
                     let can: Vec<Role> = units::every_role()
-                        .filter(|&r| category(r, house) == Some(c) && affordable(units, r))
+                        .filter(|&r| r.ai_category(house) == Some(c) && affordable(units, r))
                         .collect();
                     (!can.is_empty()).then(|| can[(roll * can.len() as f32) as usize % can.len()])
                 })
@@ -1332,7 +1254,7 @@ impl OriginalAi {
 fn counts_as_building(role: Role, house: Faction) -> bool {
     role.kind() == UnitKind::Building
         && role != Role::Wall
-        && category(role, house) != Some(Category::Defence)
+        && role.ai_category(house) != Some(Category::Defence)
 }
 
 /// The kinds of an object set, by their roles.
@@ -1529,12 +1451,12 @@ pub(crate) mod tests {
         );
         units.extend(at(&[(Role::Refinery, UnitKind::Building, 1, (800.0, 0.0))]));
         let next = ai.next_building(&units, house).unwrap();
-        assert_eq!(category(next, house), Some(Category::Manufacturing));
+        assert_eq!(next.ai_category(house), Some(Category::Manufacturing));
         assert_eq!(ai.started, 2, "past its start script");
         // Then the category furthest below its share: none of the core yet.
         units.extend(at(&[(next, UnitKind::Building, 1, (1200.0, 0.0))]));
         let next = ai.next_building(&units, house).unwrap();
-        assert_ne!(category(next, house), Some(Category::Resource));
+        assert_ne!(next.ai_category(house), Some(Category::Resource));
     }
 
     #[test]
@@ -1733,24 +1655,25 @@ pub(crate) mod tests {
     #[test]
     fn the_rules_categories_name_their_kinds() {
         assert_eq!(
-            category(Role::Refinery, Faction::Ordos),
+            Role::Refinery.ai_category(Faction::Ordos),
             Some(Category::Resource)
         );
         assert_eq!(
-            category(Role::Harvester, Faction::Ordos),
+            Role::Harvester.ai_category(Faction::Ordos),
             Some(Category::Critical)
         );
         assert_eq!(
-            category(Role::HkAssault, Faction::Harkonnen),
+            Role::HkAssault.ai_category(Faction::Harkonnen),
             Some(Category::Tank)
         );
         assert_eq!(
-            category(Role::HkMissile, Faction::Harkonnen),
+            Role::HkMissile.ai_category(Faction::Harkonnen),
             Some(Category::Special)
         );
-        for &(name, _) in &CATEGORIES {
-            assert!(Role::named(name).is_some(), "{name}");
-        }
+        assert_eq!(
+            Role::AtSonicTank.ai_category(Faction::Atreides),
+            Some(Category::Special)
+        );
     }
 
     #[test]

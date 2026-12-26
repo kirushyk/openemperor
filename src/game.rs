@@ -17,6 +17,7 @@ use crate::mission::{self, Script};
 use crate::net::{Found, Member, News, Search, Session, Turn, Wish, sum_of};
 use crate::original_ai::{self, OriginalAi};
 use crate::platform::{Event, Fingerprint, Key, Modifier};
+use crate::rules;
 use crate::save::{self, Saved};
 use crate::strategy::Strategy;
 use crate::tok::Token;
@@ -74,11 +75,6 @@ pub const MOVIE_SECONDS: f32 = 3.0;
 const OPENING_WAIT_SECONDS: f32 = 0.2;
 /// What the player and any opponents start with outside a skirmish, which sets its own.
 const DEFAULT_BATTLE_MONEY: i32 = 10000;
-/// What the starting units of the player's side in a territory's battle are worth, and of the
-/// enemy's: the rules' `UnitValueAttacker` and `UnitValueDefender`, which GAME.EXE gives by
-/// who is the player, not by who attacks.
-const UNIT_VALUE_ATTACKER: i32 = 20;
-const UNIT_VALUE_DEFENDER: i32 = 5;
 /// The highest tech level a side's starting units are bought up to, as GAME.EXE caps it.
 const MOST_TECH: u32 = 8;
 /// A selection smaller than this each way, at 1080 pixels tall, counts as a click.
@@ -104,60 +100,19 @@ pub enum Entry {
     CancelOrder,
 }
 
-/// What each house can order through its starport, as the original's `Starportable` among
-/// what we have, in the order of its `[UnitTypes]`.
-fn starportable(house: Faction) -> &'static [Role] {
-    match house {
-        Faction::Atreides => &[
-            Role::AtTrike,
-            Role::AtApc,
-            Role::AtRepairUnit,
-            Role::AtMongoose,
-            Role::AtMinotaurus,
-            Role::AtOrni,
-            Role::AdvCarryall,
-            Role::Harvester,
-            Role::Mcv,
-            Role::Carryall,
-        ],
-        Faction::Harkonnen => &[
-            Role::HkBuzzsaw,
-            Role::HkAssault,
-            Role::HkFlame,
-            Role::HkInkVine,
-            Role::HkMissile,
-            Role::HkDevastator,
-            Role::HkGunship,
-            Role::AdvCarryall,
-            Role::Harvester,
-            Role::Mcv,
-            Role::Carryall,
-        ],
-        Faction::Ordos => &[
-            Role::OrDustScout,
-            Role::OrLaserTank,
-            Role::OrApc,
-            Role::OrKobra,
-            Role::OrEits,
-            Role::AdvCarryall,
-            Role::Harvester,
-            Role::Mcv,
-            Role::Carryall,
-        ],
-    }
+/// What each house can order through its starport: the original's `Starportable`, in the order
+/// of its `[UnitTypes]`.
+fn starportable(house: Faction) -> impl Iterator<Item = Role> {
+    units::made_for("UnitTypes", house)
+        .filter(|(section, _)| section.is("Starportable"))
+        .filter_map(|(_, role)| role)
 }
 
-/// The original's starport, from its `[General]` rules at 25 updates a second: prices change
-/// every `StarportCostUpdateDelay` by up to `StarportCostVariationPercent` either way; every
-/// `StarportStockIncreaseDelay` each kind has a `StarportStockIncreaseProb` chance of one more
-/// in stock; a delivery is of `StarportMaxDeliverySingle` at most; and the frigate comes
-/// `FrigateCountdown` after the order is paid.
-const STARPORT_PRICE_SECONDS: f32 = 60.0;
-const STARPORT_PRICE_VARIATION: f32 = 0.4;
-const STARPORT_STOCK_SECONDS: f32 = 40.0;
-const STARPORT_STOCK_CHANCE: f32 = 0.9;
-const STARPORT_MOST_IN_A_DELIVERY: usize = 6;
-const FRIGATE_SECONDS: f32 = 100.0;
+/// How many units one of the starport's deliveries is of at most, the rules'
+/// `StarportMaxDeliverySingle`.
+fn most_in_a_delivery() -> usize {
+    rules::general("StarportMaxDeliverySingle") as usize
+}
 /// The most of one kind the starport's merchants ever have, and the most they start with.
 const STARPORT_MOST_STOCK: u8 = 6;
 const STARPORT_STARTING_STOCK: u8 = 3;
@@ -187,15 +142,14 @@ impl Market {
     fn open(house: Faction, random: u32) -> Self {
         let mut market = Market {
             offers: starportable(house)
-                .iter()
-                .map(|&role| Offer {
+                .map(|role| Offer {
                     role,
                     price: role.cost(house),
                     stock: 0,
                 })
                 .collect(),
-            price_in: STARPORT_PRICE_SECONDS,
-            stock_in: STARPORT_STOCK_SECONDS,
+            price_in: units::seconds("StarportCostUpdateDelay"),
+            stock_in: units::seconds("StarportStockIncreaseDelay"),
             random: random | 1,
             ..Market::default()
         };
@@ -210,9 +164,10 @@ impl Market {
     /// Gives each kind a new price, up to the variation either side of what it costs this
     /// house to make.
     fn reprice(&mut self, house: Faction) {
+        let variation = rules::general("StarportCostVariationPercent") / 100.0;
         for offer in &mut self.offers {
             let swing = battlefield::next_random(&mut self.random) * 2.0 - 1.0;
-            let price = offer.role.cost(house) as f32 * (1.0 + swing * STARPORT_PRICE_VARIATION);
+            let price = offer.role.cost(house) as f32 * (1.0 + swing * variation);
             offer.price = (price / 10.0).round() as i32 * 10;
         }
     }
@@ -221,14 +176,15 @@ impl Market {
     fn tick(&mut self, dt: f32, house: Faction) {
         self.price_in -= dt;
         if self.price_in <= 0.0 {
-            self.price_in += STARPORT_PRICE_SECONDS;
+            self.price_in += units::seconds("StarportCostUpdateDelay");
             self.reprice(house);
         }
         self.stock_in -= dt;
         if self.stock_in <= 0.0 {
-            self.stock_in += STARPORT_STOCK_SECONDS;
+            self.stock_in += units::seconds("StarportStockIncreaseDelay");
             for offer in &mut self.offers {
-                let comes = battlefield::next_random(&mut self.random) < STARPORT_STOCK_CHANCE;
+                let comes = battlefield::next_random(&mut self.random)
+                    < rules::general("StarportStockIncreaseProb") / 100.0;
                 if comes && offer.stock < STARPORT_MOST_STOCK {
                     offer.stock += 1;
                 }
@@ -257,7 +213,7 @@ impl Market {
             .offers
             .iter()
             .any(|o| o.role == role && usize::from(o.stock) > self.ordered(role));
-        if in_stock && self.order.len() < STARPORT_MOST_IN_A_DELIVERY && self.frigate.is_none() {
+        if in_stock && self.order.len() < most_in_a_delivery() && self.frigate.is_none() {
             self.order.push(role);
         }
     }
@@ -282,105 +238,40 @@ impl Market {
                 offer.stock = offer.stock.saturating_sub(1);
             }
         }
-        self.frigate = Some((std::mem::take(&mut self.order), FRIGATE_SECONDS));
+        self.frigate = Some((
+            std::mem::take(&mut self.order),
+            units::seconds("FrigateCountdown"),
+        ));
         true
     }
 }
 
 /// What the Upgrades menu lists before the allies' buildings, in the order of the original's
 /// `[BuildingTypes]`: the construction yard, which a deployed MCV is, comes last there.
-const UPGRADE_ORDER: [Role; 5] = [
-    Role::Barracks,
-    Role::Refinery,
-    Role::Factory,
-    Role::Hanger,
-    Role::Mcv,
-];
+fn upgrade_order(house: Faction) -> impl Iterator<Item = Role> {
+    building_order(house)
+        .chain([Role::Mcv])
+        .filter(|role| role.upgrade_cost().is_some())
+}
 
 /// What each house's Infantry menu lists, in the order of the original's `[UnitTypes]` in
 /// `Rules.txt`.
-fn infantry_order(house: Faction) -> &'static [Role] {
-    match house {
-        Faction::Atreides => &[
-            Role::Scout,
-            Role::AtInfantry,
-            Role::AtSniper,
-            Role::Engineer,
-            Role::AtKindjal,
-        ],
-        Faction::Harkonnen => &[
-            Role::Scout,
-            Role::HkLightInf,
-            Role::HkTrooper,
-            Role::Engineer,
-            Role::HkFlamer,
-        ],
-        Faction::Ordos => &[
-            Role::Scout,
-            Role::OrChemical,
-            Role::OrAaTrooper,
-            Role::Engineer,
-            Role::OrMortar,
-            Role::OrSaboteur,
-        ],
-    }
+fn infantry_order(house: Faction) -> impl Iterator<Item = Role> {
+    units::made_for("UnitTypes", house)
+        .filter_map(|(_, role)| role)
+        .filter(|role| role.kind() == UnitKind::Infantry)
 }
 
 /// What each house's Vehicles menu lists, in the order of the original's `[UnitTypes]`: what
 /// its factory makes, then its hangar with its palace's superweapon among it, then every
 /// house's harvester, MCV and carryall.
-fn vehicle_order(house: Faction) -> &'static [Entry] {
-    use Entry::{Make, Superweapon};
-    match house {
-        Faction::Atreides => &[
-            Make(Role::AtTrike),
-            Make(Role::AtMongoose),
-            Make(Role::AtApc),
-            Make(Role::AtRepairUnit),
-            Make(Role::AtMinotaurus),
-            Make(Role::AtSonicTank),
-            Make(Role::AtOrni),
-            Make(Role::AdvCarryall),
-            Superweapon,
-            Make(Role::AtAdp),
-            Make(Role::Harvester),
-            Make(Role::Mcv),
-            Make(Role::Carryall),
-        ],
-        Faction::Harkonnen => &[
-            Make(Role::HkBuzzsaw),
-            Make(Role::HkAssault),
-            Make(Role::HkFlame),
-            Make(Role::HkInkVine),
-            Make(Role::HkMissile),
-            Make(Role::HkDevastator),
-            Make(Role::HkGunship),
-            Make(Role::AdvCarryall),
-            Superweapon,
-            Make(Role::HkAdp),
-            Make(Role::Harvester),
-            Make(Role::Mcv),
-            Make(Role::Carryall),
-        ],
-        Faction::Ordos => &[
-            Make(Role::OrDustScout),
-            Make(Role::OrLaserTank),
-            Make(Role::OrApc),
-            Make(Role::OrKobra),
-            Make(Role::OrDeviator),
-            Make(Role::OrEits),
-            Make(Role::AdvCarryall),
-            Superweapon,
-            Make(Role::OrAdp),
-            Make(Role::Harvester),
-            Make(Role::Mcv),
-            Make(Role::Carryall),
-        ],
-    }
+fn vehicle_order(house: Faction) -> impl Iterator<Item = Entry> {
+    let made = units::made_for("UnitTypes", house);
+    made.filter(|(_, role)| role.is_none_or(|role| role.kind() != UnitKind::Infantry))
+        // What is no unit of ours that its palace makes.
+        .map(|(_, role)| role.map_or(Entry::Superweapon, Entry::Make))
 }
 
-/// What each house's Buildings menu lists, in the order of the original's `[BuildingTypes]`.
-/// Ordos have no landing pad. A refinery's further pads are among the upgrades.
 /// The base a skirmish side starts with about its construction yard when the setup asks for
 /// a prebuilt one: power, a refinery, which brings its harvester, and somewhere to make
 /// soldiers and machines. The original has no such start; these are ours.
@@ -392,38 +283,24 @@ const PREBUILT_BASE: [Role; 5] = [
     Role::Factory,
 ];
 
+/// What each house's Buildings menu lists, in the order of the original's `[BuildingTypes]`.
+/// Ordos have no landing pad. A refinery's further pads are among the upgrades.
 fn building_order(house: Faction) -> impl Iterator<Item = Role> {
-    let [lesser, greater] = Role::towers_of(house);
-    [
-        Role::Windtrap,
-        Role::Barracks,
-        Role::Wall,
-        Role::Refinery,
-        Role::Factory,
-        Role::Outpost,
-        lesser,
-        greater,
-        Role::Hanger,
-        Role::Helipad,
-        Role::Starport,
-        Role::Palace(house),
-    ]
-    .into_iter()
-    .filter(move |role| role.made_by(house))
+    units::made_for("BuildingTypes", house).filter_map(|(_, role)| role)
 }
 /// How long a side waits for a harvester to replace one it lost: the rules'
-/// `HarvReplacementDelay` of 1000 updates, running down only while it has fewer harvesters than
-/// refineries, the faster the more it lacks, and from the start of the battle.
-const HARVESTER_REPLACEMENT_SECONDS: f32 = 1000.0 / units::UPDATES_PER_SECOND;
+/// `HarvReplacementDelay`, running down only while it has fewer harvesters than refineries, the
+/// faster the more it lacks, and from the start of the battle.
+fn harvester_replacement_seconds() -> f32 {
+    units::seconds("HarvReplacementDelay")
+}
 /// With crates on, the most seconds between one crate dropping somewhere and the next, how long
 /// one lies before it is gone, the most lying about at once, and the most and least money in
 /// one, in steps of the least.
 const CRATE_SECONDS: f32 = 40.0;
 const CRATE_LASTS: f32 = 60.0;
-/// How long a crate a script puts down lies before it is gone, the rules' `[Crate]` `Lifespan`
-/// of 10000 updates, and what one of money holds: GAME.EXE's 1000 for a crate whose kind
-/// gives no `CrateGiftObject`, as the script's plain `Crate` does not (0x49f445).
-const SCRIPT_CRATE_LASTS: f32 = 10_000.0 / units::UPDATES_PER_SECOND;
+/// What a crate of money a script puts down holds: GAME.EXE's 1000 for a crate whose kind gives
+/// no `CrateGiftObject`, as the script's plain `Crate` does not (0x49f445).
 const SCRIPT_CRATE_MONEY: i32 = 1000;
 const CRATES_AT_MOST: usize = 6;
 const CRATE_MONEY: (i32, i32) = (250, 1500);
@@ -756,8 +633,9 @@ impl Speech {
     fn quiet_for(self) -> f32 {
         match self {
             Speech::BaseUnderAttack | Speech::LowPower => 20.0,
-            // The harvester's rules' `AlertTimeOut`, 300 updates.
-            Speech::HarvesterUnderAttack => 300.0 / units::UPDATES_PER_SECOND,
+            Speech::HarvesterUnderAttack => {
+                rules::figure("Harvester", "AlertTimeOut") / units::UPDATES_PER_SECOND
+            }
             _ => 3.0,
         }
     }
@@ -852,7 +730,7 @@ pub enum Said {
 }
 
 /// The three playable factions: A is blue, H red, O cyan. Each is shown as its planet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Faction {
     Atreides,
     Harkonnen,
@@ -1491,7 +1369,8 @@ impl mission::Battle for Game {
     fn new_side(&mut self) -> i32 {
         let owner = self.teams.add();
         self.money.push(0);
-        self.short_of_harvesters.push(HARVESTER_REPLACEMENT_SECONDS);
+        self.short_of_harvesters
+            .push(harvester_replacement_seconds());
         self.reported_defeated.push(false);
         self.strategies.push(self.new_strategy(owner));
         if !self.original_ais.is_empty() {
@@ -2044,7 +1923,8 @@ impl mission::Battle for Game {
             z,
             kind: units::CrateKind::Money,
             gift,
-            left: SCRIPT_CRATE_LASTS,
+            // The rules' `[Crate]` `Lifespan`.
+            left: rules::figure("Crate", "Lifespan") / units::UPDATES_PER_SECOND,
         });
     }
 
@@ -3515,14 +3395,10 @@ impl Game {
         };
         let own: Vec<Entry> = match tab {
             BuildTab::Infantry => infantry_order(house)
-                .iter()
-                .copied()
                 .chain(allied(true))
                 .map(Entry::Make)
                 .collect(),
             BuildTab::Vehicles => vehicle_order(house)
-                .iter()
-                .copied()
                 .chain(allied(false).map(Entry::Make))
                 .collect(),
             BuildTab::Buildings => building_order(house)
@@ -3531,8 +3407,7 @@ impl Game {
                 .chain(allies.iter().filter_map(|ally| ally.main_building()))
                 .map(Entry::Make)
                 .collect(),
-            BuildTab::Upgrades => UPGRADE_ORDER
-                .into_iter()
+            BuildTab::Upgrades => upgrade_order(house)
                 .chain(allies.iter().filter_map(|ally| ally.main_building()))
                 .chain(
                     self.mini_houses_taken(None)
@@ -3555,14 +3430,9 @@ impl Game {
                     .flat_map(move |mini| mini.made(infantry))
             };
             let made: Vec<Role> = match tab {
-                BuildTab::Infantry => infantry_order(other)
-                    .iter()
-                    .copied()
-                    .chain(of_mini_houses(true))
-                    .collect(),
+                BuildTab::Infantry => infantry_order(other).chain(of_mini_houses(true)).collect(),
                 BuildTab::Vehicles => vehicle_order(other)
-                    .iter()
-                    .filter_map(|&entry| match entry {
+                    .filter_map(|entry| match entry {
                         Entry::Make(role) => Some(role),
                         _ => None,
                     })
@@ -4264,7 +4134,7 @@ impl Game {
             if *wait > 0.0 {
                 continue;
             }
-            *wait = HARVESTER_REPLACEMENT_SECONDS;
+            *wait = harvester_replacement_seconds();
             let ids = (self.next_unit_id, self.next_unit_id + 1);
             self.next_unit_id += 2;
             units::deliver_harvester(&mut self.units, terrain, (refinery, false), ids);
@@ -6383,9 +6253,9 @@ impl Game {
             let (x, z) = self.side_starts[owner]
                 .unwrap_or_else(|| crate::mission::Battle::base(self, owner as i32));
             let worth = if player {
-                UNIT_VALUE_ATTACKER
+                rules::general("UnitValueAttacker") as i32
             } else {
-                UNIT_VALUE_DEFENDER
+                rules::general("UnitValueDefender") as i32
             };
             let tech = (tech + 1).min(MOST_TECH);
             let put = |units: &mut Vec<Unit>, thing, at, dug_in, id| {
@@ -6824,7 +6694,7 @@ impl Game {
             vec![DEFAULT_BATTLE_MONEY; 1 + self.commanders.len().max(1)]
         };
         self.refineries_served.clear();
-        self.short_of_harvesters = vec![HARVESTER_REPLACEMENT_SECONDS; self.money.len()];
+        self.short_of_harvesters = vec![harvester_replacement_seconds(); self.money.len()];
         self.crates.clear();
         self.crate_wait = CRATE_SECONDS / 2.0;
         self.crate_random = map as u32 * 2 + 7;
@@ -9450,41 +9320,31 @@ fn autosave_name(house: Faction, phase: u32) -> Option<String> {
     Some(format!("{house} {chapter}"))
 }
 
-/// How often cash comes with no spice on the map, between the rules'
-/// `CashDeliveryWhenNoSpiceFrequencyMin` and `Max` updates after the last, and how much, between
-/// `CashDeliveryWhenNoSpiceAmountMin` and `Max`.
-const CASH_EVERY: (f32, f32) = (
-    4000.0 / units::UPDATES_PER_SECOND,
-    8000.0 / units::UPDATES_PER_SECOND,
-);
-const CASH_AMOUNT: (i32, i32) = (10_000, 20_000);
-
 /// A side's delivery of cash at this time of the battle: when the next is due, set by chance
-/// once none is, and the cash that comes now, once it is due.
+/// once none is, and the cash that comes now, once it is due. With no spice on the map it comes
+/// between the rules' `CashDeliveryWhenNoSpiceFrequencyMin` and `Max` updates after the last,
+/// and is between `CashDeliveryWhenNoSpiceAmountMin` and `Max`.
 fn cash_delivery(due: Option<f32>, now: f32, random: &mut u32) -> (Option<f32>, i32) {
+    let mut between = |figure: &str| {
+        let limit = |end: &str| rules::general(&format!("CashDeliveryWhenNoSpice{figure}{end}"));
+        let (least, most) = (limit("Min"), limit("Max"));
+        least + battlefield::next_random(random) * (most - least)
+    };
     match due {
-        None => {
-            let chance = battlefield::next_random(random);
-            let wait = CASH_EVERY.0 + chance * (CASH_EVERY.1 - CASH_EVERY.0);
-            (Some(now + wait), 0)
-        }
-        Some(due) if now >= due => {
-            let chance = battlefield::next_random(random);
-            let spread = (CASH_AMOUNT.1 - CASH_AMOUNT.0) as f32;
-            (None, CASH_AMOUNT.0 + (chance * spread) as i32)
-        }
+        None => (
+            Some(now + between("Frequency") / units::UPDATES_PER_SECOND),
+            0,
+        ),
+        Some(due) if now >= due => (None, between("Amount") as i32),
         due => (due, 0),
     }
 }
 
-/// The rules' reinforcements: what the first a side gets is worth and what each after is, the
-/// ticks between those from a territory, with up to so many more by chance, and how many ticks
-/// ahead their coming is told.
-const UNIT_VALUE_INITIAL_REINFORCEMENTS: i32 = 20;
-const UNIT_VALUE_SUBSEQUENT_REINFORCEMENTS: i32 = 10;
-const TICKS_BETWEEN_REINFORCEMENTS: u32 = 6600;
-const TICKS_BETWEEN_REINFORCEMENTS_VARIATION: u32 = 600;
-const TICKS_BEFORE_REINFORCEMENTS_FOR_MESSAGE: i32 = 100;
+/// How many ticks ahead the coming of reinforcements is told, the rules'
+/// `TicksBeforeReinforcementsForMessage`.
+fn ticks_told_ahead() -> i32 {
+    rules::general("TicksBeforeReinforcementsForMessage") as i32
+}
 /// When the first from a territory come, past the message's ticks: so many ticks, with up to
 /// so many more by chance (0x522cee); and up to how many more by chance each later one comes
 /// (0x522f5e).
@@ -9523,18 +9383,18 @@ impl Reinforcements {
         let streams = from
             .iter()
             .map(|&territory| {
-                let every = TICKS_BETWEEN_REINFORCEMENTS as i32
-                    + chance(TICKS_BETWEEN_REINFORCEMENTS_VARIATION);
+                let every = rules::general("TicksBetweenReinforcements") as i32
+                    + chance(rules::general("TicksBetweenReinforcementsVariation") as u32);
                 let first = FIRST_REINFORCEMENTS
                     + chance(FIRST_REINFORCEMENTS_VARIATION)
-                    + TICKS_BEFORE_REINFORCEMENTS_FOR_MESSAGE;
+                    + ticks_told_ahead();
                 (territory, first, every)
             })
             .collect();
         Reinforcements {
             house,
             tech,
-            worth: UNIT_VALUE_INITIAL_REINFORCEMENTS,
+            worth: rules::general("UnitValueInitialReinforcements") as i32,
             share: 100,
             streams,
         }
@@ -9546,7 +9406,7 @@ impl Reinforcements {
     fn advance(&mut self, before: i32, now: i32, random: &mut u32) -> Vec<Reinforcing> {
         let mut done = Vec::new();
         for (territory, due, every) in &mut self.streams {
-            let told = *due - TICKS_BEFORE_REINFORCEMENTS_FOR_MESSAGE;
+            let told = *due - ticks_told_ahead();
             if before < told && told <= now {
                 done.push(Reinforcing::Approaching(*territory));
             }
@@ -9557,7 +9417,7 @@ impl Reinforcements {
                 ));
                 let later = battlefield::xorshift(random) % LATER_REINFORCEMENTS_VARIATION;
                 *due += *every + later as i32;
-                self.worth = UNIT_VALUE_SUBSEQUENT_REINFORCEMENTS;
+                self.worth = rules::general("UnitValueSubsequentReinforcements") as i32;
             }
         }
         done
@@ -13108,7 +12968,7 @@ mod tests {
         assert_eq!(refineries, 1);
         game.units
             .retain(|u| u.owner != 0 || !matches!(u.role, Role::Harvester | Role::Carryall));
-        game.update(HARVESTER_REPLACEMENT_SECONDS - 1.0);
+        game.update(harvester_replacement_seconds() - 1.0);
         assert_eq!(mine(&game, Role::Harvester), 0, "not yet");
         game.update(1.5);
         assert_eq!(mine(&game, Role::Harvester), 1);
@@ -13320,14 +13180,15 @@ mod tests {
         let (x, y) = buildable_spot_on_screen(&mut game);
         game.handle(Event::MouseMove(x, y));
         let squares = game.placing_squares();
-        // All its plot but the squares its `Occupy` leaves open ground.
+        // All its plot but the squares its `Occupy` leaves open ground, and the three rows in
+        // front it keeps clear.
         let (cols, rows) = Role::Factory.plot_size(game.faction_of(0));
         let open = match game.faction_of(0) {
             Faction::Atreides => 1,
             Faction::Harkonnen => 4,
             _ => 0,
         };
-        assert_eq!(squares.len(), (cols * rows) as usize - open);
+        assert_eq!(squares.len(), (cols * (rows + 3)) as usize - open);
         assert!(squares.iter().all(|&(_, s)| s != PlaceSquare::Blocked));
         let exits: Vec<_> = squares
             .iter()
@@ -13336,7 +13197,7 @@ mod tests {
             .collect();
         assert_eq!(exits.len(), 2, "the factory's way out shows");
         let last_row = squares.iter().map(|&((_, v), _)| v).max().unwrap();
-        assert!(exits.iter().all(|&(_, v)| v == last_row));
+        assert!(exits.iter().all(|&(_, v)| v == last_row - 3));
         let objects = crate::render::build_frame(&game).objects.len();
         game.site = Site::Idle;
         assert!(game.placing_squares().is_empty());
@@ -16718,7 +16579,7 @@ mod tests {
             .retain(|u| u.owner != 1 || u.role != Role::Barracks);
         game.money[1] += 4000;
         // After what it already has on its way.
-        let back = game.battle_time + 80.0;
+        let back = game.battle_time + 240.0;
         while game.battle_time < back {
             game.update(0.25);
         }
@@ -21864,8 +21725,7 @@ mod tests {
         );
         game.units[starports[0]].alive = true;
         assert!(game.can_produce(Role::HkDevastator));
-        assert_eq!(Role::AtAdp.needs(), Some(Role::Starport));
-        assert_eq!(Role::OrAdp.needs(), Some(Role::Starport));
+        assert_eq!(Role::AtAdp.needs(), None, "it has none");
     }
 
     #[test]
@@ -21899,7 +21759,7 @@ mod tests {
         // Prices move every minute; stock comes in.
         let before: Vec<i32> = game.market().offers.iter().map(|o| o.price).collect();
         game.market.offers[0].stock = 2;
-        game.update(STARPORT_PRICE_SECONDS + 1.0);
+        game.update(units::seconds("StarportCostUpdateDelay") + 1.0);
         let after: Vec<i32> = game.market().offers.iter().map(|o| o.price).collect();
         assert_ne!(before, after);
         assert!(game.market().offers[0].stock >= 2);
@@ -21947,7 +21807,7 @@ mod tests {
                 }
             }
         };
-        run(&mut game, FRIGATE_SECONDS - 0.5);
+        run(&mut game, units::seconds("FrigateCountdown") - 0.5);
         assert_eq!(trikes(&game), had, "not yet");
         let frigate = game.frigate.as_ref().expect("on its way in");
         assert!(frigate.cargo == [Role::AtTrike] && frigate.flight != units::Flight::Down);
@@ -21974,7 +21834,7 @@ mod tests {
                 click_hud(&mut game, Action::BuildCell(cell));
             }
         }
-        assert_eq!(game.market().order.len(), STARPORT_MOST_IN_A_DELIVERY);
+        assert_eq!(game.market().order.len(), most_in_a_delivery());
         click_hud(&mut game, Action::BuildCell(purchase + 1));
         assert!(game.market().order.is_empty(), "cancelled");
     }
@@ -22159,7 +22019,7 @@ mod tests {
         assert!(game.combat.noises.iter().any(|n| n.made == Made::Projected));
         let count = game.units.len();
         game.units[replica.unwrap()].fade();
-        game.advance_world(units::REPLICA_FADES_SECONDS + 0.04);
+        game.advance_world(*units::REPLICA_FADES_SECONDS + 0.04);
         assert_eq!(
             game.units.len(),
             count - 1,
@@ -22299,7 +22159,7 @@ mod tests {
             game.worms
                 .surface
                 .first()
-                .is_none_or(|w| w.health < units::SURFACE_WORM_HEALTH),
+                .is_none_or(|w| w.health < *units::SURFACE_WORM_HEALTH),
             "hurt, or gone below"
         );
     }

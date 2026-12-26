@@ -6,14 +6,16 @@
 
 use crate::battlefield::{self, CELL_SIDE, Terrain, next_random};
 use crate::game::{Faction, TeamColor};
+use crate::rules::{NOTHING, Section, general, rules};
 use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::{PI, TAU};
+use std::sync::LazyLock;
 
 use crate::units::{
-    Armour, BURNS_PAST, CANNON_HEIGHT, CANNON_SIDES, Debris, Explosion, LEECH_LIFE, Leech, Point,
-    REPLICA_BULLET_DAMAGE, ROCKET_SIDES, Relations, Role, SMOKES_PAST, TUBE_HEIGHT, Target,
-    UPDATES_PER_SECOND, Unit, UnitKind, Wound, are_enemies, are_friends, distance, substeps,
-    turn_between,
+    Armour, BURNS_PAST, CANNON_HEIGHT, CANNON_SIDES, Debris, Explosion, HOUSES, LEECH_LIFE, Leech,
+    Point, REPLICA_BULLET_DAMAGE, ROCKET_SIDES, Relations, Role, SMOKES_PAST, TUBE_HEIGHT, Target,
+    UPDATES_PER_SECOND, Unit, UnitKind, Wound, are_enemies, are_friends, distance, every_kind,
+    substeps, turn_between,
 };
 
 /// A unit with nothing in range looks again this often, in seconds.
@@ -33,18 +35,14 @@ const SHELL_BLAST_RADIUS: f32 = 72.41;
 /// lands, and how fast they fall.
 const EYE_BOMBS: usize = 6;
 const BOMB_SPREAD: f32 = 99.56;
-const BOMB_GRAVITY: f32 = BULLET_GRAVITY * UPDATES_PER_SECOND * UPDATES_PER_SECOND;
 /// How much faster what is lobbed falls each update, in world units an update: the rules'
 /// `BulletGravity`.
-const BULLET_GRAVITY: f32 = 1.0;
+static BULLET_GRAVITY: LazyLock<f32> = LazyLock::new(|| general("BulletGravity"));
 /// How near an enemy aircraft has to come to an anti-aircraft mine to set it off, and how many rockets
 /// it bursts into.
 const OR_ADP_TRIGGER: f32 = 203.6;
 const OR_ADP_ROCKETS: usize = 6;
 
-/// A Heavy Strider's shells fly faster and lower than an inkvine catapult's.
-const BOMBARD_SPEED: f32 = 497.8;
-const BOMBARD_ARC: f32 = 0.2;
 /// How long a Heavy Strider calms down once all four cannons have fired, in seconds.
 const BOMBARD_CALM_SECONDS: f32 = 7.0;
 /// How long a cannon takes to come forward again after it recoils.
@@ -57,15 +55,11 @@ const RELOAD_SLACK: f32 = 1e-3;
 
 /// How long a missile tank takes to reload once its whole salvo has gone, in seconds.
 const ROCKET_RELOAD_SECONDS: f32 = 8.0;
-/// How long a rocket turret reloads after its second two rockets: the rest of its
-/// `ReloadCount` of 45 updates from its first, which its second come 10 updates after, as its
-/// model's `Fire 0` plays its two launches.
-const TOWER_RELOAD_SECONDS: f32 = (45.0 - TOWER_TWIN_GAP_UPDATES) / UPDATES_PER_SECOND;
+/// How long after a rocket turret's first two rockets its second come, in updates, as its
+/// model's `Fire 0` plays its two launches. It then reloads for the rest of its `ReloadCount`.
 const TOWER_TWIN_GAP_UPDATES: f32 = 10.0;
 /// How long a Devastator's rockets come after one another.
 const WALKER_ROCKET_GAP_SECONDS: f32 = 0.3;
-/// How long its rocket launcher reloads: its `HKDevastatorMissile`'s `ReloadCount`.
-const WALKER_LAUNCHER_RELOAD_SECONDS: f32 = 80.0 / UPDATES_PER_SECOND;
 
 /// Radians per second whatever must face its target turns towards it.
 const AIM_TURN: f32 = 2.0;
@@ -155,59 +149,55 @@ impl Superweapon {
         }
     }
 
+    /// What the original's rules call it.
+    pub fn rules_name(self) -> &'static str {
+        match self {
+            Superweapon::AtHawkWeapon => "ATHawkWeapon",
+            Superweapon::HkDeathHand => "HKDeathHand",
+            Superweapon::OrBeamWeapon => "ORBeamWeapon",
+        }
+    }
+
+    /// Its kind's section of the rules.
+    fn rules(self) -> &'static Section {
+        rules().section(self.rules_name()).unwrap_or(&NOTHING)
+    }
+
     /// How long it takes to come ready, from its palace being finished or from its last
-    /// launch: its kind's `BuildTime` in updates, 5184 for the Death Hand, 4536 for the Hawk
-    /// Strike and 6220 for the Chaos Lightning.
+    /// launch: its kind's `BuildTime`.
     pub fn charge_seconds(self) -> f32 {
-        let updates = match self {
-            Superweapon::AtHawkWeapon => 4536.0,
-            Superweapon::HkDeathHand => 5184.0,
-            Superweapon::OrBeamWeapon => 6220.0,
-        };
-        updates / UPDATES_PER_SECOND
+        self.rules().number("BuildTime").unwrap_or(0.0) / UPDATES_PER_SECOND
     }
 
     /// How long it takes from its palace to a place this far off: the Death Hand flies at its
-    /// own `Speed` of 40 an update; `Hawk_B` and `Beserk_B` are `Continuous`, as a sonic
-    /// tank's and a flame thrower's are, and reach where they were sent at once.
+    /// own `Speed`; `Hawk_B` and `Beserk_B` are `Continuous`, as a sonic tank's and a flame
+    /// thrower's are, and reach where they were sent at once.
     pub fn flight_seconds(self, away: f32) -> f32 {
-        match self {
-            Superweapon::HkDeathHand => away / (DEATH_HAND_SPEED * UPDATES_PER_SECOND),
-            Superweapon::AtHawkWeapon | Superweapon::OrBeamWeapon => 0.0,
-        }
+        self.rules()
+            .number("Speed")
+            .map_or(0.0, |speed| away / (speed * UPDATES_PER_SECOND))
     }
 
     /// How far round where it lands it does what it does: the radiation it leaves, for the
     /// Death Hand; the `BlastRadius` of `Hawk_B` and `Beserk_B` for the others.
     pub fn reach(self) -> f32 {
-        match self {
-            Superweapon::HkDeathHand => DEATH_HAND_SPLAT_RADIUS,
-            Superweapon::AtHawkWeapon | Superweapon::OrBeamWeapon => STRIKE_BLAST_RADIUS,
-        }
+        let bullet = match self {
+            Superweapon::HkDeathHand => DEATH_HAND_SPLAT.bullet,
+            Superweapon::AtHawkWeapon | Superweapon::OrBeamWeapon => self.bullet(),
+        };
+        bullet.blast.unwrap_or(0.0)
     }
 
-    /// What it fires from its palace, and how far that bursts.
-    fn bullet(self) -> (Bullet, f32) {
-        match self {
-            Superweapon::HkDeathHand => (DEATH_HAND_BOMB, DEATH_HAND_BLAST_RADIUS),
-            Superweapon::AtHawkWeapon => (HAWK_BULLET, STRIKE_BLAST_RADIUS),
-            Superweapon::OrBeamWeapon => (BESERK_BULLET, STRIKE_BLAST_RADIUS),
-        }
+    /// What it fires from its palace: the bullet its `Resource` ends in, after the sight its
+    /// palace gives.
+    fn bullet(self) -> Bullet {
+        let name = self.rules().parts("Resource").last();
+        Bullet::named(name.unwrap_or_default())
     }
 }
 
 /// How long an invisible unit stays seen after it fires.
 pub const REVEAL_SECONDS: f32 = 4.0;
-/// How far a saboteur's explosion reaches: its bomb's `BlastRadius`, 32 to a tile.
-pub const OR_SABOTEUR_BLAST_RADIUS: f32 = 96.0;
-/// What a saboteur's and an infiltrator's bombs do: the original's SaboteurBomb and
-/// InfiltratorDeath, the same all the way out.
-const OR_SABOTEUR_BOMB: Bullet = Bullet::new(3000, Warhead::Howitzer, 0);
-const IX_INFILTRATOR_BOMB: Bullet = Bullet::new(1500, Warhead::Howitzer, 0);
-/// What a barrel does when it goes up: the original's `BarrelBomb`, whose warhead hurts
-/// everything alike, as far out as its `BlastRadius` of 128 of the original's units.
-const BARREL_BOMB: Bullet = Bullet::new(5000, Warhead::Whole, 0);
-const BARREL_BLAST_RADIUS: f32 = 128.0;
 /// How far ahead of a buzzsaw's middle its blade spins, how far it reaches from there, and
 /// how much it harms the infantry it cuts each second.
 pub const SAW_AHEAD: f32 = 0.42;
@@ -224,27 +214,43 @@ pub const OVERKILL_BLOWS_APART: f32 = 0.3;
 /// What is damaged leaves this many of them free for explosions.
 const WEAR_PARTICLES_AT_MOST: usize = 600;
 
-/// The Death Hand's `DeathHandBomb`, which a deployed Devastator sets off too: as strong at the
-/// edge of its `BlastRadius` as in its middle, sparing the side that fired it.
-const DEATH_HAND_BOMB: Bullet = Bullet::new(5000, Warhead::Death, 0).even();
-const DEATH_HAND_BLAST_RADIUS: f32 = 96.0;
-/// What the Death Hand leaves where it lands, its `DeathHandSplat`: its `Size` in squares, and
-/// its `Lifespan` and the `HomingDelay` it fades out over at the end of it, in updates.
-pub const DEATH_HAND_SPLAT_SIZE: f32 = 10.0;
-/// The Death Hand's `Speed` in the rules, in the original's coordinates an update.
-const DEATH_HAND_SPEED: f32 = 40.0;
-const DEATH_HAND_SPLAT_SECONDS: f32 = 1000.0 / UPDATES_PER_SECOND;
-const DEATH_HAND_SPLAT_FADE_SECONDS: f32 = 100.0 / UPDATES_PER_SECOND;
-/// The radiation the splat gives off each update while it lasts, its `DeathHandSplat_B`:
-/// hurting friend and foe alike (`DamageFriendly`), less the farther out of its `BlastRadius`.
-const DEATH_HAND_SPLAT_BULLET: Bullet = Bullet::new(15, Warhead::DeathHandSplat, 0);
-const DEATH_HAND_SPLAT_RADIUS: f32 = 320.0;
-/// What the Hawk Strike and the Chaos Lightning bring down where they land, `Hawk_B` and
-/// `Beserk_B`: sparing the side that fired them, and reaching up to what flies there
-/// (`DamageColumn`).
-const HAWK_BULLET: Bullet = Bullet::new(1000, Warhead::Heat, 0);
-const BESERK_BULLET: Bullet = Bullet::new(1000, Warhead::Heat, 0);
-const STRIKE_BLAST_RADIUS: f32 = 128.0;
+/// What the rules say of a splat something leaves where it lands.
+pub struct SplatRules {
+    /// Its `Size`, in squares.
+    pub size: f32,
+    /// Its `Lifespan`, and the `HomingDelay` it fades out over at the end of it, in seconds.
+    seconds: f32,
+    fade_seconds: f32,
+    /// What it gives off each update while it lasts, its `Resource`.
+    bullet: Bullet,
+}
+
+impl SplatRules {
+    fn read(name: &str) -> Self {
+        let section = rules().section(name).unwrap_or(&NOTHING);
+        let number = |key| section.number(key).unwrap_or(0.0);
+        SplatRules {
+            size: number("Size"),
+            seconds: number("Lifespan") / UPDATES_PER_SECOND,
+            fade_seconds: number("HomingDelay") / UPDATES_PER_SECOND,
+            bullet: Bullet::named(section.text("Resource").unwrap_or_default()),
+        }
+    }
+
+    /// How much of one this old shows, from 1 down to 0 as it fades at the end of its life.
+    fn shown(&self, age: f32) -> f32 {
+        ((self.seconds - age) / self.fade_seconds).clamp(0.0, 1.0)
+    }
+}
+
+/// The radiation the Death Hand leaves where it lands, hurting friend and foe alike
+/// (`DamageFriendly`), less the farther out of its `BlastRadius`.
+pub static DEATH_HAND_SPLAT: LazyLock<SplatRules> =
+    LazyLock::new(|| SplatRules::read("DeathHandSplat"));
+/// What an inkvine catapult's shell leaves where it lands: its `InkVineExplosion`'s
+/// `ExplosionType`.
+pub static INK_VINE_SPLAT: LazyLock<SplatRules> =
+    LazyLock::new(|| SplatRules::read("InkVineSplat"));
 /// How long each of the superweapons' sights plays, as long as its model's run: the Death
 /// Hand's `DHBigExplosion`, the Atreides palace's `ATPalaceBeam` and the hawk's
 /// `ATHawkStrike`, the Ordos palace's `ORPalaceLightning` and the strike's `OrdosLightning`.
@@ -318,66 +324,26 @@ pub enum WeaponKind {
 }
 
 impl WeaponKind {
-    /// How far it fires, in world units: the original's reach in tiles for what carries it
-    /// most. Some units reach farther or less far with it: see `Unit::range`.
-    pub fn range(self) -> f32 {
-        let tiles = match self {
-            WeaponKind::Bullet | WeaponKind::Pistol => 5.0,
-            WeaponKind::Missile
-            | WeaponKind::TowerGun
-            | WeaponKind::Laser
-            | WeaponKind::Rockets => 10.0,
-            WeaponKind::TowerRockets | WeaponKind::Sniper => 12.0,
-            WeaponKind::PostGun | WeaponKind::Plasma | WeaponKind::RapidLaser => 9.0,
-            WeaponKind::Cistern => 14.0,
-            WeaponKind::Mortar => 20.0,
-            WeaponKind::HeavyRockets | WeaponKind::AutoGun => 8.0,
-            WeaponKind::Bombard | WeaponKind::Siege => 16.0,
-            WeaponKind::Cannon => 7.0,
-            WeaponKind::AirMissile => 15.0,
-            WeaponKind::Flame => 4.0,
-            WeaponKind::Gas => 3.0,
-            WeaponKind::Deviate => 8.0,
-            WeaponKind::Sonic => 10.0,
-            WeaponKind::Leech => 7.0,
-            // Its shell reaches 255 tiles, all the map; a megacannon goes for what is within its
-            // own `ViewRange`, our towers not sharing their side's sight.
-            WeaponKind::MegaPlasma => 10.0,
-            // The original's repair vehicle reaches only what comes to it.
-            WeaponKind::Repair => return 135.8,
-            WeaponKind::Bomb | WeaponKind::Unarmed => 0.0,
-        };
-        tiles * CELL_SIDE
+    /// The gun the rules give what carries it most, for a unit we arm with what its own rules
+    /// do not. None for what is no gun: a repair vehicle's crane, and an Eye in the Sky's bombs.
+    fn usual_gun(self) -> Option<&'static Turret> {
+        USUAL_GUNS.get(self as usize)?.as_ref()
     }
 
-    /// What reaches aircraft is what the rules mark `AntiAircraft`; the rest only reaches the
-    /// ground, where aircraft that have landed are too: mortar shells, plasma, bullets but the
-    /// automatic gun's, and the sonic tank's `Sound_B`, the deviator's `Deviate_B`, the leech's
-    /// `Leech_B` and the pop-up turret's `PopUp_B`. Anti-air missiles only go for what is up in
-    /// the air.
-    pub fn can_target(self, altitude: f32) -> bool {
+    /// How far it fires, in world units, for what carries it most. Some units reach farther or
+    /// less far with it: see `Unit::range`.
+    pub fn range(self) -> f32 {
         match self {
-            WeaponKind::Unarmed | WeaponKind::Repair => false,
-            WeaponKind::Sonic
-            | WeaponKind::Deviate
-            | WeaponKind::Leech
-            | WeaponKind::RapidLaser
-            | WeaponKind::Mortar
-            | WeaponKind::Bombard
-            | WeaponKind::Siege
-            | WeaponKind::Bullet
-            | WeaponKind::Sniper
-            | WeaponKind::Pistol
-            | WeaponKind::PostGun
-            | WeaponKind::Cistern
-            | WeaponKind::Plasma
-            | WeaponKind::MegaPlasma
-            | WeaponKind::Laser
-            | WeaponKind::Cannon => altitude <= 0.0,
-            WeaponKind::Flame | WeaponKind::Gas => altitude <= SPRAY_CEILING,
-            WeaponKind::AirMissile => altitude > 0.0,
-            _ => true,
+            // The original's repair vehicle reaches only what comes to it.
+            WeaponKind::Repair => 135.8,
+            _ => self.usual_gun().map_or(0.0, |gun| gun.reach),
         }
+    }
+
+    /// Whether what carries it most reaches this high with it: see `can_aim`.
+    #[cfg(test)]
+    pub fn can_target(self, altitude: f32) -> bool {
+        reaches_height(self, self.usual_gun(), altitude)
     }
 
     /// How large, in screen units, the flare where it is fired, if it has one. Only guns
@@ -417,10 +383,15 @@ impl WeaponKind {
         match self {
             WeaponKind::Rockets => Some((ROCKET_SIDES.len(), ROCKET_RELOAD_SECONDS)),
             WeaponKind::HeavyRockets => Some((2, ROCKET_RELOAD_SECONDS)),
-            WeaponKind::TowerRockets => Some((2, TOWER_RELOAD_SECONDS)),
+            WeaponKind::TowerRockets => Some((2, self.tower_reload_seconds())),
             WeaponKind::Bombard => Some((CANNON_SIDES.len(), BOMBARD_CALM_SECONDS)),
             _ => None,
         }
+    }
+
+    /// How long a rocket turret reloads after its second two rockets.
+    fn tower_reload_seconds(self) -> f32 {
+        self.bullet().reload - TOWER_TWIN_GAP_UPDATES / UPDATES_PER_SECOND
     }
 
     /// How wide its cone is to each side, in radians, if it sprays one.
@@ -453,11 +424,11 @@ impl WeaponKind {
             WeaponKind::TowerRockets => TOWER_TWIN_GAP_UPDATES / UPDATES_PER_SECOND,
             WeaponKind::AirMissile => 3.0,
             WeaponKind::Flame | WeaponKind::Gas => 0.15,
-            WeaponKind::Repair => 0.4,
+            WeaponKind::Repair => 1.2,
             WeaponKind::Deviate => 6.0,
-            WeaponKind::Sonic => 45.0 / UPDATES_PER_SECOND,
-            WeaponKind::Leech => 30.0 / UPDATES_PER_SECOND,
-            WeaponKind::MegaPlasma => 100.0 / UPDATES_PER_SECOND,
+            WeaponKind::Sonic => self.bullet().reload,
+            WeaponKind::Leech => self.bullet().reload,
+            WeaponKind::MegaPlasma => self.bullet().reload,
             WeaponKind::Bomb | WeaponKind::Unarmed => RETARGET_SECONDS,
         }
     }
@@ -485,44 +456,7 @@ impl WeaponKind {
 
     /// The original's bullet for it, as fired by what carries it most.
     fn bullet(self) -> Bullet {
-        use Warhead::*;
-        match self {
-            WeaponKind::Bullet => Bullet::new(219, Lmg, 30),
-            WeaponKind::Missile => Bullet::new(425, Heat, 30).flies(28.0, 0.3),
-            WeaponKind::Laser => Bullet::new(400, Laser, 40).laser(),
-            WeaponKind::Mortar => Bullet::new(750, Howitzer, 100).bursts(64.0).friendly(50),
-            WeaponKind::Rockets => Bullet::new(425, Heat, 180).flies(28.0, 0.3),
-            WeaponKind::HeavyRockets => Bullet::new(500, HeatAir, 60).flies(12.0, 0.3),
-            WeaponKind::Bombard => Bullet::new(600, Howitzer, 120).bursts(96.0).friendly(50),
-            WeaponKind::Siege => Bullet::new(600, Howitzer, 30).bursts(96.0).friendly(50),
-            WeaponKind::Sniper => Bullet::new(600, Cal50, 76),
-            WeaponKind::Pistol => Bullet::new(100, Lmg, 50),
-            WeaponKind::Cannon => Bullet::new(500, Gun80mm, 30),
-            WeaponKind::AutoGun => Bullet::new(150, AntiAir, 10),
-            WeaponKind::TowerGun => Bullet::new(400, AntiAir, 100),
-            WeaponKind::PostGun => Bullet::new(600, Hmg, 25),
-            WeaponKind::Cistern => Bullet::new(500, Flame, 75).bursts(96.0).even().friendly(50),
-            WeaponKind::RapidLaser => Bullet::new(550, PopUp, 60),
-            WeaponKind::Plasma => Bullet::new(813, DevPlasma, 60)
-                .flies(20.0, 0.0)
-                .friendly(50),
-            WeaponKind::TowerRockets => Bullet::new(250, Heat, 45).flies(28.0, 0.3),
-            WeaponKind::AirMissile => Bullet::new(800, HeatAir, 30).flies(20.0, 0.3),
-            WeaponKind::Flame => Bullet::new(250, Flame, 30),
-            WeaponKind::Gas => Bullet::new(250, Flame, 40),
-            WeaponKind::Bomb => Bullet::new(400, Howitzer, 30).bursts(64.0),
-            WeaponKind::Deviate => Bullet::new(250, Deviate, 150).flies(16.0, 0.0),
-            // The sonic tank's `Sound_B`.
-            WeaponKind::Sonic => Bullet::new(900, Sound, 45).flies(20.0, 0.0).friendly(50),
-            // `Leech_B`'s `Damage` is what it does to what it cannot feed on.
-            WeaponKind::Leech => Bullet::new(100, Whole, 30),
-            // Its `ReduceDamageWithDistance = False`: as strong at the burst's edge.
-            WeaponKind::MegaPlasma => Bullet::new(3000, Flame, 100)
-                .bursts(160.0)
-                .even()
-                .friendly(50),
-            WeaponKind::Repair | WeaponKind::Unarmed => Bullet::new(0, Whole, 30),
-        }
+        self.usual_gun().map_or(HARMLESS, |gun| gun.bullet)
     }
 
     /// What it does to unarmoured infantry, in the original's health.
@@ -573,64 +507,57 @@ impl Shooter {
     }
 }
 
-/// The original's warheads, from its `[WarheadTypes]`: each hurts each armour by its own share.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Warhead {
-    Lmg,
-    Hmg,
-    Cal50,
-    Gun80mm,
-    Flame,
-    Howitzer,
-    Heat,
-    AntiAir,
-    HeatAir,
-    HeatInf,
-    Laser,
-    PopUp,
-    DevPlasma,
-    DevRocket,
-    Deviate,
-    /// The sonic wave's `Sound_W`.
-    Sound,
-    /// The elite Sardaukar's knife, `Stab_W`.
-    Stab,
-    /// The Death Hand's bomb, `Death_W`.
-    Death,
-    /// The radiation the Death Hand leaves, `DeathHandSplat_W`.
-    DeathHandSplat,
-    /// What a bullet with no warhead of its own does: all of its damage to anyone.
-    Whole,
+/// One of the rules' `[WarheadTypes]`: each hurts each armour by its own share.
+#[derive(Debug, PartialEq)]
+pub struct Warhead {
+    name: &'static str,
+    /// The share of a hit's damage it does to what is made of each of `Armour`, in its order.
+    shares: [f32; Armour::ALL.len()],
 }
 
-impl Warhead {
-    /// The share of a hit's damage it does to what is made of this, as the original's table
-    /// has it in percent for None, Earplugs, BPV, Light, Medium, Heavy, Concrete, Walls,
-    /// Building, CY, Harvester, Invulnerable and Aircraft.
-    pub fn share_against(self, armour: Armour) -> f32 {
-        let percent: [u8; 13] = match self {
-            Warhead::Lmg => [100, 100, 70, 70, 50, 40, 100, 20, 5, 5, 5, 0, 45],
-            Warhead::Hmg => [100, 100, 85, 45, 35, 20, 100, 30, 30, 25, 35, 0, 35],
-            Warhead::Cal50 => [100, 100, 80, 8, 5, 2, 60, 1, 3, 1, 2, 0, 8],
-            Warhead::Gun80mm => [10, 10, 5, 100, 90, 85, 100, 50, 50, 25, 30, 0, 60],
-            Warhead::Flame => [100, 100, 80, 20, 15, 3, 100, 20, 15, 10, 5, 0, 60],
-            Warhead::Howitzer => [100, 100, 80, 70, 50, 30, 60, 50, 70, 25, 30, 0, 40],
-            Warhead::Heat => [20, 20, 10, 65, 90, 100, 100, 75, 60, 30, 50, 0, 85],
-            Warhead::AntiAir => [30, 20, 15, 65, 70, 80, 100, 75, 15, 15, 20, 0, 100],
-            Warhead::HeatAir => [20, 20, 10, 60, 70, 75, 100, 75, 70, 30, 50, 0, 100],
-            Warhead::HeatInf => [10, 10, 5, 65, 90, 100, 100, 75, 60, 30, 50, 0, 85],
-            Warhead::Laser => [10, 10, 10, 65, 90, 100, 100, 75, 40, 25, 50, 0, 65],
-            Warhead::PopUp => [8, 8, 5, 65, 90, 100, 100, 75, 40, 25, 50, 0, 65],
-            Warhead::DevPlasma => [40, 40, 25, 60, 100, 100, 100, 100, 75, 40, 100, 0, 60],
-            Warhead::DevRocket => [10, 10, 8, 50, 80, 100, 100, 70, 40, 20, 50, 0, 80],
-            Warhead::Deviate => [20, 20, 10, 20, 20, 20, 100, 20, 20, 10, 20, 0, 20],
-            Warhead::Sound => [100, 2, 80, 80, 80, 80, 100, 50, 10, 20, 20, 0, 100],
-            Warhead::Stab => [100, 100, 90, 5, 5, 5, 5, 5, 5, 5, 5, 0, 40],
-            Warhead::Death => [90, 90, 75, 60, 60, 60, 100, 50, 75, 65, 60, 0, 60],
-            Warhead::DeathHandSplat => [100, 100, 80, 50, 50, 50, 10, 10, 10, 10, 50, 0, 50],
-            Warhead::Whole => [100; 13],
+/// What a bullet with no warhead of its own does: all of its damage to anyone.
+static WHOLE: Warhead = Warhead {
+    name: "",
+    shares: [1.0; Armour::ALL.len()],
+};
+
+/// The rules' warheads, by their names in lower case.
+static WARHEADS: LazyLock<HashMap<String, Warhead>> = LazyLock::new(|| {
+    let read = |name: &'static str| {
+        let section = rules().section(name)?;
+        let share = |armour: Armour| {
+            let percent = section.number(&format!("{armour:?}"));
+            percent.unwrap_or(100.0) / 100.0
         };
-        f32::from(percent[armour as usize]) / 100.0
+        let shares = Armour::ALL.map(share);
+        Some((name.to_lowercase(), Warhead { name, shares }))
+    };
+    rules().list("WarheadTypes").filter_map(read).collect()
+});
+
+impl Warhead {
+    fn named(name: &str) -> Option<&'static Self> {
+        WARHEADS.get(&name.to_lowercase())
+    }
+
+    /// The share of a hit's damage it does to what is made of this.
+    pub fn share_against(&self, armour: Armour) -> f32 {
+        self.shares[armour as usize]
+    }
+}
+
+/// Kept in a saved game by its name in the rules.
+impl crate::save::Saved for &'static Warhead {
+    fn put(&self, out: &mut crate::save::Writer) {
+        self.name.to_string().put(out);
+    }
+    fn take(from: &mut crate::save::Reader) -> Option<Self> {
+        let name = String::take(from)?;
+        if name.is_empty() {
+            Some(&WHOLE)
+        } else {
+            Warhead::named(&name)
+        }
     }
 }
 
@@ -639,8 +566,8 @@ impl Warhead {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bullet {
     damage: f32,
-    warhead: Warhead,
-    reload: f32,
+    warhead: &'static Warhead,
+    pub reload: f32,
     /// How fast it flies, in world units a second: its `Speed`, if it has its own.
     speed: Option<f32>,
     /// How fast it turns onto what it chases, in radians a second: its `TurnRate` if it is
@@ -661,69 +588,42 @@ pub struct Bullet {
     laser: bool,
 }
 
+/// What is fired by what is unarmed: nothing.
+const HARMLESS: Bullet = Bullet {
+    damage: 0.0,
+    warhead: &WHOLE,
+    reload: 0.0,
+    speed: None,
+    turn: 0.0,
+    homing_delay: 0.0,
+    blast: None,
+    falls_off: true,
+    friendly: 0.0,
+    laser: false,
+};
+
 impl Bullet {
-    const fn new(damage: u32, warhead: Warhead, reload_updates: u32) -> Self {
+    /// The rules' bullet of this name, with no turret to reload.
+    fn named(name: &str) -> Self {
+        let section = rules().section(name).unwrap_or(&NOTHING);
+        let number = |key| section.number(key).unwrap_or(0.0);
+        // One that strikes at once has a `Speed` below nothing.
+        let speed = section.number("Speed").filter(|&speed| speed > 0.0);
+        let homing = section.is("Homing");
         Bullet {
-            damage: damage as f32,
-            warhead,
-            reload: reload_updates as f32 / UPDATES_PER_SECOND,
-            speed: None,
-            turn: 0.0,
-            homing_delay: 0.0,
-            blast: None,
-            falls_off: true,
-            friendly: 0.0,
-            laser: false,
-        }
-    }
-
-    /// A laser, as its rules' `IsLaser`: it sets off a shield it hits.
-    const fn laser(self) -> Self {
-        Bullet {
-            laser: true,
-            ..self
-        }
-    }
-
-    /// Flying at this `Speed` and turning at this `TurnRate`, both per update as the original
-    /// gives them; a turn of nothing for one that is not `Homing`.
-    const fn flies(self, speed: f32, turn: f32) -> Self {
-        Bullet {
-            speed: Some(speed * UPDATES_PER_SECOND),
-            turn: turn * UPDATES_PER_SECOND,
-            ..self
-        }
-    }
-
-    /// Flying straight for this many updates before it chases.
-    const fn homing_after(self, updates: u32) -> Self {
-        Bullet {
-            homing_delay: updates as f32 / UPDATES_PER_SECOND,
-            ..self
-        }
-    }
-
-    /// Bursting this far round where it goes off.
-    const fn bursts(self, radius: f32) -> Self {
-        Bullet {
-            blast: Some(radius),
-            ..self
-        }
-    }
-
-    /// Its burst as strong at its edge as in its middle.
-    const fn even(self) -> Self {
-        Bullet {
-            falls_off: false,
-            ..self
-        }
-    }
-
-    /// Hurting friends caught in its burst by this many percent of its damage.
-    const fn friendly(self, percent: u32) -> Self {
-        Bullet {
-            friendly: percent as f32 / 100.0,
-            ..self
+            damage: number("Damage"),
+            warhead: section
+                .text("Warhead")
+                .and_then(Warhead::named)
+                .unwrap_or(&WHOLE),
+            reload: 0.0,
+            speed: speed.map(|speed| speed * UPDATES_PER_SECOND),
+            turn: if homing { number("TurnRate") } else { 0.0 } * UPDATES_PER_SECOND,
+            homing_delay: number("HomingDelay") / UPDATES_PER_SECOND,
+            blast: section.number("BlastRadius"),
+            falls_off: section.flag("ReduceDamageWithDistance") != Some(false),
+            friendly: number("FriendlyDamageAmount") / 100.0,
+            laser: section.is("IsLaser"),
         }
     }
 
@@ -743,11 +643,6 @@ impl Bullet {
     }
 }
 
-/// The rules' name of the Guild's flying gunship, which fires its own `GuildRocket_B`.
-const NIAP: &str = "GUNIAP";
-
-/// What a unit fires with the weapon it has now: its own turret's bullet in the original, or
-/// for one we arm otherwise, that weapon's usual one.
 /// How GAME.EXE lobs a bullet whose rules give it a `Trajectory`: it leaves as fast as would
 /// carry it its `MaxRange` over flat ground at 45°, at whichever angle lands it on its target
 /// that its gun raises to, and falls by the rules' `BulletGravity` as it flies.
@@ -766,7 +661,7 @@ impl Lob {
     /// raises to lands it there, when GAME.EXE does not fire. Of two angles that do, it takes
     /// the one nearer the middle of its gun's.
     fn flight(self, flat: f32, rise: f32) -> Option<(f32, f32)> {
-        let g = BULLET_GRAVITY;
+        let g = *BULLET_GRAVITY;
         let speed_squared = self.reach * g;
         let flat = flat.max(1.0);
         let level = flat * speed_squared;
@@ -784,93 +679,215 @@ impl Lob {
     }
 }
 
-/// How what this unit fires is lobbed, if it is a `Trajectory` bullet.
-pub fn lob_of(unit: &Unit) -> Option<Lob> {
-    let (tiles, least, most): (f32, f32, f32) = match (unit.role, unit.weapon) {
-        // Its `ORMortarInfBigGun` fires `Mortar_B`.
-        (Role::OrMortar, WeaponKind::Mortar) => (15.0, 30.0, 90.0),
-        // Its `HKInkVineGun` fires `InkVine_B`.
-        (Role::HkInkVine, WeaponKind::Mortar) => (20.0, 20.0, 90.0),
-        // Its `ORKobraDeployedGun` fires `KobraHowitzer_B`.
-        (Role::OrKobra, WeaponKind::Siege) => (16.0, -30.0, 90.0),
-        // Its `ORGasTurretBase` raises nothing; its `ORGasTurretGun` fires `Gas_B`.
-        (Role::OrGasTurret, WeaponKind::Cistern) => (14.0, -50.0, 50.0),
-        // Its `TLLeechGun` fires `Leech_B`.
-        (Role::TlLeech, WeaponKind::Leech) => (7.0, -90.0, 90.0),
-        // The megacannons' `IXMegaTurretGun` and `GUMegaTurretGun`, their plasma's `MaxRange`.
-        (Role::Extra(extra), WeaponKind::MegaPlasma) if extra.rules_name() == "GUMegaCannon" => {
-            (255.0, 50.0, 90.0)
-        }
-        (_, WeaponKind::MegaPlasma) => (255.0, 10.0, 90.0),
-        _ => return None,
-    };
-    Some(Lob {
-        reach: tiles * CELL_SIDE,
-        raise: (least.to_radians(), most.to_radians()),
-    })
+/// One of the guns the rules' `TurretAttach` gives a kind, with the bullet it fires.
+#[derive(Debug)]
+pub struct Turret {
+    pub bullet: Bullet,
+    /// Its bullet's `MaxRange`, in world units.
+    pub reach: f32,
+    /// How what it fires is lobbed, if it is a `Trajectory` bullet.
+    pub lob: Option<Lob>,
+    /// How fast it swings round on its own, its `TurretYRotationAngle`, in radians a second.
+    pub swing: f32,
+    /// How many shots it carries, its `TurretBulletCount`, if it runs out.
+    pub load: Option<u8>,
+    /// Its muzzle flash, its `TurretMuzzleFlash`, its bullet if that is seen flying, and what
+    /// is seen where it hits, that one's `ExplosionType`: each by its name in the rules.
+    pub flash: Option<&'static str>,
+    pub shot: Option<&'static str>,
+    pub hit: Option<&'static str>,
+    /// Whether its bullet reaches what flies, and what is on the ground: `AntiAircraft`, and
+    /// unless the rules say not, `AntiGround`.
+    anti_air: bool,
+    anti_ground: bool,
 }
 
-pub fn bullet_of(unit: &Unit) -> Bullet {
-    use Warhead::*;
-    let own = match (unit.role, unit.weapon) {
-        (Role::AtSniper, WeaponKind::Sniper) => Some(Bullet::new(600, Cal50, 76)),
-        (Role::FrFremen, WeaponKind::Sniper) => Some(Bullet::new(600, Cal50, 40)),
-        (Role::AtKindjal | Role::Engineer, WeaponKind::Pistol) => Some(Bullet::new(100, Lmg, 50)),
-        (Role::OrMortar, WeaponKind::Pistol) => Some(Bullet::new(100, Lmg, 45)),
-        (Role::AtKindjal, _) => Some(Bullet::new(500, Gun80mm, 50)),
-        (Role::OrMortar, WeaponKind::Mortar) => Some(
-            Bullet::new(375, Howitzer, 45)
-                .bursts(64.0)
-                .even()
-                .friendly(50),
-        ),
-        (Role::GuMaker, _) => Some(Bullet::new(600, Howitzer, 30).bursts(96.0).even()),
-        // Its `GUNIABTankGun` fires `NiabBullet_B`, which strikes at once.
-        (Role::GuNiabTank, WeaponKind::Bullet) => Some(Bullet::new(1250, Heat, 100)),
-        // The Fedaykin's `FRADVFremenGun` fires `SoundInf_B`, weaker and shorter.
-        (Role::FrAdvFremen, WeaponKind::Sonic) => {
-            Some(Bullet::new(238, Sound, 40).flies(20.0, 0.0).friendly(50))
+impl Turret {
+    /// The gun of this name with all that sits on it, by its `TurretNextJoint`s.
+    fn read(name: &str) -> Option<Self> {
+        let joints: Vec<&'static Section> = std::iter::successors(rules().section(name), |joint| {
+            rules().section(joint.text("TurretNextJoint")?)
+        })
+        .collect();
+        let base = joints.first()?;
+        let gun = joints.last()?;
+        let shot = gun.text("Bullet")?;
+        let section = rules().section(shot)?;
+        let reach = section.number("MaxRange").unwrap_or(0.0) * CELL_SIDE;
+        let angle = |key| {
+            let angles = joints.iter().filter_map(|joint| joint.number(key));
+            angles.sum::<f32>().to_radians()
+        };
+        let reload = gun.number("ReloadCount").unwrap_or(0.0) / UPDATES_PER_SECOND;
+        Some(Turret {
+            bullet: Bullet {
+                reload,
+                ..Bullet::named(shot)
+            },
+            reach,
+            lob: section.is("Trajectory").then(|| Lob {
+                reach,
+                raise: (-angle("TurretMaxXRotation"), -angle("TurretMinXRotation")),
+            }),
+            swing: base
+                .number("TurretYRotationAngle")
+                .unwrap_or(0.0)
+                .to_radians()
+                * UPDATES_PER_SECOND,
+            load: gun.number("TurretBulletCount").map(|shots| shots as u8),
+            flash: gun.text("TurretMuzzleFlash"),
+            shot: section
+                .number("Speed")
+                .is_none_or(|speed| speed > 0.0)
+                .then_some(shot),
+            hit: section.text("ExplosionType"),
+            anti_air: section.is("AntiAircraft"),
+            anti_ground: section.flag("AntiGround") != Some(false),
+        })
+    }
+}
+
+/// What the rules arm a kind with.
+#[derive(Debug)]
+pub struct Arms {
+    /// Its guns, in the order of its `TurretAttach`.
+    guns: Vec<Turret>,
+    /// What it sets off or lets go other than with a gun, if anything: the bullet its
+    /// `Resource` names, or else its `ExplosionType`.
+    bomb: Option<Bullet>,
+}
+
+impl Arms {
+    pub fn read(section: &Section) -> Self {
+        let is_bullet = |name: &&str| {
+            rules()
+                .list("BulletTypes")
+                .any(|bullet| bullet.eq_ignore_ascii_case(name))
+        };
+        // An infiltrator's goes by its `InfiltratorDeath`, for all that its `Resource` names a
+        // saboteur's bomb.
+        let keys = if section.is("Infiltrator") {
+            ["ExplosionType", "Resource"]
+        } else {
+            ["Resource", "ExplosionType"]
+        };
+        Arms {
+            guns: section
+                .parts("TurretAttach")
+                .filter_map(Turret::read)
+                .collect(),
+            bomb: keys
+                .into_iter()
+                .find_map(|key| section.parts(key).find(is_bullet))
+                .map(Bullet::named),
         }
-        // The elite Sardaukar's `IMADVSardaukarGun` fires `InfLaser_B`, and its
-        // `IMADVSardaukarKnife` stabs with `Stab_B`.
-        (Role::ImAdvSardaukar, WeaponKind::Laser) => Some(Bullet::new(300, Laser, 50).laser()),
-        (Role::ImAdvSardaukar, WeaponKind::Pistol) => Some(Bullet::new(1000, Stab, 34)),
-        // A worm rider bites with its `WormRiderGun`'s `Worm_b`.
-        (Role::WormRider, WeaponKind::Bullet) => Some(Bullet::new(1000, Heat, 100)),
-        // Its `IXProjectorTurretGun` fires `LMG_B`.
-        (Role::IxProjector, WeaponKind::Bullet) => Some(Bullet::new(219, Lmg, 30)),
-        (Role::OrKobra, WeaponKind::Cannon) => {
-            Some(Bullet::new(300, Howitzer, 30).bursts(64.0).friendly(50))
+    }
+
+    pub fn gun(&self) -> Option<&Turret> {
+        self.guns.first()
+    }
+
+    /// The gun a kind fires this weapon with: its first for the one it starts with, its second
+    /// for the one it has once deployed or besides.
+    fn gun_for(&self, role: Role, weapon: WeaponKind) -> Option<&Turret> {
+        let second = matches!(
+            (role, weapon),
+            (Role::AtKindjal, WeaponKind::Cannon)
+                | (Role::OrMortar, WeaponKind::Mortar)
+                | (Role::OrKobra, WeaponKind::Siege)
+                | (Role::ImAdvSardaukar, WeaponKind::Pistol)
+                | (Role::HkDevastator, WeaponKind::Rockets)
+        );
+        if second {
+            self.guns.get(1)
+        } else if weapon == role.weapon() {
+            self.gun()
+        } else {
+            None
         }
-        (Role::AtTrike | Role::OrDustScout, _) => Some(Bullet::new(350, Lmg, 50)),
-        (Role::HkBuzzsaw, WeaponKind::Bullet) => Some(Bullet::new(350, Lmg, 40)),
-        (Role::HkFlame, WeaponKind::Flame) => Some(Bullet::new(125, Flame, 60)),
-        (Role::HkFlameTurret, _) => Some(Bullet::new(500, Flame, 30)),
-        (Role::HkDevastator, WeaponKind::Rockets) => {
-            Some(Bullet::new(600, DevRocket, 80).flies(28.0, 0.3))
-        }
-        (Role::AtOrni, _) => Some(Bullet::new(200, HeatAir, 30).flies(28.0, 0.3)),
-        (Role::Extra(extra), WeaponKind::Missile) if extra.rules_name() == NIAP => {
-            Some(Bullet::new(300, HeatAir, 30).flies(28.0, 0.3))
-        }
-        (Role::HkTrooper, _) => Some(Bullet::new(375, HeatInf, 100).flies(20.0, 0.3)),
-        // Its `ORAATrooperGun` fires the same `HEATInf_B`, but every 40 updates.
-        (Role::OrAaTrooper, _) => Some(Bullet::new(375, HeatInf, 40).flies(20.0, 0.3)),
-        (Role::OrApc, _) => Some(Bullet::new(200, Heat, 50).flies(28.0, 0.3)),
-        (Role::AtMongoose, _) => Some(Bullet::new(425, Heat, 30).flies(28.0, 0.3)),
-        (Role::ImSardaukar, _) => Some(Bullet::new(600, Hmg, 20)),
-        (Role::TlContaminator, _) => Some(Bullet::new(10, Whole, 30)),
-        // Its bombs, the original's EITSBomb_B.
-        (Role::OrEits, _) => Some(Bullet::new(400, Howitzer, 30).bursts(64.0)),
-        // Its six rockets, the original's HEATADP_B.
-        (Role::OrAdp, _) => Some(
-            Bullet::new(480, HeatAir, 30)
-                .flies(28.0, 0.9)
-                .homing_after(5),
-        ),
-        _ => None,
+    }
+}
+
+/// The rules' gun for each weapon of what carries it most, in the order of `WeaponKind`.
+static USUAL_GUNS: LazyLock<[Option<Turret>; WeaponKind::Unarmed as usize]> = LazyLock::new(|| {
+    let mut guns = [const { None }; WeaponKind::Unarmed as usize];
+    for (weapon, name) in [
+        (WeaponKind::Bullet, "ATInfGun"),
+        (WeaponKind::Missile, "ATMongooseMissile"),
+        (WeaponKind::Laser, "ORLaserTankBase"),
+        (WeaponKind::Mortar, "HKInkVineGun"),
+        (WeaponKind::Rockets, "HKMissileTankBarrage"),
+        (WeaponKind::HeavyRockets, "HKGunshipGun"),
+        (WeaponKind::Bombard, "ATMinotaurusBase"),
+        (WeaponKind::Siege, "ORKobraDeployedGun"),
+        (WeaponKind::Sniper, "ATSniperGun"),
+        (WeaponKind::Pistol, "ATKindjalGun"),
+        (WeaponKind::Cannon, "HKAssaultTankBase"),
+        (WeaponKind::AutoGun, "HKADPGun"),
+        (WeaponKind::AirMissile, "ATADPGun"),
+        (WeaponKind::Flame, "HKFlamerGun"),
+        (WeaponKind::Gas, "ORChemicalGun"),
+        (WeaponKind::TowerRockets, "ATRocketTurretBase"),
+        (WeaponKind::PostGun, "ATPillboxGun"),
+        (WeaponKind::TowerGun, "HKGunTurretBase"),
+        (WeaponKind::Cistern, "ORGasTurretBase"),
+        (WeaponKind::RapidLaser, "ORPopUpGun"),
+        (WeaponKind::Plasma, "HKDevastatorGun"),
+        (WeaponKind::Deviate, "ORDeviatorGun"),
+        (WeaponKind::Leech, "TLLeechGun"),
+        (WeaponKind::Sonic, "ATSonicTankGun"),
+        (WeaponKind::MegaPlasma, "IXMegaTurretBase"),
+    ] {
+        guns[weapon as usize] = Turret::read(name);
+    }
+    guns
+});
+
+/// Every gun there is: each kind's of each house, and the usual ones.
+pub fn guns() -> impl Iterator<Item = &'static Turret> {
+    let own = every_kind().flat_map(|role| HOUSES.map(|house| role.arms(house)));
+    own.flat_map(|arms| &arms.guns)
+        .chain(USUAL_GUNS.iter().flatten())
+}
+
+/// The gun a unit fires this weapon with.
+pub fn gun_of(unit: &Unit, weapon: WeaponKind) -> Option<&'static Turret> {
+    let (role, house) = (unit.role, unit.house);
+    Gun {
+        role,
+        house,
+        weapon,
+    }
+    .turret()
+}
+
+/// Whether a unit reaches this high with this weapon.
+pub fn can_aim(unit: &Unit, weapon: WeaponKind, altitude: f32) -> bool {
+    reaches_height(weapon, gun_of(unit, weapon), altitude)
+}
+
+/// What reaches aircraft is what the rules mark `AntiAircraft`; the rest only reaches the
+/// ground, where aircraft that have landed are too. What is not `AntiGround` only goes for what
+/// is up in the air.
+fn reaches_height(weapon: WeaponKind, gun: Option<&Turret>, altitude: f32) -> bool {
+    let Some(gun) = gun else {
+        return false;
     };
-    own.unwrap_or_else(|| unit.weapon.bullet())
+    if weapon.spray_angle().is_some() {
+        altitude <= SPRAY_CEILING
+    } else if altitude > 0.0 {
+        gun.anti_air
+    } else {
+        gun.anti_ground
+    }
+}
+
+/// What a unit fires with the weapon it has now, or what it sets off if it has none.
+pub fn bullet_of(unit: &Unit) -> Bullet {
+    gun_of(unit, unit.weapon)
+        .map(|gun| gun.bullet)
+        .or(unit.role.arms(unit.house).bomb)
+        .unwrap_or(HARMLESS)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1017,6 +1034,14 @@ pub struct Gun {
     pub role: Role,
     pub house: Faction,
     pub weapon: WeaponKind,
+}
+
+impl Gun {
+    /// It in the rules: its kind's own, or for one we arm otherwise, that weapon's usual one.
+    pub fn turret(self) -> Option<&'static Turret> {
+        let own = self.role.arms(self.house).gun_for(self.role, self.weapon);
+        own.or_else(|| self.weapon.usual_gun())
+    }
 }
 
 /// A gun's muzzle flash, or its shot's hit, played out where it happened. It is only a sight.
@@ -1490,7 +1515,7 @@ pub struct Stain {
 impl Stain {
     /// How much of it shows, from 1 down to 0 as it fades at the end of its life.
     pub fn shown(&self) -> f32 {
-        ((DEATH_HAND_SPLAT_SECONDS - self.age) / DEATH_HAND_SPLAT_FADE_SECONDS).clamp(0.0, 1.0)
+        DEATH_HAND_SPLAT.shown(self.age)
     }
 }
 
@@ -1515,17 +1540,10 @@ pub struct Splat {
     pub age: f32,
 }
 
-/// The rules' `[InkVineSplat]`, which an inkvine catapult's shell leaves where it lands (its
-/// `InkVineExplosion`'s `ExplosionType`): its `Size` in squares, and its `Lifespan` and the
-/// `HomingDelay` it fades out over at the end of it, in updates.
-pub const SPLAT_SIZE: f32 = 3.0;
-const SPLAT_SECONDS: f32 = 1000.0 / UPDATES_PER_SECOND;
-const SPLAT_FADE_SECONDS: f32 = 100.0 / UPDATES_PER_SECOND;
-
 impl Splat {
     /// How much of it shows, from 1 down to 0 as it fades at the end of its life.
     pub fn shown(&self) -> f32 {
-        ((SPLAT_SECONDS - self.age) / SPLAT_FADE_SECONDS).clamp(0.0, 1.0)
+        INK_VINE_SPLAT.shown(self.age)
     }
 }
 
@@ -1903,7 +1921,7 @@ impl Combat {
     /// goes from where its model has it leave, or else from the top of the palace.
     pub fn launch_superweapon(&mut self, weapon: Superweapon, palace: &Unit, to: Point) {
         let mut shooter = Shooter::of(palace);
-        shooter.bullet = weapon.bullet().0;
+        shooter.bullet = weapon.bullet();
         let from = LAUNCH_POINTS
             .get()
             .and_then(|points| points(palace))
@@ -1966,7 +1984,8 @@ impl Combat {
     /// those the hawk marks flee, those the lightning marks turn on their own side.
     fn land(&mut self, launch: &Launch, units: &mut [Unit], teams: &Relations) {
         let at = launch.to;
-        let (bullet, radius) = launch.weapon.bullet();
+        let bullet = launch.weapon.bullet();
+        let radius = bullet.blast.unwrap_or(0.0);
         if launch.weapon == Superweapon::HkDeathHand {
             self.go_up(units, at, launch.shooter, teams);
             self.stains.push(Stain { at, age: 0.0 });
@@ -2000,15 +2019,16 @@ impl Combat {
     /// sparing its own side, in the Death Hand's explosion.
     fn go_up(&mut self, units: &mut [Unit], at: Point, shooter: Shooter, teams: &Relations) {
         let shooter = Shooter {
-            bullet: DEATH_HAND_BOMB,
+            bullet: Superweapon::HkDeathHand.bullet(),
             ..shooter
         };
+        let radius = shooter.bullet.blast.unwrap_or(0.0);
         let caught = Caught {
             struck: None,
             hurts_all: false,
             wound: Wound::BlownUp,
         };
-        burst(units, at, DEATH_HAND_BLAST_RADIUS, caught, shooter, teams);
+        burst(units, at, radius, caught, shooter, teams);
         self.show(Show::DeathHandBlast, at, None);
     }
 
@@ -2027,7 +2047,7 @@ impl Combat {
         });
         self.splats.retain_mut(|splat| {
             splat.age += dt;
-            splat.age < SPLAT_SECONDS
+            splat.age < INK_VINE_SPLAT.seconds
         });
         self.ruins.retain_mut(|ruin| {
             ruin.age += dt;
@@ -2442,7 +2462,7 @@ impl Combat {
         units[i].cooldown = if weapon.salvo().is_some() || weapon.spray_angle().is_some() {
             weapon.cooldown()
         } else {
-            bullet_of(&units[i]).reload
+            gun_of(&units[i], weapon).map_or(weapon.cooldown(), |gun| gun.bullet.reload)
         };
         // Firing gives an invisible unit away for a while; a rocket turret's run of firing
         // plays on from its first two rockets, and a spray's, as the original's continuous
@@ -2554,7 +2574,11 @@ impl Combat {
                     direction_to((0.0, 0.0, 0.0), (dx / flat, 0.8, dz / flat))
                 };
                 // A Devastator's plasma cannot reach aircraft: only its rockets go after them.
-                if weapon.can_target(target.map_or(0.0, |t| units[t].height_as_target())) {
+                if can_aim(
+                    &units[i],
+                    weapon,
+                    target.map_or(0.0, |t| units[t].height_as_target()),
+                ) {
                     if matches!(weapon, WeaponKind::Plasma | WeaponKind::Sonic) {
                         self.hear(&units[i], Made::Fired { second: false });
                     }
@@ -2593,15 +2617,9 @@ impl Combat {
             | WeaponKind::MegaPlasma => {
                 let flat = (to.0 - from.0).hypot(to.2 - from.2);
                 // What is lobbed out of its reach is not fired at all.
-                let flight = match lob_of(&units[i]) {
+                let flight = match gun_of(&units[i], weapon).and_then(|gun| gun.lob) {
                     Some(lob) => lob.flight(flat, to.1 - from.1),
-                    None => {
-                        let (speed, arc) = match weapon {
-                            WeaponKind::Bombard => (BOMBARD_SPEED, BOMBARD_ARC),
-                            _ => (SHELL_SPEED, SHELL_ARC),
-                        };
-                        Some(((flat / speed).max(0.2), flat * arc))
-                    }
+                    None => Some(((flat / SHELL_SPEED).max(0.2), flat * SHELL_ARC)),
                 };
                 if let Some((duration, arc)) = flight {
                     self.shells.push(Shell {
@@ -2649,7 +2667,7 @@ impl Combat {
                 if index == sprayer
                     || !other.alive
                     || !harmed
-                    || !unit.weapon.can_target(other.height_as_target())
+                    || !can_aim(&unit, unit.weapon, other.height_as_target())
                 {
                     continue;
                 }
@@ -2730,7 +2748,8 @@ impl Combat {
             let Some(target) = choose_target(units, i, teams, WeaponKind::Rockets) else {
                 continue;
             };
-            units[i].rocket_reload = WALKER_LAUNCHER_RELOAD_SECONDS;
+            let launcher = gun_of(&units[i], WeaponKind::Rockets);
+            units[i].rocket_reload = launcher.map_or(0.0, |gun| gun.bullet.reload);
             units[i].revealed = REVEAL_SECONDS;
             self.hear(&units[i], Made::Fired { second: true });
             self.walker_rockets.extend((0..3).map(|tube| WalkerRocket {
@@ -2856,17 +2875,17 @@ impl Combat {
         {
             blown[i] = true;
             let center = units[i].center();
-            let mut shooter = Shooter::of(&units[i]);
-            shooter.bullet = BARREL_BOMB;
+            let shooter = Shooter::of(&units[i]);
+            let reach = shooter.bullet.blast.unwrap_or(0.0);
             for index in 0..units.len() {
                 let away = distance(center, units[index].center()) - units[index].radius();
-                if units[index].alive && away <= BARREL_BLAST_RADIUS {
+                if units[index].alive && away <= reach {
                     let damage = shooter.damage_to(units[index].armour());
                     harm(units, index, damage, shooter, teams);
                 }
             }
             // Its `BarrelBomb`'s `ExplosionType`.
-            self.blow_up(center, BARREL_BLAST_RADIUS, Explosion::Normal);
+            self.blow_up(center, reach, Explosion::Normal);
         }
     }
 
@@ -2879,22 +2898,18 @@ impl Combat {
                 continue;
             }
             let center = units[i].center();
-            let mut shooter = Shooter::of(&units[i]);
-            shooter.bullet = if units[i].role == Role::IxInfiltrator {
-                IX_INFILTRATOR_BOMB
-            } else {
-                OR_SABOTEUR_BOMB
-            };
+            let shooter = Shooter::of(&units[i]);
+            let reach = shooter.bullet.blast.unwrap_or(0.0);
             hurt(&mut units[i], f32::INFINITY);
             for index in (0..units.len()).filter(|&index| index != i) {
                 let away = distance(center, units[index].center()) - units[index].radius();
-                if units[index].alive && away <= OR_SABOTEUR_BLAST_RADIUS {
+                if units[index].alive && away <= reach {
                     let damage = shooter.damage_to(units[index].armour());
                     harm(units, index, damage, shooter, teams);
                 }
             }
             // Its `SabotuerDeath`'s or `InfiltratorDeath`'s `ExplosionType`.
-            self.blow_up(center, OR_SABOTEUR_BLAST_RADIUS, Explosion::Normal);
+            self.blow_up(center, reach, Explosion::Normal);
         }
     }
 
@@ -2944,6 +2959,7 @@ impl Combat {
     /// little out to its own side.
     pub fn drop_bombs(&mut self, eye: &Unit, terrain: &Terrain) {
         let from = (eye.x, eye.y + eye.altitude, eye.z);
+        let gravity = *BULLET_GRAVITY * UPDATES_PER_SECOND * UPDATES_PER_SECOND;
         let mut random = self.random | 1;
         for n in 0..EYE_BOMBS {
             let turn = (n as f32 + next_random(&mut random) * 0.7) / EYE_BOMBS as f32 * TAU;
@@ -2956,7 +2972,7 @@ impl Combat {
                 start: from,
                 landing,
                 elapsed: 0.0,
-                duration: (2.0 * drop / BOMB_GRAVITY).sqrt(),
+                duration: (2.0 * drop / gravity).sqrt(),
                 arc: drop / 4.0,
                 weapon: WeaponKind::Bomb,
                 hurts_all: false,
@@ -3117,21 +3133,24 @@ impl Combat {
     /// off its `DeathHandSplat_B` each update, until the splat is gone.
     fn give_off_radiation(&mut self, units: &mut [Unit], dt: f32) {
         let updates = dt * UPDATES_PER_SECOND;
-        let bullet = DEATH_HAND_SPLAT_BULLET;
+        let splat = &*DEATH_HAND_SPLAT;
+        let radius = splat.bullet.blast.unwrap_or(0.0);
         for stain in &mut self.stains {
             stain.age += dt;
             for unit in units.iter_mut().filter(|u| u.alive) {
                 let away = distance(stain.at, unit.center());
-                let reach = DEATH_HAND_SPLAT_RADIUS + unit.radius();
+                let reach = radius + unit.radius();
                 if away < reach {
                     unit.wound = Wound::Gassed;
-                    let share = bullet.burst_share(away, reach);
-                    hurt(unit, bullet.damage_to(unit.armour()) * share * updates);
+                    let share = splat.bullet.burst_share(away, reach);
+                    hurt(
+                        unit,
+                        splat.bullet.damage_to(unit.armour()) * share * updates,
+                    );
                 }
             }
         }
-        self.stains
-            .retain(|stain| stain.age < DEATH_HAND_SPLAT_SECONDS);
+        self.stains.retain(|stain| stain.age < splat.seconds);
     }
 }
 
@@ -3169,7 +3188,11 @@ fn strike(
     for index in 0..units.len() {
         let unit = units[index];
         let touched = distance(at, unit.center()) <= unit.radius() + PLACE_SHOT_SPREAD;
-        if index != firing && unit.alive && touched && weapon.can_target(unit.height_as_target()) {
+        if index != firing
+            && unit.alive
+            && touched
+            && can_aim(&units[firing], weapon, unit.height_as_target())
+        {
             hit(units, index, weapon, shooter, teams);
         }
     }
@@ -3260,7 +3283,7 @@ fn land_leech(units: &mut [Unit], at: Point, shooter: Shooter, teams: &Relations
         units[index].leech = Some(Leech {
             owner: shooter.owner,
             color: shooter.color,
-            life: LEECH_LIFE,
+            life: *LEECH_LIFE,
             drained: false,
         });
     } else {
@@ -3543,7 +3566,7 @@ fn turn_to_aim(units: &mut [Unit], index: usize, aim: Option<Aim>, dt: f32) -> b
         (turn, turned)
     } else if swings_gun(unit) {
         let turn = turn_between(unit.heading + unit.gun_turn, dz.atan2(dx));
-        let most = crate::units::OR_KOBRA_GUN_TURN * dt;
+        let most = gun_of(unit, unit.weapon).map_or(0.0, |gun| gun.swing) * dt;
         let turned = turn.clamp(-most, most);
         unit.gun_turn += turned;
         (turn, turned)
@@ -3696,7 +3719,7 @@ fn nearest_enemy(
 /// plasma, `DevPlasma_B`, stays on the ground, and only its rockets, `DevRocket_B`, are
 /// `AntiAircraft`. Anyone else's one weapon reaches whatever it can aim at.
 fn reaches(shooter: &Unit, weapon: WeaponKind, target: &Unit) -> bool {
-    shooter.role != Role::HkDevastator || weapon.can_target(target.height_as_target())
+    shooter.role != Role::HkDevastator || can_aim(shooter, weapon, target.height_as_target())
 }
 
 /// Has each system that has waited long enough give off its particles at its part, the
@@ -3867,7 +3890,6 @@ crate::save::saved! {
     enum Superweapon { AtHawkWeapon, HkDeathHand, OrBeamWeapon }
     enum WeaponKind { Bullet, Missile, Laser, Mortar, Rockets, HeavyRockets, Bombard, Siege, Sniper, Pistol, Cannon, AutoGun, AirMissile, Flame, Gas, TowerRockets, PostGun, TowerGun, Cistern, RapidLaser, Plasma, Bomb, Repair, Deviate, Leech, Sonic, MegaPlasma, Unarmed }
     struct Shooter { id, owner, color, power, bullet, gun }
-    enum Warhead { Lmg, Hmg, Cal50, Gun80mm, Flame, Howitzer, Heat, AntiAir, HeatAir, HeatInf, Laser, PopUp, DevPlasma, DevRocket, Deviate, Sound, Stab, Death, DeathHandSplat, Whole }
     struct Bullet { damage, warhead, reload, speed, turn, homing_delay, blast, falls_off, friendly, laser }
     struct Missile { position, direction, weapon, target_id, place, shooter, fuel, flown, number }
     struct Shell { start, landing, elapsed, duration, arc, weapon, hurts_all, shooter }
@@ -4752,11 +4774,12 @@ mod tests {
         );
         combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
         assert_eq!(combat.missiles.len(), 2);
-        assert_eq!(units[0].cooldown, TOWER_RELOAD_SECONDS, "then it reloads");
+        let reload = units[0].cooldown;
+        assert!(reload > 1.0, "then it reloads");
         // Its ReloadCount of 45 updates from its first rockets to its next, its second 10 on.
         let gap = WeaponKind::TowerRockets.cooldown() * UPDATES_PER_SECOND;
         assert!((gap - 10.0).abs() < 1e-3);
-        assert!((gap + TOWER_RELOAD_SECONDS * UPDATES_PER_SECOND - 45.0).abs() < 1e-3);
+        assert!((gap + reload * UPDATES_PER_SECOND - 45.0).abs() < 1e-3);
         let fired = combat
             .noises
             .iter()
@@ -4953,7 +4976,7 @@ mod tests {
         let mut tank = target_at(90.51, 2715.0);
         tank.kind = UnitKind::Vehicle;
         tank.health = 300.0;
-        let far = target_at(OR_SABOTEUR_BLAST_RADIUS + 90.51, 2715.0);
+        let far = target_at(96.0 + 90.51, 2715.0);
         let mut units = [bomber, target_at(22.63, 2715.0), friend, tank, far];
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 0.5);
@@ -5488,7 +5511,7 @@ mod tests {
 
         combat.debris.clear();
         let mut flame = trike;
-        flame.role = Role::HkFlame;
+        flame.role = Role::OrAdp;
         combat.throw_debris(&flame);
         assert!(combat.debris.is_empty(), "none in its rules");
     }
@@ -5659,8 +5682,18 @@ mod tests {
             against(WeaponKind::Cannon, Armour::Heavy)
                 > against(WeaponKind::Cannon, Armour::None) * 8.0
         );
-        assert_eq!(Warhead::AntiAir.share_against(Armour::Aircraft), 1.0);
-        assert_eq!(Warhead::Cal50.share_against(Armour::Heavy), 0.02);
+        assert_eq!(
+            Warhead::named("ANTIAIR_W")
+                .unwrap()
+                .share_against(Armour::Aircraft),
+            1.0
+        );
+        assert_eq!(
+            Warhead::named("50.cal_W")
+                .unwrap()
+                .share_against(Armour::Heavy),
+            0.02
+        );
         // Three of the rifle's shots kill a soldier, as in the original: 600 health.
         let soldier = Unit::for_test(0.0, 0.0, UnitKind::Infantry);
         assert_eq!(soldier.max_health(), 600.0);
@@ -7166,7 +7199,8 @@ mod tests {
         };
         combat.fire_walker_launchers(&mut units, &Relations::of_teams(&TEAMS), 0.01);
         assert_eq!(combat.walker_rockets.len(), 3);
-        assert_eq!(units[0].rocket_reload, WALKER_LAUNCHER_RELOAD_SECONDS);
+        let reload = units[0].rocket_reload;
+        assert_eq!(reload, 80.0 / UPDATES_PER_SECOND);
         combat.launch_walker_rockets(&units, 0.01);
         assert_eq!(rockets(&combat), 1, "one");
         combat.launch_walker_rockets(&units, WALKER_ROCKET_GAP_SECONDS);
@@ -7174,17 +7208,9 @@ mod tests {
         combat.launch_walker_rockets(&units, WALKER_ROCKET_GAP_SECONDS);
         assert_eq!(rockets(&combat), 3);
         assert!(combat.walker_rockets.is_empty());
-        combat.fire_walker_launchers(
-            &mut units,
-            &Relations::of_teams(&TEAMS),
-            WALKER_LAUNCHER_RELOAD_SECONDS / 2.0,
-        );
+        combat.fire_walker_launchers(&mut units, &Relations::of_teams(&TEAMS), reload / 2.0);
         assert!(combat.walker_rockets.is_empty(), "reloading");
-        combat.fire_walker_launchers(
-            &mut units,
-            &Relations::of_teams(&TEAMS),
-            WALKER_LAUNCHER_RELOAD_SECONDS / 2.0,
-        );
+        combat.fire_walker_launchers(&mut units, &Relations::of_teams(&TEAMS), reload / 2.0);
         assert_eq!(combat.walker_rockets.len(), 3, "80 updates on");
     }
 
@@ -7353,7 +7379,7 @@ mod tests {
         let mut devastator = as_role(Role::HkDevastator, 0.0, 2715.0);
         let mut enemy = target_at(60.0, 2715.0);
         enemy.id = 5;
-        let far = target_at(0.0, 2715.0 + DEATH_HAND_BLAST_RADIUS + 90.51);
+        let far = target_at(0.0, 2715.0 + 96.0 + 90.51);
         crate::units::switch_deployed(&mut devastator);
         assert_eq!(devastator.weapon, WeaponKind::Unarmed);
         let mut units = [devastator, enemy, far];

@@ -48,7 +48,7 @@ finding the local address.
 | Script functions and keywords | `0x1fe0b0` | `0x410c` | 181 × `0x5c`: the name first; its place is its token | All named in [tok-format.md](tok-format.md); 56 of the 162 functions carried out, 128 being used by the scripts (TASK-140 to TASK-149) |
 | Script interpreter's switch | `0xf0011` (`cmp ecx,0xb1`), table `0xf4a00` | `0x2c8` | 178 addresses, one a function | Each case's offset and size are in [tok-format.md](tok-format.md) |
 | Script file header fields | `0x1fdc30` | `0x43f` | `0x28` each: `[HEADER]`, `SubHouse`, `Lifespan`, `Phase`, `PlayerHouse`, `AIHouse`, … `AllyGU` | Not read (TASK-171) |
-| Rules.txt keywords | `0x20e79c` | `0x10428` | 333 × `0xc8`: sections `General` … `TurretJointTypes`, then the keys | Copied by hand into the code; unused keys in TASK-150 to TASK-154 |
+| Rules.txt keywords | `0x20e79c` | `0x10428` | 333 × `0xc8`: sections `General` … `TurretJointTypes`, then the keys | Read off the disc by `src/rules.rs`; unused keys in TASK-150 to TASK-154 |
 | ai.ini keys and sections | `0x1e588c` | `0x74b` | Packed names, `MinPercentDevastatorExplodesHealth` … `BuildingConstructionRatios` | Not read (TASK-158) |
 | AI script chunks and keywords | `0x1e8778`, `0x1e8b08` | `0x322`, `0x12b` | Packed names: `everything` … `frequency`; `DEFINES` … `ENDDESCRIPTION` | Not read (TASK-159) |
 | Animation names | `0x1edb58` | `0x807` | `0x1e` each: `Stationary`, `Idle 0` … `Refinery Pad 2` | Read from the models; the unplayed ones are in [not-implemented.md](not-implemented.md) |
@@ -83,7 +83,7 @@ finding the local address.
 
 | File | Its name at | Read at | Ours |
 | --- | --- | --- | --- |
-| `RULES.TXT` | `0x21ec8c` | `0x12bb2e` (`CWorldAttrib::LoadRulesTextFile`) | Copied by hand |
+| `RULES.TXT` | `0x21ec8c` | `0x12bb2e` (`CWorldAttrib::LoadRulesTextFile`) | Read |
 | `artini.txt` | `0x1f6948` | `0x6f863` (`CArtIni`) | Read |
 | `sfx.txt`, `music.txt`, `dialog.txt` | `0x1ef370`, `0x1ef364`, `0x1ef358` | `0x7721e` | Sounds and dialogue tables read, in part |
 | `Movies.txt` | `0x1f5aec` | `0xa88fd` | Movie names by hand |

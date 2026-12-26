@@ -6,7 +6,7 @@ use crate::fog::{Fog, Sight};
 use crate::font;
 use crate::game::{
     self, Action, Ally, BuildTab, Button, ConsoleLine, CursorLook, Entry, Faction, Game,
-    OPPONENT_SLOTS, Outcome, PlaceSquare, Screen, TeamColor,
+    OPPONENT_SLOTS, Outcome, PlaceSquare, Screen, TEAM_COLORS, TeamColor,
 };
 use crate::hud;
 use crate::menu::{
@@ -19,12 +19,13 @@ use crate::platform::{
 };
 use crate::units::{self, Role, Target, Unit, UnitKind};
 use crate::vector::{cross, unit_vector};
-use crate::weapons::DEATH_HAND_SPLAT_SIZE;
+use crate::weapons::DEATH_HAND_SPLAT;
 use std::f32::consts::TAU;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::thread;
 
+mod art;
 mod frontend;
 mod lettering;
 mod models;
@@ -3719,18 +3720,13 @@ fn draw_diplomacy(canvas: &mut Canvas, game: &Game) {
 /// Each side's colour, as the disc's ArtIni.txt gives `Recolor` for each `Side`, the colour
 /// GAME.EXE multiplies its models' house parts by (0x4b7495, 0x4fb541).
 fn team_color(color: TeamColor) -> Color {
-    let [r, g, b] = match color {
-        TeamColor::Blue => [0, 133, 226],
-        TeamColor::Red => [175, 36, 22],
-        TeamColor::Cyan => [146, 253, 202],
-        TeamColor::Orange => [255, 121, 25],
-        TeamColor::Green => [64, 255, 0],
-        TeamColor::Violet => [127, 72, 189],
-        TeamColor::Yellow => [255, 240, 106],
-        TeamColor::LightPink => [255, 163, 224],
-    };
-    let [r, g, b] = [r, g, b].map(|c: u8| f32::from(c) / 255.0);
-    [r, g, b, 1.0]
+    static SIDES: LazyLock<Vec<Color>> = LazyLock::new(|| {
+        let share = |c: u8| f32::from(c) / 255.0;
+        let color = |[r, g, b]: [u8; 3]| [share(r), share(g), share(b), 1.0];
+        crate::rules::art().sides().map(color).collect()
+    });
+    let at = TEAM_COLORS.iter().position(|&c| c == color);
+    at.and_then(|at| SIDES.get(at)).copied().unwrap_or(TEXT)
 }
 
 /// Text color that stays readable on top of `color`.
@@ -4019,7 +4015,7 @@ fn draw_battle_minimap(canvas: &mut Canvas, game: &Game) {
         .filter(|z| game.sight_at(z.at.0, z.at.2) == Sight::Visible)
     {
         let (x, y) = battlefield::world_to_minimap(rect, game.map_extent(), stain.at.0, stain.at.2);
-        let half = DEATH_HAND_SPLAT_SIZE * battlefield::CELL_SIDE / 2.0;
+        let half = DEATH_HAND_SPLAT.size * battlefield::CELL_SIDE / 2.0;
         let radius = half / battlefield::minimap_span(game.map_extent()) * rect.2;
         canvas.circle(x, y, radius, with_alpha(POISON_FILL, 0.45 * stain.shown()));
     }
@@ -4349,35 +4345,13 @@ mod tests {
     }
 
     #[test]
-    fn each_sides_colour_is_the_recolor_the_discs_artini_gives_it() {
-        let disc = std::path::Path::new("/Volumes/EMPEROR1");
-        let cabinet = disc.join("INSTALL/Game1.cab");
-        let Ok(cabinet) = std::fs::read(cabinet) else {
-            return;
-        };
-        let index = crate::archive::in_cabinet(&cabinet, "\\data\\MODEL0001.RFH").unwrap();
-        let data = crate::archive::in_cabinet(&cabinet, "\\data\\MODEL0001.RFD").unwrap();
-        let text = crate::archive::read_in(&index, &data, "ArtIni.txt").unwrap();
-        let text = String::from_utf8_lossy(&text);
-        // `Recolor (r, g, b);` after each `Side (n);`, the first eight being the sides'.
-        let recolors: Vec<[f32; 4]> = text
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("Recolor"))
-            .map(|rest| {
-                let inside = rest.trim().trim_start_matches('(');
-                let inside = inside.split(')').next().unwrap();
-                let rgb: Vec<f32> = inside
-                    .split(',')
-                    .map(|n| n.trim().parse::<f32>().unwrap() / 255.0)
-                    .collect();
-                [rgb[0], rgb[1], rgb[2], 1.0]
-            })
-            .collect();
-        let ours: Vec<Color> = crate::game::TEAM_COLORS
-            .iter()
-            .map(|&c| team_color(c))
-            .collect();
-        assert_eq!(ours, recolors[..ours.len()]);
+    fn each_side_has_a_colour_of_its_own_from_the_discs_art() {
+        let colors = TEAM_COLORS.map(team_color);
+        for (at, color) in colors.iter().enumerate() {
+            assert!(!colors[..at].contains(color), "{at}: {color:?}");
+        }
+        let [_, red, ..] = colors;
+        assert!(red[0] > red[1] && red[0] > red[2], "{red:?}");
     }
 
     #[test]
@@ -4505,7 +4479,7 @@ mod tests {
         tank.replica = Some(units::Replica {
             projector: 7,
             looks: tank.color,
-            phase: units::Projection::Fading(units::REPLICA_FADES_SECONDS),
+            phase: units::Projection::Fading(*units::REPLICA_FADES_SECONDS),
             left: 100.0,
             fresh: false,
         });

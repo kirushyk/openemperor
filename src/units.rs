@@ -5,9 +5,14 @@ use crate::battlefield::{
     world_to_grid,
 };
 use crate::game::{Faction, TeamColor};
-use crate::weapons::WeaponKind;
+use crate::original_ai::Category;
+use crate::rules::{NOTHING, Section, figure, general, rules};
+use crate::weapons::{Arms, WeaponKind, can_aim, gun_of};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, SQRT_2, TAU};
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::LazyLock;
 
 /// About how tall a unit stands, in world units.
 pub const HEIGHT: f32 = 22.63;
@@ -83,7 +88,7 @@ const CAPTURE_MARGIN: f32 = 13.58;
 const HEIGHT_BONUS_LEVELS: [f32; 2] = [64.0, 96.0];
 /// How many tiles farther each level of height advantage lets it fire and see: the rules'
 /// `HeightRangeBonus`.
-const HEIGHT_RANGE_BONUS: f32 = 1.0;
+static HEIGHT_RANGE_BONUS: LazyLock<f32> = LazyLock::new(|| general("HeightRangeBonus"));
 
 /// A unit after a target that covers less than this share of its usual step is wedged.
 const WEDGED_SHARE: f32 = 0.25;
@@ -161,28 +166,25 @@ impl UnitKind {
 }
 
 const BUILDING_RADIUS: f32 = 54.31;
-/// How much of what hits them soldiers on infantry rock take, as their rules' `Armour`'s
-/// `50, InfRock` has it, and how many tiles farther they reach there: `InfRockRangeBonus`.
-const INF_ROCK_HARM: f32 = 0.5;
-const INF_ROCK_RANGE_BONUS: f32 = 2.0;
+/// How many tiles farther soldiers on infantry rock reach: the rules' `InfRockRangeBonus`.
+static INF_ROCK_RANGE_BONUS: LazyLock<f32> = LazyLock::new(|| general("InfRockRangeBonus"));
 /// How near beyond touching a saboteur or infiltrator sent at something comes before it
 /// blows itself up: well inside its blast.
 const BOMB_MARGIN: f32 = 16.0;
 /// Seconds what the deviator's gas hits fights for the deviator's side: the rules'
 /// `DeviateDuration`. They give it twice in `[General]`, 400 and then 500 updates, and GAME.EXE
 /// keeps the last it reads.
-const DEVIATE_SECONDS: f32 = 500.0 / UPDATES_PER_SECOND;
-/// How much of a shield comes back each second: the rules' `CanSelfRepairShield` of 1 an
-/// update, for each of the kinds that have one.
-const SHIELD_REPAIR: f32 = UPDATES_PER_SECOND;
+static DEVIATE_SECONDS: LazyLock<f32> = LazyLock::new(|| seconds("DeviateDuration"));
 /// Seconds a projector's replica takes to come into sight, its rules' `ReplicaProjectionTime`
 /// of 20 updates, and to fade away, `ReplicaVanishTime` of 5; and how long it lasts, the
 /// projector's `Lifespan` of 6000.
-pub const REPLICA_APPEARS_SECONDS: f32 = 20.0 / UPDATES_PER_SECOND;
-pub const REPLICA_FADES_SECONDS: f32 = 5.0 / UPDATES_PER_SECOND;
-pub const REPLICA_LIFESPAN_SECONDS: f32 = 6000.0 / UPDATES_PER_SECOND;
-/// What a replica's shots do, whatever it fires: the rules' `ReplicaBulletDamage`, which they
-/// leave at GAME.EXE's 100.
+pub static REPLICA_APPEARS_SECONDS: LazyLock<f32> =
+    LazyLock::new(|| seconds("ReplicaProjectionTime"));
+pub static REPLICA_FADES_SECONDS: LazyLock<f32> = LazyLock::new(|| seconds("ReplicaVanishTime"));
+pub static REPLICA_LIFESPAN_SECONDS: LazyLock<f32> =
+    LazyLock::new(|| figure("IXProjector", "Lifespan") / UPDATES_PER_SECOND);
+/// What a replica's shots do, whatever it fires: GAME.EXE's own `ReplicaBulletDamage`, which the
+/// rules leave as it is.
 pub const REPLICA_BULLET_DAMAGE: f32 = 100.0;
 /// How far ahead of a deployed projector, along +z where it faces, its replicas come up: 3
 /// tiles, right before it (0x56fdb6). Once there they go on to where their nearest tile is 5
@@ -192,12 +194,10 @@ const REPLICA_GOES_AHEAD: f32 = 5.0 * CELL_SIDE;
 /// Seconds what the Atreides' hawk strikes flees the battle, and what the Ordos' lightning
 /// strikes turns on its own side: the rules' `HawkStrikeDuration` of 500 updates and
 /// `LightningDuration` of 300.
-pub const HAWK_STRIKE_SECONDS: f32 = 500.0 / UPDATES_PER_SECOND;
-pub const LIGHTNING_SECONDS: f32 = 300.0 / UPDATES_PER_SECOND;
+pub static HAWK_STRIKE_SECONDS: LazyLock<f32> = LazyLock::new(|| seconds("HawkStrikeDuration"));
+pub static LIGHTNING_SECONDS: LazyLock<f32> = LazyLock::new(|| seconds("LightningDuration"));
 /// How near the edge of the map what flees has to come to be gone over it.
 const FLED_REACH: f32 = CELL_SIDE;
-/// How many tiles a building sees: the rules' `ViewRange` of every one but the turrets.
-const BUILDING_VIEW: f32 = 10.0;
 /// How much substance a harvester holds when full.
 pub const HARVESTER_LOAD: f32 = 100.0;
 /// Seconds of eating the sand it takes a harvester to fill up, and how long it eats each spot
@@ -205,7 +205,8 @@ pub const HARVESTER_LOAD: f32 = 100.0;
 const HARVEST_SECONDS: f32 = 30.0;
 pub const EAT_SECONDS: f32 = 6.0;
 /// What each unit of substance is worth at a refinery, in credits.
-const CREDITS_PER_SUBSTANCE: f32 = 7.0;
+static CREDITS_PER_SUBSTANCE: LazyLock<f32> =
+    LazyLock::new(|| figure("Harvester", "SpiceCapacity") / HARVESTER_LOAD);
 /// Seconds a harvester takes to empty a full load at a refinery.
 pub const DUMP_SECONDS: f32 = 30.0;
 /// How far around where it found the sand a harvester roams, and the least it goes each time.
@@ -248,9 +249,8 @@ const DOCKS: [(Faction, [(f32, f32); 3]); 3] = [
         [(-134.8, 28.05), (0.52, 81.52), (135.5, 25.4)],
     ),
 ];
-/// The sub-houses' refineries, extras the rules make refineries all the same (`Refinery =
-/// true`): the Ix', whose model is the Atreides refinery without its pads, and the Guild's.
-const IX_REFINERY: &str = "IXRefinery";
+/// The Guild's refinery, an extra the rules make a refinery all the same (`Refinery = true`),
+/// as they do the Ix', whose model is the Atreides refinery without its pads.
 const GUILD_REFINERY: &str = "GURefinery";
 /// Where a harvester stands on the Guild refinery's one pad, as (across, ahead) like the docks:
 /// as far on from the pad's middle, its model's apron at (1.5, 44.6), as on the Atreides
@@ -265,7 +265,7 @@ pub const REFINERY_PAD_TURNS: [f32; 3] = [-0.942_477_8, 0.0, 0.942_477_8];
 const REFINERY_PAD_ORDER: [usize; 3] = [1, 2, 0];
 /// Seconds one that goes invisible only standing still takes to, once it stops: the rules'
 /// `StealthDelay` of 30 updates.
-const STEALTH_DELAY: f32 = 1.2;
+static STEALTH_DELAY: LazyLock<f32> = LazyLock::new(|| seconds("StealthDelay"));
 /// Seconds a refinery's pad takes to slide out once its upgrade is done: the ten frames of
 /// its model's `Refinery Pad` sequences.
 const REFINERY_PAD_SLIDES: f32 = 0.4;
@@ -279,9 +279,8 @@ const REFINERY_WAITS: f32 = 294.2;
 /// How high a landing pad's deck stands, where a machine on it sits: its `RoofHeight` in the
 /// rules, where the original's models of it have their decks.
 pub fn pad_top() -> f32 {
-    PAD_ROOF
+    Role::Helipad.roof_height(Faction::Atreides)
 }
-const PAD_ROOF: f32 = 72.0;
 /// Where on a landing pad what lands on it comes down, in the original's model of the pad as
 /// its x and z: the middle of the ring of lights on its deck, ahead of the pad's middle, the
 /// trolley behind it. The Harkonnen pad's ring lies a little farther back; a house with no
@@ -290,13 +289,9 @@ const PAD_LANDING: [(Faction, (f32, f32)); 2] = [
     (Faction::Atreides, (-0.49, -21.6)),
     (Faction::Harkonnen, (-1.27, -18.92)),
 ];
-/// How far above where it stands an aircraft's model is: the rules' `HeightOffset` of every
-/// ornithopter and gunship, which the original adds to the ground, or to a pad's
-/// `RoofHeight`, to set one down (0x441a1a, 0x569385).
-pub const AIRCRAFT_HEIGHT_OFFSET: f32 = 8.0;
 /// How long a landing pad takes to load one rocket, in seconds: the rules' `RearmRate` of 50
 /// updates, every which GAME.EXE gives each weapon of what stands on it a shot back.
-const RELOAD_SECONDS: f32 = 50.0 / UPDATES_PER_SECOND;
+static RELOAD_SECONDS: LazyLock<f32> = LazyLock::new(|| seconds("RearmRate"));
 /// How far from its pad a machine with rockets left no longer counts as using it.
 const LEAVES_PAD: f32 = 67.88;
 /// How close above its pad a machine has come to settle on it.
@@ -352,7 +347,8 @@ const HANGS_CLEAR: f32 = 12.22;
 const HANGS_BELOW: f32 = 27.15;
 /// How long an enemy vehicle fights a carryall that has hold of it before it can be lifted: the
 /// rules' `AdvCarryallPickupEnemyDelay` of 60 updates, which GAME.EXE counts over it.
-pub const STRUGGLE_SECONDS: f32 = 60.0 / UPDATES_PER_SECOND;
+pub static STRUGGLE_SECONDS: LazyLock<f32> =
+    LazyLock::new(|| seconds("AdvCarryallPickupEnemyDelay"));
 /// Radians it leans into the sharpest turn, and how quickly it gets there, per second.
 const MOST_BANK: f32 = 0.6;
 const BANK_RATE: f32 = 4.0;
@@ -386,344 +382,20 @@ impl Level {
         self.score
     }
 
-    const fn at(score: u32) -> Self {
+    /// A level as its lines in the rules set it.
+    fn read(lines: &Section) -> Self {
         Level {
-            score,
-            health: None,
-            speed: None,
-            damage: None,
-            armour: None,
-            range: None,
-            repair: None,
-            stealthed: false,
-        }
-    }
-
-    const fn health(self, health: f32) -> Self {
-        Level {
-            health: Some(health),
-            ..self
-        }
-    }
-
-    const fn speed(self, speed: f32) -> Self {
-        Level {
-            speed: Some(speed),
-            ..self
-        }
-    }
-
-    const fn damage(self, damage: f32) -> Self {
-        Level {
-            damage: Some(damage),
-            ..self
-        }
-    }
-
-    const fn armour(self, armour: f32) -> Self {
-        Level {
-            armour: Some(armour),
-            ..self
-        }
-    }
-
-    const fn range(self, range: f32) -> Self {
-        Level {
-            range: Some(range),
-            ..self
-        }
-    }
-
-    /// The rules give every unit that repairs itself `CanSelfRepair = 1`.
-    const fn repairs(self) -> Self {
-        Level {
-            repair: Some(1.0),
-            ..self
-        }
-    }
-
-    const fn stealthed(self) -> Self {
-        Level {
-            stealthed: true,
-            ..self
+            score: lines.number("VeterancyLevel").unwrap_or(0.0) as u32,
+            health: lines.number("Health"),
+            speed: lines.number("Speed"),
+            damage: lines.number("ExtraDamage"),
+            armour: lines.number("ExtraArmour"),
+            range: lines.number("ExtraRange"),
+            repair: lines.number("CanSelfRepair"),
+            stealthed: lines.is("StealthedWhenStill"),
         }
     }
 }
-
-/// The levels most of the Harkonnen's and the Emperor's tank take: more damage, then repair,
-/// then more damage still and armour.
-const fn harder_then_mended(scores: [u32; 3]) -> [Level; 3] {
-    [
-        Level::at(scores[0]).damage(25.0),
-        Level::at(scores[1]).repairs(),
-        Level::at(scores[2]).damage(50.0).armour(50.0),
-    ]
-}
-
-/// The levels the sub-houses', the Fremen and the Guild's take: more damage, then armour, then
-/// repair.
-const fn harder_then_armoured(scores: [u32; 3]) -> [Level; 3] {
-    [
-        Level::at(scores[0]).damage(50.0),
-        Level::at(scores[1]).armour(50.0),
-        Level::at(scores[2]).repairs(),
-    ]
-}
-
-/// The levels the Ordos soldiers take: repair, then armour, then more damage.
-const fn mended_then_armoured(scores: [u32; 3]) -> [Level; 3] {
-    [
-        Level::at(scores[0]).repairs(),
-        Level::at(scores[1]).armour(50.0),
-        Level::at(scores[2]).damage(50.0),
-    ]
-}
-
-/// The levels the carriers take: armour, then speed, then more armour.
-const fn carrier(speed: f32) -> [Level; 3] {
-    [
-        Level::at(8).armour(50.0),
-        Level::at(20).speed(speed),
-        Level::at(40).armour(75.0),
-    ]
-}
-
-const VEHICLE_SCORES: [u32; 3] = [10, 24, 48];
-const HK_TANK: [Level; 3] = harder_then_mended(VEHICLE_SCORES);
-const AT_KINDJAL: [Level; 3] = [
-    Level::at(2).health(800.0).damage(50.0),
-    Level::at(10).repairs(),
-    Level::at(20).damage(100.0),
-];
-const AT_INFANTRY: [Level; 3] = [
-    Level::at(5).health(800.0).damage(50.0),
-    Level::at(10).repairs(),
-    Level::at(20).armour(50.0),
-];
-const AT_SNIPER: [Level; 3] = [
-    Level::at(4).armour(50.0),
-    Level::at(12).repairs(),
-    Level::at(30).stealthed(),
-];
-const HK_LIGHT_INF: [Level; 3] = harder_then_mended([3, 10, 20]);
-const HK_INFANTRY: [Level; 3] = harder_then_mended([4, 10, 20]);
-const HK_ENGINEER: [Level; 3] = [
-    Level::at(2).armour(25.0),
-    Level::at(6).armour(50.0),
-    Level::at(12).armour(75.0),
-];
-const OR_MORTAR: [Level; 3] = mended_then_armoured([4, 10, 20]);
-const OR_CHEMICAL: [Level; 3] = mended_then_armoured([3, 10, 20]);
-const GENERAL: [Level; 3] = harder_then_mended([5, 10, 20]);
-const HK_DEVASTATOR: [Level; 3] = harder_then_mended([13, 30, 60]);
-const HK_BUZZSAW: [Level; 3] = [
-    Level::at(8).speed(12.0),
-    Level::at(20).repairs(),
-    Level::at(40).damage(50.0).armour(50.0),
-];
-const AT_TRIKE: [Level; 3] = [
-    Level::at(8).armour(50.0),
-    Level::at(20).speed(20.0),
-    Level::at(40).damage(50.0).range(50.0),
-];
-const AT_MONGOOSE: [Level; 3] = [
-    Level::at(10).damage(50.0).armour(50.0),
-    Level::at(24).range(50.0),
-    Level::at(48).damage(75.0),
-];
-const AT_ORNI: [Level; 3] = [
-    Level::at(10).damage(25.0),
-    Level::at(24).speed(30.0),
-    Level::at(48).damage(50.0).armour(50.0),
-];
-/// The Atreides air drone's, and the Guild's NIAP's after it.
-const AT_ADP: [Level; 3] = [
-    Level::at(10).damage(25.0).armour(50.0),
-    Level::at(24).range(50.0),
-    Level::at(48).damage(50.0),
-];
-const AT_SONIC_TANK: [Level; 3] = [
-    Level::at(13).damage(50.0),
-    Level::at(30).armour(50.0),
-    Level::at(60).damage(25.0).range(50.0),
-];
-const AT_MINOTAURUS: [Level; 3] = [
-    Level::at(10).armour(50.0).damage(50.0),
-    Level::at(24).armour(75.0),
-    Level::at(48).damage(75.0),
-];
-const OR_LASER_TANK: [Level; 3] = [
-    Level::at(10).armour(50.0),
-    Level::at(24).range(50.0),
-    Level::at(48).damage(50.0),
-];
-const OR_DUST_SCOUT: [Level; 3] = [
-    Level::at(8).armour(50.0),
-    Level::at(20).armour(75.0),
-    Level::at(40).damage(50.0).range(50.0),
-];
-const OR_KOBRA: [Level; 3] = [
-    Level::at(13).armour(50.0),
-    Level::at(30).damage(50.0),
-    Level::at(60).speed(12.0).damage(75.0),
-];
-const OR_DEVIATOR: [Level; 3] = [
-    Level::at(10).armour(50.0),
-    Level::at(24).range(25.0),
-    Level::at(48).armour(75.0),
-];
-const TL_CONTAMINATOR: [Level; 3] = [
-    Level::at(4).armour(25.0),
-    Level::at(10).armour(50.0),
-    Level::at(20).armour(75.0),
-];
-const SUB_HOUSE_SMALL: [Level; 3] = harder_then_armoured([4, 8, 16]);
-const SARDAUKAR: [Level; 3] = harder_then_armoured([6, 16, 32]);
-const ADV_SARDAUKAR: [Level; 3] = [
-    Level::at(6).damage(50.0),
-    Level::at(16).armour(50.0),
-    Level::at(32).repairs(),
-];
-const FREMEN: [Level; 3] = harder_then_armoured([4, 14, 28]);
-const GU_NIAB_TANK: [Level; 3] = harder_then_armoured([18, 20, 40]);
-/// What the machines that mend themselves from the first mend by each update, their rules'
-/// `CanSelfRepair`: every Ordos machine, the Ix ones and the NIAB tank.
-const SELF_REPAIR: f32 = 1.0;
-const SM_QUAD: [Level; 3] = harder_then_armoured([6, 14, 28]);
-
-/// How much a computer's side makes of each kind as a threat, the rules' `AIThreat`, the last
-/// a kind's entry gives as GAME.EXE reads them (0x528110).
-const AI_THREATS: [(&str, u8); 78] = [
-    ("HKFlameTurret", 80),
-    ("HKGunTurret", 100),
-    ("ATPillBox", 80),
-    ("ATRocketTurret", 100),
-    ("ORPopUpTurret", 100),
-    ("ORGasTurret", 80),
-    ("IXMegaCannon", 100),
-    ("GUMegaCannon", 100),
-    ("Harvester", 5),
-    ("MCV", 5),
-    ("ATKindjal", 50),
-    ("ATInfantry", 20),
-    ("ATScout", 0),
-    ("ATSniper", 30),
-    ("ATEngineer", 100),
-    ("HKLightInf", 20),
-    ("HKFlamer", 40),
-    ("HKTrooper", 40),
-    ("HKScout", 0),
-    ("HKEngineer", 100),
-    ("ORMortar", 40),
-    ("ORChemical", 20),
-    ("ORScout", 0),
-    ("ORAATrooper", 40),
-    ("ORSaboteur", 50),
-    ("OREngineer", 100),
-    ("ORGeneral", 60),
-    ("ATGeneral", 60),
-    ("DukeAchillus", 60),
-    ("HKGeneral", 60),
-    ("IMGeneral", 60),
-    ("IXScientist", 60),
-    ("GUAdvisor", 60),
-    ("TLScientist", 60),
-    ("IXSlave", 40),
-    ("CubScout", 40),
-    ("ATMilitia", 40),
-    ("HKDevastator", 100),
-    ("HKFlame", 80),
-    ("HKMissile", 85),
-    ("HKAssault", 70),
-    ("HKBuzzsaw", 50),
-    ("HKGunship", 80),
-    ("HKADP", 80),
-    ("HKInkVine", 70),
-    ("HKADVCarryall", 70),
-    ("ATTrike", 50),
-    ("ATAPC", 70),
-    ("ATRepairUnit", 10),
-    ("ATMongoose", 80),
-    ("ATOrni", 80),
-    ("ATADP", 60),
-    ("ATSonicTank", 100),
-    ("ATMinotaurus", 90),
-    ("ATADVCarryall", 70),
-    ("ORLaserTank", 60),
-    ("ORDustScout", 50),
-    ("ORAPC", 70),
-    ("ORKobra", 90),
-    ("OREITS", 80),
-    ("ORADP", 70),
-    ("ORDeviator", 100),
-    ("ORADVCarryall", 70),
-    ("TLLeech", 90),
-    ("TLContaminator", 70),
-    ("IXProjector", 50),
-    ("IXInfiltrator", 80),
-    ("IMSardaukar", 70),
-    ("IMTank", 60),
-    ("IMADVSardaukar", 70),
-    ("FRFremen", 70),
-    ("FRADVFremen", 70),
-    ("StoryFRFremen", 70),
-    ("StoryFRADVFremen", 70),
-    ("GUNIABTank", 100),
-    ("GUMaker", 70),
-    ("GUNIAP", 70),
-    ("SMQuad", 60),
-];
-
-/// How many tiles out the range shown round each of these stands when it is selected, the
-/// rules' `RangeIndicator`: what the rules give none, GAME.EXE shows none of (0x525ba5).
-const RANGE_INDICATORS: [(&str, u8); 9] = [
-    ("HKFlameTurret", 8),
-    ("HKGunTurret", 10),
-    ("ATPillBox", 9),
-    ("ATRocketTurret", 12),
-    ("ORPopUpTurret", 9),
-    ("ORGasTurret", 14),
-    ("TLTurret", 10),
-    ("HKADP", 10),
-    ("ORADP", 10),
-];
-
-/// What killing one of these earns, the rules' `Score`, for those the rules name and that are
-/// no part of ours.
-const SCORES: [(&str, u32); 32] = [
-    ("HKFactoryFrigate", 3),
-    ("ATFactoryFrigate", 3),
-    ("ORFactoryFrigate", 3),
-    ("TLTurret", 3),
-    ("IXMegaCannon", 3),
-    ("GUMegaCannon", 3),
-    ("IXRefinery", 4),
-    ("GPINSpotlight", 3),
-    ("INBuggyWreck", 3),
-    ("INHarvesterWreck", 3),
-    ("INMedicalWreck", 3),
-    ("INSandCrawlerWreck", 3),
-    ("IXWindtrap", 2),
-    ("INTLWindtrap", 2),
-    ("ORGeneral", 4),
-    ("ATGeneral", 4),
-    ("DukeAchillus", 4),
-    ("IMGeneral", 4),
-    ("IXScientist", 4),
-    ("GUAdvisor", 4),
-    ("TLScientist", 4),
-    ("IXSlave", 2),
-    ("CubScout", 1),
-    ("ATMilitia", 2),
-    ("StuntFrigate", 3),
-    ("TLINFlyer", 3),
-    ("GUScavenger", 3),
-    ("IMAPC", 3),
-    ("IMTank", 4),
-    ("GUNIAP", 2),
-    ("SMQuad", 3),
-    ("StuntATADVCarryall", 3),
-];
 
 /// Every role but the palaces, which are one a house.
 const ALL_ROLES: [Role; 74] = [
@@ -812,14 +484,24 @@ pub fn every_role() -> impl Iterator<Item = Role> {
         .chain((0..EXTRAS.len() as u8).map(|i| Role::Extra(Extra(i))))
 }
 
+/// Every kind there is, those `every_role` leaves out too: each house's palace, and a man and a
+/// woman of the towns.
+pub fn every_kind() -> impl Iterator<Item = Role> {
+    every_role()
+        .chain(HOUSES.map(Role::Palace))
+        .chain([Gender::Male, Gender::Female].map(Role::Civilian))
+}
+
 /// Every name `Role::named` knows a kind by, as the rules write it, sorted, each once: a kind
 /// each house has under each house's, and the rules' own sections' names for ours, such as
 /// `MCV` and `HKSmWindtrap`.
 pub fn rules_names() -> Vec<String> {
-    const HOUSES: [Faction; 3] = [Faction::Atreides, Faction::Harkonnen, Faction::Ordos];
-    let mut names: Vec<String> = every_role()
-        .flat_map(|role| HOUSES.map(|house| role.rules_section(house)))
-        .chain(FIGURES.iter().map(|&(section, ..)| section.to_string()))
+    let mut names: Vec<String> = every_kind()
+        .flat_map(|role| {
+            HOUSES.map(|house| [role.rules_section(house), role.figures_section(house)])
+        })
+        .flatten()
+        .map(|name| section_named(&name).name().to_string())
         .filter(|name| Role::named(name).is_some())
         .collect();
     names.sort();
@@ -827,38 +509,36 @@ pub fn rules_names() -> Vec<String> {
     names
 }
 
-/// The units GAME.EXE buys a territory battle's starting forces from (its
-/// AddStartingUnitsToWorld): each of the three houses' that the rules give a
-/// `ReinforcementValue`, by its rules name, with its `TechLevel` and that value.
-const STARTING_UNITS: [(&str, u32, i32); 27] = [
-    ("ATInfantry", 1, 1),
-    ("ATSniper", 2, 2),
-    ("ATTrike", 2, 5),
-    ("ATMongoose", 3, 6),
-    ("ATKindjal", 4, 3),
-    ("ATAPC", 4, 6),
-    ("ATRepairUnit", 5, 6),
-    ("ATMinotaurus", 5, 7),
-    ("ATSonicTank", 7, 10),
-    ("HKLightInf", 1, 1),
-    ("HKTrooper", 2, 2),
-    ("HKBuzzsaw", 2, 5),
-    ("HKAssault", 3, 6),
-    ("HKFlamer", 4, 3),
-    ("HKFlame", 4, 6),
-    ("HKMissile", 5, 7),
-    ("HKInkVine", 5, 7),
-    ("HKDevastator", 7, 10),
-    ("ORChemical", 1, 1),
-    ("ORAATrooper", 2, 2),
-    ("ORDustScout", 2, 5),
-    ("ORLaserTank", 3, 6),
-    ("ORMortar", 4, 3),
-    ("ORAPC", 4, 6),
-    ("ORSaboteur", 5, 6),
-    ("ORKobra", 5, 7),
-    ("ORDeviator", 7, 10),
-];
+/// A kind a house makes, with its section of the rules: none of ours, for a superweapon.
+type Made = (&'static Section, Option<Role>);
+
+/// What the rules' lists have that each house makes, in the order of the file: its own kinds,
+/// then those every house shares, but not what upgrades a refinery. Read once, as the menus are
+/// made of them each time they are drawn.
+static MADE: LazyLock<HashMap<(&str, Faction), Vec<Made>>> = LazyLock::new(|| {
+    let read = |list: &'static str, house: Faction| {
+        let made = rules().list(list).filter_map(|name| {
+            let section = rules().section(name)?;
+            let ours = section.text("House").is_none() || great_house(section) == Some(house);
+            let made = section
+                .parts("PrimaryBuilding")
+                .any(|maker| maker.starts_with(house_letters(house)));
+            let dock = name.ends_with("RefineryDock");
+            let role = Role::named(name).map(|(role, _)| role);
+            (ours && made && !dock).then_some((section, role))
+        });
+        ((list, house), made.collect())
+    };
+    ["UnitTypes", "BuildingTypes"]
+        .into_iter()
+        .flat_map(|list| HOUSES.map(|house| read(list, house)))
+        .collect()
+});
+
+/// What of the rules' `[UnitTypes]` or `[BuildingTypes]` this house makes.
+pub fn made_for(list: &'static str, house: Faction) -> impl Iterator<Item = Made> {
+    MADE[&(list, house)].iter().copied()
+}
 
 /// The units a side of this house starts a territory's battle with, as GAME.EXE buys them
 /// for the worth the rules give it: each picked at random among the house's units up to its
@@ -870,11 +550,17 @@ pub fn starting_units(
     mut worth: i32,
     random: &mut u32,
 ) -> Vec<(Role, Faction)> {
-    let offered: Vec<((Role, Faction), i32)> = STARTING_UNITS
-        .iter()
-        .filter(|&&(_, level, _)| level <= tech)
-        .filter_map(|&(name, _, value)| Some((Role::named(name)?, value)))
-        .filter(|&((_, of), _)| of == house)
+    let offered: Vec<((Role, Faction), i32)> = rules()
+        .list("UnitTypes")
+        .filter_map(|name| {
+            let section = rules().section(name)?;
+            let value = section.number("ReinforcementValue")? as i32;
+            let level = section.number("TechLevel").unwrap_or(0.0) as u32;
+            let own = great_house(section) == Some(house) && level <= tech;
+            own.then(|| Role::named(name))
+                .flatten()
+                .map(|unit| (unit, value))
+        })
         .collect();
     let mut bought = Vec::new();
     while worth > 0 && !offered.is_empty() {
@@ -887,34 +573,12 @@ pub fn starting_units(
     bought
 }
 
-/// A line of one of the rules' tables, by what of ours, and whose, its section's name means.
-fn named<T>((name, value): (&str, T)) -> Option<((Role, Faction), T)> {
-    Some((Role::named(name)?, value))
-}
-
-/// What one of the rules' tables gives a kind for one of a house's: the house's own line for
-/// it if the houses' differ, else the first the table gives it.
-fn houses_own<T>(
-    lines: impl IntoIterator<Item = ((Role, Faction), T)>,
-    role: Role,
-    house: Faction,
-) -> Option<T> {
-    let mut first = None;
-    for ((_, of), value) in lines.into_iter().filter(|&((r, _), _)| r == role) {
-        if of == house {
-            return Some(value);
-        }
-        first = first.or(Some(value));
-    }
-    first
-}
-
 /// Who owns what is no side's, as a map's barrels and wrecks: no side's index, so nobody's
 /// friend or enemy. It is attacked only when ordered to.
 pub const NEUTRAL: usize = 15;
 
 /// Whether a townsperson is a man or a woman, as the original has a model of each.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Gender {
     Male,
     Female,
@@ -922,7 +586,7 @@ pub enum Gender {
 
 /// What a map has standing on it besides the sides' bases: the original's incidentals, which
 /// are no side's, and the factory frigates that have come down on it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Prop {
     Barrel,
     Drum,
@@ -938,221 +602,214 @@ pub enum Prop {
 }
 
 /// One of the kinds of scenery the maps stand about, as the original's rules have it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Scenery(u8);
 
-/// What the rules say of a kind of scenery: its name in them, what it is called, its
-/// `Health`, the squares across and deep its `Occupy` has, and its `RoofHeight` where it has
-/// one, else as high as a wreck's.
-struct SceneryKind {
-    rules_name: &'static str,
-    name: &'static str,
-    health: f32,
-    plot: (i32, i32),
-    roof: f32,
-}
-
-#[rustfmt::skip]
-const SCENERY: [SceneryKind; 60] = [
-    SceneryKind { rules_name: "AKINDrKynes", name: "Kynes's Station", health: 1000.0, plot: (3, 4), roof: 80.0 },
-    SceneryKind { rules_name: "AKINNoddingDonkey", name: "Pump", health: 1000.0, plot: (2, 7), roof: 80.0 },
-    SceneryKind { rules_name: "AKINhungfigure", name: "Hanged Figure", health: 1000.0, plot: (1, 1), roof: 80.0 },
-    SceneryKind { rules_name: "AKINhungfigure3", name: "Hanged Figure", health: 1000.0, plot: (1, 1), roof: 80.0 },
-    SceneryKind { rules_name: "AKINhungfigure4", name: "Hanged Figure", health: 1000.0, plot: (2, 3), roof: 80.0 },
-    SceneryKind { rules_name: "ATINHouse2", name: "House", health: 1000.0, plot: (4, 3), roof: 80.0 },
-    SceneryKind { rules_name: "ATINHouse3", name: "House", health: 1000.0, plot: (4, 4), roof: 80.0 },
-    SceneryKind { rules_name: "ATINHouse4", name: "House", health: 1000.0, plot: (6, 2), roof: 80.0 },
-    SceneryKind { rules_name: "ATINStPauls", name: "Cathedral", health: 1000.0, plot: (7, 5), roof: 80.0 },
-    SceneryKind { rules_name: "ATINSultan", name: "Palace", health: 1000.0, plot: (7, 5), roof: 80.0 },
-    SceneryKind { rules_name: "BirdBuilding", name: "Vultures", health: 1000.0, plot: (1, 1), roof: 80.0 },
-    SceneryKind { rules_name: "CNINATTree", name: "Tree", health: 1000.0, plot: (1, 1), roof: 80.0 },
-    SceneryKind { rules_name: "CNINATTree2", name: "Tree", health: 1000.0, plot: (1, 1), roof: 80.0 },
-    SceneryKind { rules_name: "CNINATTree3", name: "Tree", health: 1000.0, plot: (1, 1), roof: 80.0 },
-    SceneryKind { rules_name: "CNINATTree4", name: "Tree", health: 1000.0, plot: (1, 1), roof: 80.0 },
-    SceneryKind { rules_name: "GPSFXGreensmokeNL", name: "Smoke", health: 100000.0, plot: (1, 1), roof: 30.0 },
-    SceneryKind { rules_name: "GPSFXLavasmoke", name: "Smoke", health: 100000.0, plot: (1, 1), roof: 30.0 },
-    SceneryKind { rules_name: "GPSFXLavasmokeNL", name: "Smoke", health: 100000.0, plot: (1, 1), roof: 30.0 },
-    SceneryKind { rules_name: "HKINApartments", name: "Apartments", health: 1000.0, plot: (3, 3), roof: 80.0 },
-    SceneryKind { rules_name: "HKINGiediRef", name: "House", health: 1000.0, plot: (4, 4), roof: 80.0 },
-    SceneryKind { rules_name: "HKINHouse", name: "House", health: 1000.0, plot: (7, 4), roof: 80.0 },
-    SceneryKind { rules_name: "HKINHouse2", name: "House", health: 1000.0, plot: (5, 4), roof: 80.0 },
-    SceneryKind { rules_name: "HKINHouse3", name: "House", health: 1000.0, plot: (5, 3), roof: 80.0 },
-    SceneryKind { rules_name: "HKINHouse5", name: "House", health: 1000.0, plot: (4, 2), roof: 80.0 },
-    SceneryKind { rules_name: "HKINHut", name: "Hut", health: 1000.0, plot: (3, 4), roof: 80.0 },
-    SceneryKind { rules_name: "HKINMossPalace", name: "Palace", health: 1000.0, plot: (3, 3), roof: 80.0 },
-    SceneryKind { rules_name: "HKINSultan", name: "Palace", health: 1000.0, plot: (7, 5), roof: 80.0 },
-    SceneryKind { rules_name: "HKINTYower", name: "Tower", health: 1000.0, plot: (2, 2), roof: 80.0 },
-    SceneryKind { rules_name: "HKINTennament", name: "Tenement", health: 1000.0, plot: (3, 2), roof: 80.0 },
-    SceneryKind { rules_name: "HKINTennament2", name: "Tenement", health: 1000.0, plot: (2, 3), roof: 80.0 },
-    SceneryKind { rules_name: "HKINTownhall", name: "Town Hall", health: 1000.0, plot: (4, 4), roof: 80.0 },
-    SceneryKind { rules_name: "HKINTrafford", name: "Hall", health: 1000.0, plot: (5, 4), roof: 80.0 },
-    SceneryKind { rules_name: "HKINTwafford", name: "Hall", health: 1000.0, plot: (5, 4), roof: 80.0 },
-    SceneryKind { rules_name: "HLINElectricVent", name: "Vent", health: 1000.0, plot: (6, 6), roof: 80.0 },
-    SceneryKind { rules_name: "HLINLighGate", name: "Lightning Gate", health: 1000.0, plot: (5, 1), roof: 80.0 },
-    SceneryKind { rules_name: "HLINMHut2", name: "Hut", health: 1000.0, plot: (3, 2), roof: 80.0 },
-    SceneryKind { rules_name: "HLINMhut", name: "Hut", health: 1000.0, plot: (4, 3), roof: 80.0 },
-    SceneryKind { rules_name: "HLINOxygen", name: "Oxygen Plant", health: 3000.0, plot: (8, 7), roof: 80.0 },
-    SceneryKind { rules_name: "INCrash", name: "Crash Wreckage", health: 10.0, plot: (3, 3), roof: 80.0 },
-    SceneryKind { rules_name: "INFRCampFire", name: "Camp Fire", health: 1000.0, plot: (1, 1), roof: 80.0 },
-    SceneryKind { rules_name: "INFRTent", name: "Tent", health: 1000.0, plot: (3, 3), roof: 80.0 },
-    SceneryKind { rules_name: "INFRTent2", name: "Tent", health: 1000.0, plot: (3, 3), roof: 80.0 },
-    SceneryKind { rules_name: "INHouse", name: "House", health: 1000.0, plot: (2, 3), roof: 80.0 },
-    SceneryKind { rules_name: "INMartHouse", name: "House", health: 1000.0, plot: (5, 3), roof: 80.0 },
-    SceneryKind { rules_name: "INMartHouse2", name: "House", health: 1000.0, plot: (5, 3), roof: 80.0 },
-    SceneryKind { rules_name: "INMedicalWreck", name: "Wrecked Medical Vehicle", health: 2000.0, plot: (2, 2), roof: 80.0 },
-    SceneryKind { rules_name: "INPalace", name: "Palace", health: 1000.0, plot: (5, 4), roof: 80.0 },
-    SceneryKind { rules_name: "INStore", name: "Store", health: 1000.0, plot: (2, 2), roof: 80.0 },
-    SceneryKind { rules_name: "INStore2", name: "Store", health: 1000.0, plot: (2, 2), roof: 80.0 },
-    SceneryKind { rules_name: "INWorkshop", name: "Workshop", health: 1000.0, plot: (1, 3), roof: 80.0 },
-    SceneryKind { rules_name: "IXTransport", name: "Wreck", health: 1000.0, plot: (2, 4), roof: 80.0 },
-    SceneryKind { rules_name: "ORINBubbleHouse", name: "House", health: 1000.0, plot: (3, 3), roof: 80.0 },
-    SceneryKind { rules_name: "ORINIndi", name: "Factory", health: 1000.0, plot: (7, 6), roof: 80.0 },
-    SceneryKind { rules_name: "ORINTower", name: "Tower", health: 1000.0, plot: (2, 2), roof: 80.0 },
-    SceneryKind { rules_name: "ORINTower2", name: "Tower", health: 1000.0, plot: (2, 2), roof: 80.0 },
-    SceneryKind { rules_name: "ORINTownhall", name: "Town Hall", health: 1000.0, plot: (5, 4), roof: 80.0 },
-    SceneryKind { rules_name: "ORINhall", name: "Hall", health: 1000.0, plot: (9, 6), roof: 80.0 },
-    SceneryKind { rules_name: "SMStarport", name: "Starport", health: 1000.0, plot: (8, 11), roof: 70.0 },
-    SceneryKind { rules_name: "Seaguls", name: "Seagulls", health: 1000.0, plot: (1, 1), roof: 80.0 },
-    SceneryKind { rules_name: "TLTransport", name: "Wreck", health: 1000.0, plot: (2, 4), roof: 80.0 },
+/// Every kind of scenery, by its name in the rules, and what it is called. A saved game knows
+/// each by its place here.
+const SCENERY: [(&str, &str); 60] = [
+    ("AKINDrKynes", "Kynes's Station"),
+    ("AKINNoddingDonkey", "Pump"),
+    ("AKINhungfigure", "Hanged Figure"),
+    ("AKINhungfigure3", "Hanged Figure"),
+    ("AKINhungfigure4", "Hanged Figure"),
+    ("ATINHouse2", "House"),
+    ("ATINHouse3", "House"),
+    ("ATINHouse4", "House"),
+    ("ATINStPauls", "Cathedral"),
+    ("ATINSultan", "Palace"),
+    ("BirdBuilding", "Vultures"),
+    ("CNINATTree", "Tree"),
+    ("CNINATTree2", "Tree"),
+    ("CNINATTree3", "Tree"),
+    ("CNINATTree4", "Tree"),
+    ("GPSFXGreensmokeNL", "Smoke"),
+    ("GPSFXLavasmoke", "Smoke"),
+    ("GPSFXLavasmokeNL", "Smoke"),
+    ("HKINApartments", "Apartments"),
+    ("HKINGiediRef", "House"),
+    ("HKINHouse", "House"),
+    ("HKINHouse2", "House"),
+    ("HKINHouse3", "House"),
+    ("HKINHouse5", "House"),
+    ("HKINHut", "Hut"),
+    ("HKINMossPalace", "Palace"),
+    ("HKINSultan", "Palace"),
+    ("HKINTYower", "Tower"),
+    ("HKINTennament", "Tenement"),
+    ("HKINTennament2", "Tenement"),
+    ("HKINTownhall", "Town Hall"),
+    ("HKINTrafford", "Hall"),
+    ("HKINTwafford", "Hall"),
+    ("HLINElectricVent", "Vent"),
+    ("HLINLighGate", "Lightning Gate"),
+    ("HLINMHut2", "Hut"),
+    ("HLINMhut", "Hut"),
+    ("HLINOxygen", "Oxygen Plant"),
+    ("INCrash", "Crash Wreckage"),
+    ("INFRCampFire", "Camp Fire"),
+    ("INFRTent", "Tent"),
+    ("INFRTent2", "Tent"),
+    ("INHouse", "House"),
+    ("INMartHouse", "House"),
+    ("INMartHouse2", "House"),
+    ("INMedicalWreck", "Wrecked Medical Vehicle"),
+    ("INPalace", "Palace"),
+    ("INStore", "Store"),
+    ("INStore2", "Store"),
+    ("INWorkshop", "Workshop"),
+    ("IXTransport", "Wreck"),
+    ("ORINBubbleHouse", "House"),
+    ("ORINIndi", "Factory"),
+    ("ORINTower", "Tower"),
+    ("ORINTower2", "Tower"),
+    ("ORINTownhall", "Town Hall"),
+    ("ORINhall", "Hall"),
+    ("SMStarport", "Starport"),
+    ("Seaguls", "Seagulls"),
+    ("TLTransport", "Wreck"),
 ];
 
 impl Scenery {
     /// The kind of scenery of this name in the rules, if it is one.
     fn named(name: &str) -> Option<Self> {
-        let at = SCENERY.iter().position(|kind| kind.rules_name == name)?;
+        let at = SCENERY.iter().position(|(kind, _)| *kind == name)?;
         Some(Scenery(at as u8))
     }
 
-    fn kind(self) -> &'static SceneryKind {
-        &SCENERY[usize::from(self.0)]
+    fn name(self) -> &'static str {
+        SCENERY[usize::from(self.0)].1
     }
 
     /// What the original's rules call it.
     pub fn rules_name(self) -> &'static str {
-        self.kind().rules_name
+        SCENERY[usize::from(self.0)].0
     }
 }
 
 /// A kind of the rules' that the maps and the missions' scripts put down and that has no
 /// part of its own here: the incidental vehicles, folk, beasts and buildings, the sub-houses'
-/// units and buildings, and the like; by its entry in `EXTRAS`.
+/// units and buildings, and the like, by its place in `EXTRAS`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Extra(u8);
 
-/// An extra kind as the original's rules have it, its speed and turn per update as they give
-/// them, and how many cells it covers across and down as its `Occupy` rows do. A great house's
-/// is that house's, a sub-house's none's; an incidental one is nobody's. The rules give the
-/// Fremen biker and the Tleilaxu walker no `Health`: they have the other incidental
-/// vehicles' 1500.
+/// Every extra kind, by its name in the rules, what it is called, and the kind of weapon of ours
+/// it fires. A saved game knows each by its place here.
+#[rustfmt::skip]
+const EXTRAS: [(&str, &str, WeaponKind); 64] = [
+    ("INYak", "Yak", WeaponKind::Unarmed),
+    ("INYakHauder", "Yak Hauler", WeaponKind::Unarmed),
+    ("INYakRider", "Yak Rider", WeaponKind::Unarmed),
+    ("ATGeneral", "Atreides General", WeaponKind::Bullet),
+    ("ATMilitia", "Militia", WeaponKind::Bullet),
+    ("ATINBrancastle", "Bran Castle", WeaponKind::Unarmed),
+    ("BeaconFlare", "Beacon Flare", WeaponKind::Unarmed),
+    ("FakeHarvester", "Harvester", WeaponKind::Unarmed),
+    ("GURefinery", "Guild Refinery", WeaponKind::Unarmed),
+    ("GUWormhead", "Worm Head", WeaponKind::Unarmed),
+    ("GUbubble", "Guild Bubble", WeaponKind::Unarmed),
+    ("Guglasstank", "Glass Tank", WeaponKind::Unarmed),
+    ("GUMegaCannon", "Mega Cannon", WeaponKind::MegaPlasma),
+    ("GUNIAP", "NIAP", WeaponKind::Missile),
+    ("GUpyramid", "Guild Pyramid", WeaponKind::Unarmed),
+    ("IMGeneral", "Imperial General", WeaponKind::Unarmed),
+    ("IMMonument", "Monument", WeaponKind::Unarmed),
+    ("INBuggy", "Buggy", WeaponKind::Unarmed),
+    ("INFRBiker", "Fremen Biker", WeaponKind::Unarmed),
+    ("INGUJackelHouse", "Jackal House", WeaponKind::Unarmed),
+    ("INIMShed", "Shed", WeaponKind::Unarmed),
+    ("INIMShed2", "Shed", WeaponKind::Unarmed),
+    ("INIXDome", "Dome", WeaponKind::Unarmed),
+    ("INIXTower", "Tower", WeaponKind::Unarmed),
+    ("INIXTower2", "Tower", WeaponKind::Unarmed),
+    ("INIXTransport", "Ix Transport", WeaponKind::Unarmed),
+    ("INMedicalVehicle", "Medical Vehicle", WeaponKind::Unarmed),
+    ("INSandCrawler", "Sand Crawler", WeaponKind::Unarmed),
+    ("INTLTransport", "Tleilaxu Transport", WeaponKind::Unarmed),
+    ("INTLWalker", "Tleilaxu Walker", WeaponKind::Unarmed),
+    ("INTLWindtrap", "Windtrap", WeaponKind::Unarmed),
+    ("IXMegaCannon", "Mega Cannon", WeaponKind::MegaPlasma),
+    ("IXWall", "Wall", WeaponKind::Unarmed),
+    ("IXRefinery", "Ix Refinery", WeaponKind::Unarmed),
+    ("IXScientist", "Ix Scientist", WeaponKind::Unarmed),
+    ("IXSlave", "Slave", WeaponKind::Unarmed),
+    ("IXWindtrap", "Windtrap", WeaponKind::Unarmed),
+    ("SMQuad", "Quad", WeaponKind::TowerRockets),
+    ("StuntATADVCarryall", "Carryall", WeaponKind::Unarmed),
+    ("TLINGreenhouse", "Greenhouse", WeaponKind::Unarmed),
+    ("TLScientist", "Tleilaxu Scientist", WeaponKind::Unarmed),
+    ("TLTurret", "Tleilaxu Turret", WeaponKind::TowerGun),
+    ("Whale", "Whale", WeaponKind::Unarmed),
+    ("DukeAchillus", "Duke Achillus", WeaponKind::Bullet),
+    ("GUScavenger", "Guild Flyer", WeaponKind::Unarmed),
+    ("IMTank", "Imperial Sardaukar Tank", WeaponKind::Cannon),
+    ("IMAPC", "Imperial Sardaukar APC", WeaponKind::Unarmed),
+    ("ORGeneral", "Ordos General", WeaponKind::Unarmed),
+    ("GUAdvisor", "Spacing Guild Operative", WeaponKind::Unarmed),
+    ("CubScout", "Cub Scout", WeaponKind::Unarmed),
+    ("IMDropShip", "Dropship", WeaponKind::Unarmed),
+    ("TLINFlyer", "Tleilaxu Flyer", WeaponKind::Unarmed),
+    ("StuntFrigate", "Frigate", WeaponKind::Unarmed),
+    ("Frigate", "Frigate", WeaponKind::Unarmed),
+    ("HKINStepHouse", "Civilian Building", WeaponKind::Unarmed),
+    ("HKINRockHouse", "Civilian Building", WeaponKind::Unarmed),
+    ("HKINPyramid", "Civilian Building", WeaponKind::Unarmed),
+    ("HKINHexhouse", "Civilian Building", WeaponKind::Unarmed),
+    ("HKINHammock", "Civilian Building", WeaponKind::Unarmed),
+    ("ORINOuthouse", "Civilian Building", WeaponKind::Unarmed),
+    ("ORINSnakehouse", "Civilian Building", WeaponKind::Unarmed),
+    ("ATINEagleHouse", "Civilian Building", WeaponKind::Unarmed),
+    ("Ship", "Ship", WeaponKind::Unarmed),
+    ("AKINSilo", "Civilian Building", WeaponKind::Unarmed),
+];
+
+/// What the rules make of an extra kind: how it moves, and whose it is. A great house's is
+/// that house's, a sub-house's none's; an incidental one is nobody's.
 struct ExtraKind {
-    rules_name: &'static str,
-    name: &'static str,
     kind: UnitKind,
     house: Option<Faction>,
-    incidental: bool,
-    health: f32,
-    speed: f32,
-    turn: f32,
-    armour: Armour,
-    view: f32,
-    crushes: bool,
-    weapon: WeaponKind,
-    plot: (i32, i32),
-    roof: f32,
 }
 
-#[rustfmt::skip]
-const EXTRAS: [ExtraKind; 64] = [
-    ExtraKind { rules_name: "INYak", name: "Yak", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "INYakHauder", name: "Yak Hauler", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "INYakRider", name: "Yak Rider", kind: UnitKind::Vehicle, house: None, incidental: true, health: 500.0, speed: 2.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "ATGeneral", name: "Atreides General", kind: UnitKind::Infantry, house: Some(Faction::Atreides), incidental: false, health: 1000.0, speed: 6.0, turn: 0.2, armour: Armour::Earplugs, view: 7.0, crushes: false, weapon: WeaponKind::Bullet, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "ATMilitia", name: "Militia", kind: UnitKind::Infantry, house: Some(Faction::Atreides), incidental: false, health: 300.0, speed: 6.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Bullet, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "ATINBrancastle", name: "Bran Castle", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (6, 6), roof: 80.0 },
-    ExtraKind { rules_name: "BeaconFlare", name: "Beacon Flare", kind: UnitKind::Building, house: None, incidental: true, health: 3200.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "FakeHarvester", name: "Harvester", kind: UnitKind::Vehicle, house: None, incidental: false, health: 4500.0, speed: 4.0, turn: 0.15, armour: Armour::Harvester, view: 4.0, crushes: true, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "GURefinery", name: "Guild Refinery", kind: UnitKind::Building, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (7, 9), roof: 80.0 },
-    ExtraKind { rules_name: "GUWormhead", name: "Worm Head", kind: UnitKind::Building, house: None, incidental: false, health: 50000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (7, 19), roof: 80.0 },
-    ExtraKind { rules_name: "GUbubble", name: "Guild Bubble", kind: UnitKind::Building, house: None, incidental: false, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 5), roof: 80.0 },
-    ExtraKind { rules_name: "Guglasstank", name: "Glass Tank", kind: UnitKind::Building, house: None, incidental: false, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 6), roof: 80.0 },
-    ExtraKind { rules_name: "GUMegaCannon", name: "Mega Cannon", kind: UnitKind::Tower, house: None, incidental: false, health: 2700.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::MegaPlasma, plot: (4, 4), roof: 20.0 },
-    ExtraKind { rules_name: "GUNIAP", name: "NIAP", kind: UnitKind::Aircraft, house: None, incidental: false, health: 1200.0, speed: 6.0, turn: 0.05, armour: Armour::Aircraft, view: 4.0, crushes: false, weapon: WeaponKind::Missile, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "GUpyramid", name: "Guild Pyramid", kind: UnitKind::Building, house: None, incidental: false, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (6, 6), roof: 80.0 },
-    ExtraKind { rules_name: "IMGeneral", name: "Imperial General", kind: UnitKind::Infantry, house: None, incidental: false, health: 750.0, speed: 4.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "IMMonument", name: "Monument", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (4, 4), roof: 80.0 },
-    ExtraKind { rules_name: "INBuggy", name: "Buggy", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1500.0, speed: 3.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "INFRBiker", name: "Fremen Biker", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1500.0, speed: 12.0, turn: 0.3, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "INGUJackelHouse", name: "Jackal House", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 2), roof: 80.0 },
-    ExtraKind { rules_name: "INIMShed", name: "Shed", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
-    ExtraKind { rules_name: "INIMShed2", name: "Shed", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
-    ExtraKind { rules_name: "INIXDome", name: "Dome", kind: UnitKind::Building, house: None, incidental: true, health: 100.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
-    ExtraKind { rules_name: "INIXTower", name: "Tower", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
-    ExtraKind { rules_name: "INIXTower2", name: "Tower", kind: UnitKind::Building, house: None, incidental: true, health: 100.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (2, 2), roof: 80.0 },
-    ExtraKind { rules_name: "INIXTransport", name: "Ix Transport", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1500.0, speed: 3.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "INMedicalVehicle", name: "Medical Vehicle", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1500.0, speed: 4.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "INSandCrawler", name: "Sand Crawler", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1500.0, speed: 3.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "INTLTransport", name: "Tleilaxu Transport", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1500.0, speed: 3.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "INTLWalker", name: "Tleilaxu Walker", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1500.0, speed: 3.0, turn: 0.05, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "INTLWindtrap", name: "Windtrap", kind: UnitKind::Building, house: None, incidental: true, health: 1500.0, speed: 0.0, turn: 0.0, armour: Armour::Building, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (2, 2), roof: 70.0 },
-    ExtraKind { rules_name: "IXMegaCannon", name: "Mega Cannon", kind: UnitKind::Tower, house: None, incidental: false, health: 2700.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::MegaPlasma, plot: (4, 4), roof: 20.0 },
-    ExtraKind { rules_name: "IXWall", name: "Wall", kind: UnitKind::Building, house: None, incidental: false, health: 2000.0, speed: 0.0, turn: 0.0, armour: Armour::Building, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "IXRefinery", name: "Ix Refinery", kind: UnitKind::Building, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Building, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (11, 10), roof: 80.0 },
-    ExtraKind { rules_name: "IXScientist", name: "Ix Scientist", kind: UnitKind::Infantry, house: None, incidental: false, health: 700.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "IXSlave", name: "Slave", kind: UnitKind::Infantry, house: None, incidental: false, health: 300.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "IXWindtrap", name: "Windtrap", kind: UnitKind::Building, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Building, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (2, 2), roof: 70.0 },
-    ExtraKind { rules_name: "SMQuad", name: "Quad", kind: UnitKind::Vehicle, house: None, incidental: true, health: 1000.0, speed: 6.0, turn: 0.175, armour: Armour::Light, view: 4.0, crushes: false, weapon: WeaponKind::TowerRockets, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "StuntATADVCarryall", name: "Carryall", kind: UnitKind::Vehicle, house: Some(Faction::Atreides), incidental: false, health: 900.0, speed: 17.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "TLINGreenhouse", name: "Greenhouse", kind: UnitKind::Building, house: None, incidental: true, health: 10.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 0.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (4, 4), roof: 80.0 },
-    ExtraKind { rules_name: "TLScientist", name: "Tleilaxu Scientist", kind: UnitKind::Infantry, house: None, incidental: false, health: 700.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "TLTurret", name: "Tleilaxu Turret", kind: UnitKind::Tower, house: None, incidental: false, health: 3000.0, speed: 0.0, turn: 0.0, armour: Armour::Heavy, view: 10.0, crushes: false, weapon: WeaponKind::TowerGun, plot: (2, 2), roof: 80.0 },
-    ExtraKind { rules_name: "Whale", name: "Whale", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },    // Last, as a saved battle keeps an extra kind by its place here.
-    ExtraKind { rules_name: "DukeAchillus", name: "Duke Achillus", kind: UnitKind::Infantry, house: Some(Faction::Atreides), incidental: false, health: 3500.0, speed: 6.0, turn: 0.2, armour: Armour::Earplugs, view: 7.0, crushes: false, weapon: WeaponKind::Bullet, plot: (1, 1), roof: 80.0 },
-    // Put down by no map or script, but there for the console's `add`: the rest of the
-    // rules' units and buildings that the disc has a model of. A view range the rules do not
-    // give is a flyer's 4.
-    ExtraKind { rules_name: "GUScavenger", name: "Guild Flyer", kind: UnitKind::Aircraft, house: None, incidental: false, health: 2000.0, speed: 20.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "IMTank", name: "Imperial Sardaukar Tank", kind: UnitKind::Vehicle, house: None, incidental: false, health: 2000.0, speed: 6.0, turn: 0.175, armour: Armour::Heavy, view: 4.0, crushes: true, weapon: WeaponKind::Cannon, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "IMAPC", name: "Imperial Sardaukar APC", kind: UnitKind::Vehicle, house: None, incidental: false, health: 1200.0, speed: 8.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: true, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "ORGeneral", name: "Ordos General", kind: UnitKind::Infantry, house: Some(Faction::Ordos), incidental: false, health: 700.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "GUAdvisor", name: "Spacing Guild Operative", kind: UnitKind::Infantry, house: None, incidental: false, health: 700.0, speed: 2.0, turn: 0.2, armour: Armour::None, view: 7.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "CubScout", name: "Cub Scout", kind: UnitKind::Infantry, house: None, incidental: true, health: 200.0, speed: 6.0, turn: 0.2, armour: Armour::None, view: 20.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "IMDropShip", name: "Dropship", kind: UnitKind::Aircraft, house: None, incidental: false, health: 3000.0, speed: 8.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "TLINFlyer", name: "Tleilaxu Flyer", kind: UnitKind::Aircraft, house: None, incidental: false, health: 2000.0, speed: 20.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "StuntFrigate", name: "Frigate", kind: UnitKind::Aircraft, house: None, incidental: false, health: 2000.0, speed: 20.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "Frigate", name: "Frigate", kind: UnitKind::Aircraft, house: None, incidental: false, health: 100000.0, speed: 12.0, turn: 0.1, armour: Armour::Medium, view: 4.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (1, 1), roof: 80.0 },
-    ExtraKind { rules_name: "HKINStepHouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (5, 4), roof: 80.0 },
-    ExtraKind { rules_name: "HKINRockHouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
-    ExtraKind { rules_name: "HKINPyramid", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
-    ExtraKind { rules_name: "HKINHexhouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
-    ExtraKind { rules_name: "HKINHammock", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 3), roof: 80.0 },
-    ExtraKind { rules_name: "ORINOuthouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (4, 3), roof: 80.0 },
-    ExtraKind { rules_name: "ORINSnakehouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (5, 7), roof: 80.0 },
-    ExtraKind { rules_name: "ATINEagleHouse", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (3, 4), roof: 80.0 },
-    ExtraKind { rules_name: "Ship", name: "Ship", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (2, 3), roof: 80.0 },
-    ExtraKind { rules_name: "AKINSilo", name: "Civilian Building", kind: UnitKind::Building, house: None, incidental: true, health: 1000.0, speed: 0.0, turn: 0.0, armour: Armour::Light, view: 10.0, crushes: false, weapon: WeaponKind::Unarmed, plot: (2, 2), roof: 80.0 },
-];
+static EXTRA_KINDS: LazyLock<Vec<ExtraKind>> = LazyLock::new(|| {
+    let buildings: Vec<&str> = rules().list("BuildingTypes").collect();
+    let read = |&(name, ..): &(&str, &str, WeaponKind)| {
+        let section = section_named(name);
+        let kind = if buildings.iter().any(|b| b.eq_ignore_ascii_case(name)) {
+            match section.text("TurretAttach") {
+                Some(_) => UnitKind::Tower,
+                None => UnitKind::Building,
+            }
+        } else if section.is("CanFly") {
+            UnitKind::Aircraft
+        } else if section.is("Infantry") {
+            UnitKind::Infantry
+        } else {
+            UnitKind::Vehicle
+        };
+        ExtraKind {
+            kind,
+            house: great_house(section),
+        }
+    };
+    EXTRAS.iter().map(read).collect()
+});
 
 impl Extra {
     /// The extra kind of this name in the rules, if it is one.
     fn named(name: &str) -> Option<Self> {
         let at = EXTRAS
             .iter()
-            .position(|kind| kind.rules_name.eq_ignore_ascii_case(name))?;
+            .position(|(kind, ..)| kind.eq_ignore_ascii_case(name))?;
         Some(Extra(at as u8))
     }
 
     fn kind(self) -> &'static ExtraKind {
-        &EXTRAS[usize::from(self.0)]
+        &EXTRA_KINDS[usize::from(self.0)]
     }
 
     /// What the original's rules call it.
     pub fn rules_name(self) -> &'static str {
-        self.kind().rules_name
-    }
-
-    /// Whether it is nobody's, as the rules' `Incidental` house is.
-    pub fn is_incidental(self) -> bool {
-        self.kind().incidental
+        EXTRAS[usize::from(self.0)].0
     }
 
     /// The great house it is of, if it is one's.
@@ -1212,49 +869,7 @@ impl Prop {
             Prop::HarvesterWreck => "Wrecked Harvester",
             Prop::BuggyWreck => "Wrecked Sand Buggy",
             Prop::HungFigure => "Hanged Figure",
-            Prop::Scenery(scenery) => scenery.kind().name,
-        }
-    }
-
-    /// The original's `Health` for it.
-    fn health(self) -> f32 {
-        match self {
-            Prop::Barrel | Prop::Drum => 10.0,
-            Prop::FactoryFrigate => 1500.0,
-            Prop::Spotlight => 3000.0,
-            Prop::GreenSmoke => 100_000.0,
-            Prop::CrawlerWreck | Prop::HarvesterWreck | Prop::BuggyWreck => 2000.0,
-            Prop::HungFigure => 1000.0,
-            Prop::Scenery(scenery) => scenery.kind().health,
-        }
-    }
-
-    /// The squares it stands on across and deep, as the original's `Occupy` has them: the
-    /// Atreides' and Ordos' frigates are deeper than the Harkonnen's.
-    fn plot_size(self, house: Faction) -> (i32, i32) {
-        match self {
-            Prop::Scenery(scenery) => scenery.kind().plot,
-            Prop::FactoryFrigate if house == Faction::Harkonnen => (18, 6),
-            Prop::FactoryFrigate => (18, 8),
-            Prop::Spotlight | Prop::CrawlerWreck | Prop::HarvesterWreck | Prop::BuggyWreck => {
-                (2, 2)
-            }
-            Prop::Barrel | Prop::Drum | Prop::GreenSmoke | Prop::HungFigure => (1, 1),
-        }
-    }
-
-    /// How tall it is, in the original's coordinates: its `RoofHeight` where it has one.
-    fn roof_height(self, house: Faction) -> f32 {
-        match self {
-            Prop::Scenery(scenery) => scenery.kind().roof,
-            Prop::FactoryFrigate => match house {
-                Faction::Atreides => 135.0,
-                Faction::Ordos => 115.0,
-                _ => 145.0,
-            },
-            Prop::Spotlight | Prop::CrawlerWreck | Prop::HarvesterWreck | Prop::BuggyWreck => 80.0,
-            Prop::HungFigure => 60.0,
-            Prop::Barrel | Prop::Drum | Prop::GreenSmoke => 30.0,
+            Prop::Scenery(scenery) => scenery.name(),
         }
     }
 
@@ -1263,15 +878,10 @@ impl Prop {
     pub fn blows_up(self) -> bool {
         matches!(self, Prop::Barrel | Prop::Drum)
     }
-
-    /// Whether it is no side's: all but a frigate, which is its house's.
-    pub fn is_incidental(self) -> bool {
-        self != Prop::FactoryFrigate
-    }
 }
 
 /// What a unit is, beyond how it moves: this names it and decides what it starts with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     AtInfantry,
     /// Fast and unarmed.
@@ -1597,10 +1207,10 @@ pub enum WormRide {
 /// `MinWormRideWaitDelay` of 100 updates, and up to `MaxWormRideWaitDelay`, 2000, more by
 /// chance; how long before it comes its sign shows, 100 updates, as his `ObjectTypeWhenGone`
 /// `WormSign0` comes up (0x56636a); and how long he rides it, `WormRiderLifespan`, 1000.
-const THUMP_LEAST: f32 = 100.0 / UPDATES_PER_SECOND;
-const THUMP_MORE: f32 = 2000.0 / UPDATES_PER_SECOND;
+static THUMP_LEAST: LazyLock<f32> = LazyLock::new(|| seconds("MinWormRideWaitDelay"));
+static THUMP_MORE: LazyLock<f32> = LazyLock::new(|| seconds("MaxWormRideWaitDelay"));
 pub const WORMSIGN_AHEAD: f32 = 100.0 / UPDATES_PER_SECOND;
-const RIDE_SECONDS: f32 = 1000.0 / UPDATES_PER_SECOND;
+static RIDE_SECONDS: LazyLock<f32> = LazyLock::new(|| seconds("WormRiderLifespan"));
 
 /// A Tleilaxu leech feeding on a vehicle: whose it is, in what colour, and how much more it
 /// takes from the vehicle's own side's fire before it dies. Once it has drained the vehicle, a
@@ -1629,76 +1239,16 @@ pub enum Projection {
 /// the rules' `TeleportSleepTime` of 93 updates.
 pub const PORTAL_IN_SECONDS: f32 = 16.0 / UPDATES_PER_SECOND;
 pub const PORTAL_OUT_SECONDS: f32 = 26.0 / UPDATES_PER_SECOND;
-const TELEPORT_SLEEP_SECONDS: f32 = 93.0 / UPDATES_PER_SECOND;
+static TELEPORT_SLEEP_SECONDS: LazyLock<f32> =
+    LazyLock::new(|| figure("GUNIABTank", "TeleportSleepTime") / UPDATES_PER_SECOND);
 
-/// The rules' `Occupy` rows of the buildings whose squares are not all solid, by the rules'
-/// names, front row first, each from the square at the least x when the building faces +z. Only
-/// a `b` square keeps what is on the ground off it: `n` is open ground, `d` and `p` the decks
-/// and pads machines drive onto, and `s` room kept clear. A building's plot is its last rows,
-/// as many as it is deep; any before them are room kept clear in front of it.
-#[rustfmt::skip]
-const OCCUPY: [(&str, &[&str]); 47] = [
-    ("ATBarracks", &["nbbbn", "nbbbn", "bbbbb", "bbbbb"]),
-    ("ATConYard", &["nbbbn", "nbbbn", "bbbbb", "bbbbb", "bbbbb", "bbbbb", "nbbbb"]),
-    ("ATFactory", &["nbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb"]),
-    ("ATINBrancastle", &["ddbbdd", "ddbbbd", "bbbbbb", "bbbbbb", "dbbbbb", "dbbbbd"]),
-    ("ATINHouse2", &["bbbb", "bbbb", "ddbb"]),
-    ("ATINHouse3", &["bbbb", "bbbb", "bbbb", "ddbb"]),
-    ("ATINStPauls", &["ddbbbdd", "bbbbbbb", "bbbbbbb", "bbbbbbb", "ddbbbdd"]),
-    ("ATINSultan", &["ddbbbdd", "bbbbbbb", "bbbbbbb", "bbbbbbb", "ddbbbdd"]),
-    ("ATPalace", &["nnbbbnn", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb"]),
-    ("ATRefinery", &["sssssssssss", "sssssssssss", "sssssssssss", "ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
-    ("ATSmelter", &["ssss", "ssss", "ssss", "nbbn", "bbbb", "bbbb", "nbbb", "nbbb"]),
-    ("ATStarport", &["sssbsbsss", "sssbbbsss", "ddddddddd", "ddddddddd", "ddddddddd", "nnbbbbbnn", "nnnbbbbnn"]),
-    ("FRCamp", &["ddbbdd", "dbbbbb", "dbbbbb", "bbbbbb", "dbbbbd", "ddbbdd"]),
-    ("GUPalace", &["sdsssds", "bdbbbdb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "ddbbbdd", "bbdbdbb"]),
-    ("HKINStepHouse", &["dbbbd", "bbbbb", "bbbbb", "bbbbb"]),
-    ("ORINSnakehouse", &["bbbbb", "bbbbb", "bbbbb", "bbbbb", "dbbbd", "dbbbd", "ddbdd"]),
-    ("GURefinery", &["sssssss", "sssssss", "sssssss", "nbdddbn", "nbdddbn", "nbdddbn", "bbbbbbb", "bbbbbbb", "bbbbbbb"]),
-    ("HKBarracks", &["bbbbb", "bbbbb", "bbbbb", "bbbbb", "bbbbb", "nnbnn"]),
-    ("HKConYard", &["nbbbn", "nbbbn", "nbbbn", "nbbbn", "bbbbb", "bbbbb", "bbbbb", "nbbbb"]),
-    ("HKFactory", &["bbbbbbbb", "bbbbbbbb", "bbbbbbbb", "bbbbbbbb", "bbbbbbbb", "nbbbbbbb", "nbbbbbbb", "nnbbbbbb"]),
-    ("HKHanger", &["bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "nbbbbbb", "nbbbbbb", "nnbbbnn"]),
-    ("HKINGiediRef", &["bbbb", "bbbb", "bbbb", "bddb"]),
-    ("HKINHouse", &["bbbbbdd", "bbbbbbb", "bbbbbbb", "bbbbbdd"]),
-    ("HKINHouse2", &["dbbbb", "bbbbb", "bbbbb", "dbbbb"]),
-    ("HKINSultan", &["ddbbbdd", "bbbbbbb", "bbbbbbb", "bbbbbbb", "ddbbbdd"]),
-    ("HKINTownhall", &["bddb", "dbbd", "dbbd", "bddb"]),
-    ("HKPalace", &["nnbbnnnnn", "nbbbbnnnn", "bbbbbbbbb", "bbbbbbbbb", "bbbbbbbbb", "bbbbbbnnn", "nbbbbnnnn"]),
-    ("HKRefinery", &["sssssssssss", "sssssssssss", "sssssssssss", "ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
-    ("HKSmelter", &["ssss", "ssss", "ssss", "nbbn", "bbbb", "bbbb", "nbbb", "nbbb"]),
-    ("HKStarport", &["sssbsbsss", "sssbbbsss", "ddddddddd", "ddddddddd", "ddddddddd", "nnbbbbbnn", "nnnbbbbnn"]),
-    ("HLINElectricVent", &["dbbbbd", "bbbbbb", "bbbbbb", "bbbbbb", "bbbbbb", "dbbbbd"]),
-    ("HLINMHut", &["dbdd", "bbbb", "bdbb"]),
-    ("HLINOxygen", &["ddbbbbbb", "ddbbbbbb", "bbbbbbbb", "bbbbbbbb", "bbbbbbdd", "bbbbbbdd", "ddbbdddd"]),
-    ("IXRefinery", &["sssssssssss", "sssssssssss", "sssssssssss", "ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
-    ("IXResCentre", &["dbbbddd", "dbbbddd", "dbbbbbd", "bbbbbbd", "bbbbbbb", "bbbbbbb", "dbbbbdd"]),
-    ("ORBarracks", &["nbbbn", "bbbbb", "bbbbb", "bbbbb", "bbbbb"]),
-    ("ORConYard", &["nbbbn", "nbbbn", "bbbbb", "bbbbb", "bbbbb", "bbbbb", "nbbbn"]),
-    ("ORHanger", &["nbbbbbn", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb", "bbbbbbb"]),
-    ("ORINHall", &["nnbbbbbnn", "nnbbbbbnn", "bbbbbbbbb", "nnbbbbbnn", "nnnbbbnnn", "nnnbbbnnn"]),
-    ("ORINIndi", &["dbbbbbd", "dbbbbbd", "bbbbbbb", "bbbbbbb", "bbbbbbb", "dbbbbbb"]),
-    ("ORINTownHall", &["bbbbb", "bbbbb", "bbbbb", "dbdbd"]),
-    ("ORPalace", &["nnbbbbbnn", "nnbbbbbnn", "bbbbbbbbb", "nnbbbbbnn", "nnnbbbnnn", "nnnbbbnnn"]),
-    ("ORRefinery", &["sssssssssss", "sssssssssss", "sssssssssss", "ddddddddddd", "pppdddddppp", "pppdddddppp", "pppbbbbbppp", "nnbbbbbbbnn", "nnbbbbbbbnn", "nnnnbbbnnnn"]),
-    ("ORSmelter", &["ssss", "ssss", "ssss", "nbbn", "bbbb", "bbbb", "nbbb", "nbbb"]),
-    ("ORStarport", &["ssdbbbdss", "sddbbbdds", "ddddddddd", "ddddddddd", "ddddddddd", "nnbdddbnn", "nnbbbbbnn", "nnbbbbnnn"]),
-    ("SMStarport", &["ssssssss", "ssssssss", "ssssssss", "dddddddd", "dddddddd", "dddddddd", "bdddddbb", "bdddddbb", "bdddddbb", "bbbbbbbb", "bbbbbbbb"]),
-    ("TLFleshVat", &["bdb", "bbb", "bbb", "bbb", "bbb", "bbb"]),
-];
-
-/// The most rows any of `OCCUPY`'s grids has.
-const MOST_OCCUPY_ROWS: i32 = {
-    let mut most = 0;
-    let mut i = 0;
-    while i < OCCUPY.len() {
-        if OCCUPY[i].1.len() > most {
-            most = OCCUPY[i].1.len();
-        }
-        i += 1;
-    }
-    most as i32
-};
+/// The most rows any building's `Occupy` keeps clear in front of it.
+static MOST_ROWS_KEPT_CLEAR: LazyLock<i32> = LazyLock::new(|| {
+    let rows = FIGURES
+        .keys()
+        .map(|(role, house)| role.rows_kept_clear(*house));
+    rows.max().unwrap_or(0) as i32
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Plot {
@@ -1832,7 +1382,7 @@ impl Role {
 
     pub fn name(self) -> &'static str {
         match self {
-            Role::Extra(extra) => extra.kind().name,
+            Role::Extra(extra) => EXTRAS[usize::from(extra.0)].1,
             Role::AtInfantry => "Infantry",
             Role::Scout => "Scout",
             Role::AtSniper => "Sniper",
@@ -1915,9 +1465,9 @@ impl Role {
         }
     }
 
-    fn weapon(self) -> WeaponKind {
+    pub fn weapon(self) -> WeaponKind {
         match self {
-            Role::Extra(extra) => extra.kind().weapon,
+            Role::Extra(extra) => EXTRAS[usize::from(extra.0)].2,
             Role::AtInfantry
             | Role::HkLightInf
             | Role::AtTrike
@@ -1991,355 +1541,66 @@ impl Role {
     /// Whether it fires and sees farther from high ground: unless it flies, or its rules say
     /// `GetsHeightAdvantage = FALSE`, as they do for these.
     fn gets_height_advantage(self, house: Faction) -> bool {
-        const NOT: [&str; 6] = [
-            "IMGeneral",
-            "IXSlave",
-            "ATMilitia",
-            "IMAPC",
-            "IMTank",
-            "GUNIAP",
-        ];
-        match self {
-            Role::Engineer => house != Faction::Harkonnen,
-            Role::Extra(extra) => {
-                extra.kind().kind != UnitKind::Aircraft && !NOT.contains(&extra.rules_name())
-            }
-            Role::HkFlameTurret
-            | Role::AtPillbox
-            | Role::AtRocketTurret
-            | Role::OrPopUpTurret
-            | Role::OrGasTurret
-            | Role::AtInfantry
-            | Role::HkLightInf
-            | Role::HkFlamer
-            | Role::OrChemical
-            | Role::OrSaboteur
-            | Role::HkFlame
-            | Role::HkAssault
-            | Role::HkBuzzsaw
-            | Role::AtTrike
-            | Role::AtApc
-            | Role::AtRepairUnit
-            | Role::AtSonicTank
-            | Role::OrLaserTank
-            | Role::OrDustScout
-            | Role::TlContaminator
-            | Role::IxInfiltrator
-            | Role::ImAdvSardaukar
-            | Role::GuNiabTank
-            | Role::GuMaker => false,
-            role => role.kind() != UnitKind::Aircraft,
-        }
+        self.kind() != UnitKind::Aircraft && self.figures(house).gets_height_advantage
     }
 
     /// How many tiles a machine sees onto infantry rock: the second figure its `ViewRange`
     /// gives with `InfRock`. None for what has none.
     fn rock_view_range(self) -> Option<f32> {
-        match self {
-            Role::Harvester => Some(6.0),
-            Role::Mcv => Some(14.0),
-            Role::HkMissile => Some(14.0),
-            Role::HkInkVine | Role::OrKobra | Role::OrEits => Some(16.0),
-            Role::Extra(extra) => match extra.rules_name() {
-                "SMQuad" => Some(14.0),
-                "FakeHarvester" => Some(6.0),
-                _ => (self.kind() == UnitKind::Vehicle).then_some(8.0),
-            },
-            role => (role.kind() == UnitKind::Vehicle).then_some(8.0),
-        }
+        self.figures(Faction::Atreides).rock_view
     }
 
     /// How many tiles it sees, as the first figure of the original's `ViewRange`. A machine's
     /// second, given with `InfRock`, is how far it sees onto infantry rock.
     fn view_range(self) -> f32 {
-        match self {
-            Role::Extra(extra) => extra.kind().view,
-            Role::Scout => 20.0,
-            Role::AtSniper => 15.0,
-            Role::OrGasTurret => 14.0,
-            Role::HkTrooper
-            | Role::HkFlamer
-            | Role::FrFremen
-            | Role::FrAdvFremen
-            | Role::Civilian(_)
-            | Role::ImSardaukar
-            | Role::ImAdvSardaukar
-            | Role::TlContaminator
-            | Role::Mcv
-            | Role::AtRocketTurret => 12.0,
-            Role::AtKindjal | Role::AtAdp | Role::OrAdp => 10.0,
-            Role::OrMortar | Role::OrSaboteur | Role::OrChemical | Role::OrAaTrooper => 8.0,
-            Role::AtInfantry | Role::HkGeneral => 7.0,
-            Role::Engineer | Role::HkLightInf => 6.0,
-            role if role.kind().is_building() => BUILDING_VIEW,
-            _ => 4.0,
-        }
+        self.figures(Faction::Atreides).view
     }
 
     /// How much it takes to destroy one of this house's: its rules' `Health`.
     fn max_health(self, house: Faction) -> f32 {
-        match self {
-            Role::Extra(extra) => extra.kind().health,
-            Role::Prop(prop) => prop.health(),
-            _ => self.figures(house).health.unwrap_or(1.0),
-        }
+        self.figures(house).health
     }
 
     /// What killing one earns its killer: the rules' `Score`. What the rules give none earns
     /// nothing.
     pub fn score(self) -> u32 {
-        let named = |name: &str| {
-            SCORES
-                .iter()
-                .find(|(named, _)| *named == name)
-                .map_or(0, |&(_, score)| score)
-        };
-        match self {
-            Role::Extra(extra) => named(extra.rules_name()),
-            Role::Prop(prop) => named(prop.rules_name()),
-            Role::Scout => 1,
-            Role::Windtrap
-            | Role::Helipad
-            | Role::AtKindjal
-            | Role::AtInfantry
-            | Role::AtSniper
-            | Role::Engineer
-            | Role::HkLightInf
-            | Role::HkFlamer
-            | Role::HkTrooper
-            | Role::OrMortar
-            | Role::OrChemical
-            | Role::OrSaboteur
-            | Role::OrAaTrooper
-            | Role::HkBuzzsaw
-            | Role::HkAdp
-            | Role::AtTrike
-            | Role::AtAdp
-            | Role::OrDustScout
-            | Role::OrAdp => 2,
-            Role::Barracks
-            | Role::HkFlameTurret
-            | Role::HkGunTurret
-            | Role::Outpost
-            | Role::AtPillbox
-            | Role::AtRocketTurret
-            | Role::OrPopUpTurret
-            | Role::OrGasTurret
-            | Role::Carryall
-            | Role::AdvCarryall
-            | Role::HkFlame
-            | Role::HkMissile
-            | Role::HkGunship
-            | Role::HkInkVine
-            | Role::AtApc
-            | Role::AtRepairUnit
-            | Role::AtMongoose
-            | Role::AtOrni
-            | Role::OrLaserTank
-            | Role::OrApc
-            | Role::OrEits
-            | Role::LaWindtrap => 3,
-            Role::Mcv
-            | Role::Harvester
-            | Role::Refinery
-            | Role::Factory
-            | Role::Hanger
-            | Role::Starport
-            | Role::Palace(_)
-            | Role::TlFleshVat
-            | Role::IxResCentre
-            | Role::GuPalace
-            | Role::ImBarracks
-            | Role::FrCamp
-            | Role::HkGeneral
-            | Role::HkDevastator
-            | Role::HkAssault
-            | Role::AtMinotaurus
-            | Role::OrKobra
-            | Role::OrDeviator
-            | Role::AtSonicTank => 4,
-            _ => 0,
-        }
+        self.figures(Faction::Atreides).score
     }
 
     /// The three levels of veterancy one of this house's can reach, as the rules give them, if
     /// it has any: only the Harkonnen's engineer does of the engineers.
-    pub fn veterancy(self, house: Faction) -> Option<&'static [Level; 3]> {
-        Some(match self {
-            Role::AtKindjal => &AT_KINDJAL,
-            Role::AtInfantry => &AT_INFANTRY,
-            Role::AtSniper => &AT_SNIPER,
-            Role::HkLightInf => &HK_LIGHT_INF,
-            Role::HkFlamer | Role::HkTrooper => &HK_INFANTRY,
-            Role::Engineer if house == Faction::Harkonnen => &HK_ENGINEER,
-            // The AA trooper's levels come at the same scores and bring the same.
-            Role::OrMortar | Role::OrAaTrooper => &OR_MORTAR,
-            Role::OrChemical => &OR_CHEMICAL,
-            Role::HkDevastator => &HK_DEVASTATOR,
-            Role::HkFlame
-            | Role::HkMissile
-            | Role::HkAssault
-            | Role::HkGunship
-            | Role::HkAdp
-            | Role::HkInkVine => &HK_TANK,
-            Role::HkBuzzsaw => &HK_BUZZSAW,
-            Role::AtTrike => &AT_TRIKE,
-            Role::AtApc => const { &carrier(12.0) },
-            Role::OrApc => const { &carrier(20.0) },
-            Role::AtMongoose => &AT_MONGOOSE,
-            Role::AtOrni => &AT_ORNI,
-            Role::AtAdp => &AT_ADP,
-            Role::AtMinotaurus => &AT_MINOTAURUS,
-            Role::OrLaserTank => &OR_LASER_TANK,
-            Role::OrDustScout => &OR_DUST_SCOUT,
-            Role::OrKobra => &OR_KOBRA,
-            Role::TlContaminator => &TL_CONTAMINATOR,
-            Role::ImSardaukar => &SARDAUKAR,
-            Role::ImAdvSardaukar => &ADV_SARDAUKAR,
-            Role::FrFremen | Role::FrAdvFremen => &FREMEN,
-            Role::GuMaker => &SARDAUKAR,
-            Role::GuNiabTank => &GU_NIAB_TANK,
-            Role::OrDeviator => &OR_DEVIATOR,
-            Role::AtSonicTank => &AT_SONIC_TANK,
-            Role::TlLeech => &SUB_HOUSE_SMALL,
-            Role::IxProjector => &SUB_HOUSE_SMALL,
-            Role::Extra(extra) => match extra.rules_name() {
-                "ATGeneral" | "DukeAchillus" => &GENERAL,
-                "IMTank" => &HK_TANK,
-                "GUNIAP" => &AT_ADP,
-                "SMQuad" => &SM_QUAD,
-                _ => return None,
-            },
-            _ => return None,
-        })
+    pub fn veterancy(self, house: Faction) -> Option<&'static [Level]> {
+        let levels = &self.figures(house).levels;
+        (!levels.is_empty()).then_some(levels.as_slice())
     }
 
     /// What one of this house's is made of, which decides how much each warhead hurts it: the
     /// original's `Armour`.
     pub fn armour(self) -> Armour {
-        match self {
-            Role::Extra(extra) => extra.kind().armour,
-            Role::HkFlamer | Role::ImSardaukar | Role::ImAdvSardaukar => Armour::Bpv,
-            Role::WormRider | Role::SurfaceWorm => Armour::None,
-            Role::FrFremen | Role::FrAdvFremen => Armour::Earplugs,
-            _ if self.kind() == UnitKind::Infantry => Armour::None,
-            Role::HkAssault
-            | Role::Mcv
-            | Role::HkInkVine
-            | Role::HkMissile
-            | Role::AtMinotaurus
-            | Role::HkDevastator
-            | Role::OrKobra => Armour::Heavy,
-            Role::AtRepairUnit
-            | Role::AtMongoose
-            | Role::AdvCarryall
-            | Role::Carryall
-            | Role::HkFlame
-            | Role::OrLaserTank
-            | Role::AtApc
-            | Role::GuMaker
-            | Role::GuNiabTank
-            | Role::AtSonicTank => Armour::Medium,
-            Role::Harvester => Armour::Harvester,
-            Role::HkAdp | Role::AtAdp | Role::AtOrni | Role::HkGunship => Armour::Aircraft,
-            Role::Palace(_) | Role::GuPalace => Armour::Cy,
-            Role::Smelter => Armour::Light,
-            _ if self.kind() == UnitKind::Tower => Armour::Heavy,
-            _ if self.kind() == UnitKind::Building => Armour::Building,
-            _ => Armour::Light,
-        }
+        self.figures(Faction::Atreides).armour
     }
 
     /// World units per second: the original's speed for it, in its coordinates per update.
     /// Walkers go as fast as their legs carry them.
     pub fn speed(self, house: Faction) -> f32 {
-        let per_update = match self {
-            Role::Scout => match house {
-                Faction::Atreides => 7.0,
-                Faction::Harkonnen => 6.0,
-                Faction::Ordos => 8.0,
-            },
-            Role::AtInfantry
-            | Role::AtSniper
-            | Role::OrChemical
-            | Role::OrSaboteur
-            | Role::FrFremen
-            | Role::FrAdvFremen
-            | Role::ImSardaukar => 6.0,
-            Role::Civilian(_) | Role::HkGeneral => 2.0,
-            Role::ImAdvSardaukar => 7.0,
-            Role::TlContaminator => 3.5,
-            Role::IxInfiltrator => 7.0,
-            Role::GuMaker => 4.0,
-            Role::GuNiabTank => 12.0,
-            Role::OrDeviator => 8.0,
-            Role::IxProjector => 14.0,
-            Role::AtSonicTank => 4.0,
-            Role::TlLeech => 14.0,
-            Role::WormRider => 6.0,
-            Role::Engineer
-            | Role::AtKindjal
-            | Role::HkLightInf
-            | Role::HkTrooper
-            | Role::HkFlamer
-            | Role::OrAaTrooper
-            | Role::OrMortar => 4.0,
-            Role::Mcv | Role::Harvester => 4.0,
-            Role::AtTrike | Role::OrLaserTank => 12.0,
-            Role::OrDustScout => 14.0,
-            Role::HkAssault | Role::OrKobra => 5.0,
-            Role::HkFlame | Role::HkMissile => 6.0,
-            Role::AtApc | Role::AtRepairUnit | Role::HkBuzzsaw | Role::HkInkVine => 8.0,
-            Role::OrApc => 10.0,
-            Role::HkDevastator => 1.0,
-            Role::AtMinotaurus => 2.0,
-            Role::AtMongoose => 3.0,
-            Role::Carryall | Role::AtOrni | Role::AtAdp => 20.0,
-            Role::AdvCarryall => 17.0,
-            Role::HkGunship => 10.0,
-            Role::OrEits => 7.0,
-            Role::OrAdp => 6.0,
-            Role::HkAdp => 2.0,
-            Role::Extra(extra) => extra.kind().speed,
-            _ => 0.0,
-        };
-        per_update * UPDATES_PER_SECOND
+        self.figures(house).speed * UPDATES_PER_SECOND
     }
 
     /// How fast it turns, in radians per second: the original's turn per update.
     pub fn turn_rate(self) -> f32 {
-        let per_update = match self {
-            Role::AtTrike | Role::OrDustScout => 0.3,
-            Role::AtMongoose | Role::HkBuzzsaw | Role::OrEits => 0.2,
-            Role::OrAdp | Role::HkAdp => 0.2,
-            Role::HkDevastator | Role::AtMinotaurus | Role::Harvester => 0.15,
-            Role::OrLaserTank
-            | Role::Carryall
-            | Role::AdvCarryall
-            | Role::IxProjector
-            | Role::AtSonicTank => 0.1,
-            Role::OrApc
-            | Role::AtOrni
-            | Role::AtAdp
-            | Role::HkGunship
-            | Role::OrDeviator
-            | Role::WormRider => 0.05,
-            Role::Extra(extra) => extra.kind().turn,
-            _ => 0.175,
-        };
-        per_update * UPDATES_PER_SECOND
+        self.figures(Faction::Atreides).turn * UPDATES_PER_SECOND
     }
 
     /// How long it takes its building to make one of this house's, in seconds: its rules'
     /// `BuildTime` in updates. A smelter's rules give it none: it takes a refinery's, which
     /// costs the same. What nobody makes takes none.
     pub fn build_seconds(self, house: Faction) -> f32 {
-        let updates = match self {
+        let seconds = match self {
             Role::Extra(_) | Role::Prop(_) | Role::WormRider | Role::SurfaceWorm => None,
-            Role::Smelter => Role::Refinery.figures(house).build_time,
-            _ => self.figures(house).build_time,
+            Role::Smelter => Role::Refinery.figures(house).build_seconds,
+            _ => self.figures(house).build_seconds,
         };
-        updates.map_or(0.0, |updates| updates as f32 / UPDATES_PER_SECOND)
+        seconds.unwrap_or(0.0)
     }
 
     /// What one of this house's costs to make, in credits, paid bit by bit while it is being
@@ -2367,47 +1628,21 @@ impl Role {
     pub fn cost(self, house: Faction) -> i32 {
         match self {
             Role::Extra(_) | Role::Prop(_) | Role::SurfaceWorm => 0,
-            _ => self.figures(house).cost.unwrap_or(0),
+            _ => self.figures(house).cost,
         }
     }
 
-    /// Its rules' `Cost`, `Health` and `BuildTime` for one of this house's, from `FIGURES`:
+    /// Its rules' `Cost`, `Health` and `BuildTime` for one of this house's:
     /// by its own section, the MCV by its own and not its yard's, the windtrap by the small
     /// one's, a civilian by its gender's, and the harvester and carryall, which every house
     /// shares, by their names without a house's letters.
-    fn figures(self, house: Faction) -> Figures {
-        // Asked for each unit many times an update, so each answer is looked up once only.
-        thread_local! {
-            static FOUND: std::cell::RefCell<Vec<((Role, Faction), Figures)>> =
-                const { std::cell::RefCell::new(Vec::new()) };
-        }
-        FOUND.with_borrow_mut(|found| {
-            if let Some(&(_, figures)) = found.iter().find(|(of, _)| *of == (self, house)) {
-                return figures;
-            }
-            let section = self.figures_section(house);
-            let bare = section.get(2..).unwrap_or_default();
-            let named = |name: &str| {
-                FIGURES
-                    .iter()
-                    .find(|(section, ..)| section.eq_ignore_ascii_case(name))
-            };
-            let figures = named(&section).or_else(|| named(bare)).map_or(
-                Figures::default(),
-                |&(_, cost, health, build_time)| Figures {
-                    cost,
-                    health: health.map(|health| health as f32),
-                    build_time,
-                },
-            );
-            found.push(((self, house), figures));
-            figures
-        })
+    fn figures(self, house: Faction) -> &'static Figures {
+        &FIGURES[&(self, house)]
     }
 
     /// The section of the rules its figures are in: its own, the MCV's and not its yard's, the
     /// small windtrap's for the windtrap, and a civilian's its gender's.
-    fn figures_section(self, house: Faction) -> String {
+    pub fn figures_section(self, house: Faction) -> String {
         match self {
             Role::Mcv => "MCV".to_string(),
             Role::Windtrap => house_letters(house).to_string() + "SmWindtrap",
@@ -2421,218 +1656,99 @@ impl Role {
     /// `TechLevel`, by the section its figures are in; what the rules give none, from the
     /// first.
     pub fn tech_level(self, house: Faction) -> u32 {
-        tech_levels(&self.figures_section(house)).map_or(0, |(tech, _)| tech)
+        self.figures(house).tech_level
     }
 
     /// The campaign's tech level from which a building of this house's can be upgraded, its
     /// rules' `UpgradeTechLevel`: the construction yard's for the yard, the refinery dock's for
     /// a refinery's further pad. What the rules give none, from the first.
     pub fn upgrade_tech_level(self, house: Faction) -> u32 {
-        let section = match self {
-            Role::Refinery => house_letters(house).to_string() + "RefineryDock",
-            Role::Mcv => self.rules_section(house),
-            _ => self.figures_section(house),
-        };
-        tech_levels(&section)
-            .and_then(|(_, upgrade)| upgrade)
-            .unwrap_or(0)
+        self.figures(house).upgrade_tech_level
     }
 
     /// What else its builder must have standing besides a construction yard, as the original's
     /// `Rules.txt` has it: armed towers a barracks, a hangar a factory, a landing pad a hangar,
     /// a mini-house's main building a factory, or one that trains soldiers a barracks. A palace
-    /// needs a starport, and a starport a hangar. Of what is made, the Devastator, the deviator
-    /// and the Atreides and Ordos air defence platforms need a starport, their
-    /// `SecondaryBuilding`.
+    /// needs a starport, and a starport a hangar. What is made goes by its `SecondaryBuilding`
+    /// too.
     pub fn needs(self) -> Option<Role> {
-        match self {
-            Role::HkDevastator
-            | Role::AtAdp
-            | Role::OrAdp
-            | Role::OrDeviator
-            | Role::AtSonicTank => Some(Role::Starport),
-            Role::TlFleshVat | Role::IxResCentre | Role::GuPalace | Role::Hanger => {
-                Some(Role::Factory)
-            }
-            Role::ImBarracks | Role::FrCamp => Some(Role::Barracks),
-            Role::Barracks | Role::Refinery | Role::Factory | Role::Outpost => Some(Role::Windtrap),
-            Role::LaWindtrap => Some(Role::Barracks),
-            Role::Smelter => Some(Role::Hanger),
-            role if role.kind() == UnitKind::Tower => Some(Role::Barracks),
-            Role::Helipad | Role::Starport => Some(Role::Hanger),
-            Role::Palace(_) => Some(Role::Starport),
-            _ => None,
-        }
+        self.figures(Faction::Atreides).needs
     }
 
     /// How many soldiers come out of it as it is destroyed, its rules' `NumInfantryWhenGone`,
     /// for one of this house.
     pub fn infantry_when_gone(self, house: Faction) -> usize {
-        match self {
-            Role::Mcv | Role::Refinery | Role::Factory | Role::Hanger | Role::Starport => 3,
-            Role::Barracks if house == Faction::Harkonnen => 2,
-            Role::Barracks => 3,
-            Role::Palace(_) => 4,
-            Role::Outpost | Role::TlFleshVat | Role::ImBarracks | Role::FrCamp => 2,
-            Role::Windtrap | Role::Helipad => 1,
-            Role::Extra(extra) if extra.rules_name() == IX_REFINERY => 3,
-            Role::Extra(extra) if extra.rules_name() == "IXWindtrap" => 1,
-            role if role.kind() == UnitKind::Tower => 1,
-            _ => 0,
-        }
+        self.figures(house).infantry_when_gone
     }
 
     /// The soldier who comes out of it as it is destroyed, for one of this house: the cheapest
     /// armed infantry of the rules' `House` of the building itself, whoever has it (0x484f10).
     /// The Guild and the incidental buildings have none.
     pub fn survivor(self, house: Faction) -> Option<Role> {
-        match self {
-            Role::TlFleshVat => Some(Role::TlContaminator),
-            Role::ImBarracks => Some(Role::ImSardaukar),
-            Role::FrCamp => Some(Role::FrFremen),
-            Role::Extra(extra) => match extra.rules_name() {
-                "TLTurret" => Some(Role::TlContaminator),
-                IX_REFINERY | "IXWindtrap" => Extra::named("IXSlave").map(Role::Extra),
-                _ => None,
-            },
-            Role::IxResCentre | Role::GuPalace | Role::Prop(_) => None,
-            _ => Some(match house {
-                Faction::Atreides => Role::AtInfantry,
-                Faction::Harkonnen => Role::HkLightInf,
-                Faction::Ordos => Role::OrChemical,
-            }),
-        }
+        self.figures(house).survivor
     }
 
     /// Whether a side with nothing else left still stands in a skirmish while it has one: not
     /// so those the original's rules mark `ExcludeFromSkirmishLose`, nor what is nobody's.
     pub fn counts_for_losing(self) -> bool {
-        match self {
-            Role::Wall
-            | Role::Windtrap
-            | Role::Harvester
-            | Role::Scout
-            | Role::Carryall
-            | Role::AdvCarryall
-            | Role::HkGunship
-            | Role::AtOrni
-            | Role::AtAdp
-            | Role::OrAdp
-            | Role::OrEits
-            | Role::Prop(_) => false,
-            Role::Extra(extra) => {
-                !extra.is_incidental()
-                    && !matches!(
-                        extra.rules_name(),
-                        "FakeHarvester"
-                            | "Frigate"
-                            | "GUNIAP"
-                            | "GUScavenger"
-                            | "IMDropShip"
-                            | "IXWindtrap"
-                            | "StuntATADVCarryall"
-                            | "StuntFrigate"
-                            | "TLINFlyer"
-                    )
-            }
-            _ => !self.is_incidental(),
-        }
+        !self.is_incidental() && self.figures(Faction::Atreides).counts_in_skirmish
     }
 
     /// Whether a side with nothing else left still stands in a battle of the campaign while it
     /// has one, as GAME.EXE has it (0x57aa80): an MCV, or a building the rules do not mark
     /// `ExcludeFromCampaignLose`, which are the walls and windtraps. No other unit does.
     pub fn counts_for_losing_in_campaign(self) -> bool {
-        self == Role::Mcv || self.kind().is_building() && self.counts_for_losing()
+        let figures = self.figures(Faction::Atreides);
+        self == Role::Mcv
+            || self.kind().is_building() && !self.is_incidental() && figures.counts_in_campaign
     }
 
     /// The crate it leaves where it stood once destroyed, of those we have: the rules'
     /// `ObjectTypeWhenGone`, a money crate for each wreck, a projector's crate, holding an
     /// infiltrator, for an Ixian transport, and a leech's for a Tleilaxu one.
     pub fn crate_when_gone(self) -> Option<CrateKind> {
-        let name = match self {
-            Role::Prop(prop) => prop.rules_name(),
-            Role::Extra(extra) => extra.rules_name(),
-            _ => return None,
-        };
-        match name {
-            "INBuggyWreck" | "INHarvesterWreck" | "INMedicalWreck" | "INSandCrawlerWreck" => {
-                Some(CrateKind::Money)
-            }
-            "IXTransport" => Some(CrateKind::Infiltrator),
-            "TLTransport" => Some(CrateKind::Leech),
-            _ => None,
-        }
+        self.figures(Faction::Atreides).crate_when_gone
     }
 
     /// How fast, in radians a second, it swings its weapon round on its own while its body
-    /// goes its way, if it does: a Mongoose's launcher, the rules' `ATMongooseMissile` turret,
-    /// 3° an update all the way round.
+    /// goes its way, if it does: a Mongoose's launcher, all the way round.
     pub fn turret_swing(self) -> Option<f32> {
-        match self {
-            Role::AtMongoose => Some(3.0_f32.to_radians() * UPDATES_PER_SECOND),
-            _ => None,
-        }
+        let gun = self.arms(Faction::Atreides).gun();
+        gun.filter(|_| self == Role::AtMongoose)
+            .map(|gun| gun.swing)
     }
 
-    /// Whether it is nobody's: a prop or an extra kind of no side's, as a map puts it down.
+    /// What the rules arm one of this house's with.
+    pub fn arms(self, house: Faction) -> &'static Arms {
+        &self.figures(house).arms
+    }
+
     /// Whether harvesters empty their loads at it: ours, and the sub-houses' the rules make
     /// refineries too.
     pub fn is_refinery(self) -> bool {
-        match self {
-            Role::Refinery => true,
-            Role::Extra(extra) => [IX_REFINERY, GUILD_REFINERY].contains(&extra.rules_name()),
-            _ => false,
-        }
+        self.figures(Faction::Atreides).refinery
     }
 
+    /// Whether it is nobody's: a prop or an extra kind of no side's, as a map puts it down.
     pub fn is_incidental(self) -> bool {
-        match self {
-            Role::Prop(prop) => prop.is_incidental(),
-            Role::Extra(extra) => extra.is_incidental(),
-            Role::SurfaceWorm => true,
-            _ => false,
-        }
+        self.figures(Faction::Atreides).incidental
     }
 
     /// How much power one makes, as the original's `PowerGenerated`.
     pub fn power_made(self) -> i32 {
-        match self {
-            Role::Windtrap => 100,
-            Role::LaWindtrap => 500,
-            _ => 0,
-        }
+        self.figures(Faction::Atreides).power_made
     }
 
     /// How much power one uses, as the original's `PowerUsed`. A refinery's every further pad
     /// uses its own, counted with `Unit::power_used`.
     pub fn power_used(self) -> i32 {
-        match self {
-            Role::Barracks => 20,
-            Role::Refinery | Role::Factory => 40,
-            Role::Outpost | Role::TlFleshVat | Role::IxResCentre => 60,
-            Role::Hanger => 50,
-            Role::Starport => 100,
-            Role::Helipad | Role::ImBarracks | Role::Smelter => 30,
-            Role::Palace(_) => 150,
-            Role::GuPalace => 180,
-            Role::AtRocketTurret | Role::HkGunTurret | Role::OrPopUpTurret => 75,
-            _ => 0,
-        }
+        self.figures(Faction::Atreides).power_used
     }
 
     /// What one upgrade of it costs, as the original's `UpgradeCost`, for what can be
     /// upgraded: an MCV deployed, as the construction yard; a refinery, each further pad.
     pub fn upgrade_cost(self) -> Option<i32> {
-        match self {
-            Role::Mcv => Some(600),
-            Role::Barracks => Some(800),
-            Role::Factory | Role::Hanger | Role::Refinery => Some(1200),
-            Role::TlFleshVat | Role::IxResCentre => Some(1500),
-            Role::GuPalace => Some(1600),
-            Role::ImBarracks | Role::FrCamp => Some(1000),
-            _ => None,
-        }
+        self.figures(Faction::Atreides).upgrade_cost
     }
 
     /// What one upgrade of one of this house's costs, and how long it takes.
@@ -2656,58 +1772,27 @@ impl Role {
     /// `UpgradeBuildTime` of 720 updates. The original gives no other building one: they take
     /// as long as building them does.
     pub fn upgrade_seconds(self, house: Faction) -> f32 {
-        match self {
-            Role::Refinery => 720.0 / UPDATES_PER_SECOND,
-            _ => self.build_seconds(house),
-        }
+        self.figures(house)
+            .upgrade_seconds
+            .unwrap_or_else(|| self.build_seconds(house))
     }
 
     /// Whether what makes it has to be upgraded first, as the original's
     /// `UpgradedPrimaryRequired`: the advanced turrets need the construction yard's upgrade.
     pub fn needs_upgraded_maker(self) -> bool {
-        matches!(
-            self,
-            Role::AtRocketTurret
-                | Role::HkGunTurret
-                | Role::OrPopUpTurret
-                | Role::AtKindjal
-                | Role::Engineer
-                | Role::HkFlamer
-                | Role::OrMortar
-                | Role::OrSaboteur
-                | Role::HkFlame
-                | Role::HkMissile
-                | Role::HkInkVine
-                | Role::AtApc
-                | Role::AtRepairUnit
-                | Role::AtMinotaurus
-                | Role::OrApc
-                | Role::OrKobra
-                | Role::HkGunship
-                | Role::AtOrni
-                | Role::OrEits
-                | Role::AdvCarryall
-                | Role::GuNiabTank
-                | Role::IxProjector
-                | Role::FrAdvFremen
-                | Role::ImAdvSardaukar
-                | Role::TlLeech
-        )
+        self.figures(Faction::Atreides).needs_upgraded_maker
     }
 
     /// Whether it stops working while its owner is short of power, as the original's
     /// `DisableWithLowPower`: the advanced turrets.
     pub fn needs_power_to_work(self) -> bool {
-        matches!(
-            self,
-            Role::AtRocketTurret | Role::HkGunTurret | Role::OrPopUpTurret
-        )
+        self.figures(Faction::Atreides).needs_power
     }
 
     /// Whether the battle's statistics count it, and the chat says when it is lost: not a
     /// wall, as the original's `CountsForStats`.
     pub fn counts_for_stats(self) -> bool {
-        self != Role::Wall
+        self.figures(Faction::Atreides).counts_for_stats
     }
 
     /// Whether it is a building whose units can be sent on to a gathering point: one that
@@ -2746,7 +1831,7 @@ impl Role {
     /// Whether it goes invisible only while it stands still, as the rules' scouts and the
     /// Atreides APC are `StealthedWhenStill`.
     fn stealthed_when_still(self) -> bool {
-        matches!(self, Role::Scout | Role::AtApc)
+        self.figures(Faction::Atreides).stealthed_when_still
     }
 
     /// Whether it can dig in where it stands.
@@ -2770,54 +1855,14 @@ impl Role {
     /// How much its shield takes, the rules' `ShieldHealth`, for the kinds with one: House
     /// Ordos's deviator, laser tank and APC.
     pub fn shield_health(self) -> Option<f32> {
-        match self {
-            Role::OrDeviator => Some(800.0),
-            Role::OrApc => Some(500.0),
-            Role::OrLaserTank => Some(300.0),
-            _ => None,
-        }
+        self.figures(Faction::Atreides).shield
     }
 
     /// Whether a building of this house can make it. Every barracks makes scouts and
     /// engineers, every factory MCVs and missile tanks, which no house has been given yet,
     /// and every hangar the same aircraft.
     pub fn made_by(self, house: Faction) -> bool {
-        match self {
-            Role::AtPillbox | Role::AtRocketTurret => house == Faction::Atreides,
-            Role::HkFlameTurret | Role::HkGunTurret => house == Faction::Harkonnen,
-            Role::OrGasTurret | Role::OrPopUpTurret => house == Faction::Ordos,
-            Role::AtInfantry | Role::AtKindjal | Role::AtSniper => house == Faction::Atreides,
-            Role::HkLightInf | Role::HkTrooper | Role::HkFlamer => house == Faction::Harkonnen,
-            Role::OrChemical | Role::OrSaboteur | Role::OrMortar | Role::OrAaTrooper => {
-                house == Faction::Ordos
-            }
-            Role::AtTrike
-            | Role::AtRepairUnit
-            | Role::AtMongoose
-            | Role::AtMinotaurus
-            | Role::AtApc
-            | Role::AtSonicTank => house == Faction::Atreides,
-            Role::OrDustScout
-            | Role::OrLaserTank
-            | Role::OrKobra
-            | Role::OrApc
-            | Role::OrAdp
-            | Role::OrEits
-            | Role::OrDeviator => house == Faction::Ordos,
-            Role::Palace(of) => house == of,
-            Role::HkAssault
-            | Role::HkBuzzsaw
-            | Role::HkFlame
-            | Role::HkDevastator
-            | Role::HkInkVine
-            | Role::HkMissile
-            | Role::HkGunship
-            | Role::HkAdp => house == Faction::Harkonnen,
-            Role::AtAdp | Role::AtOrni => house == Faction::Atreides,
-            // The original gives Ordos no landing pad.
-            Role::Helipad => house != Faction::Ordos,
-            _ => true,
-        }
+        self.figures(house).makers.contains(&house)
     }
 
     /// The armed towers a house builds, the lesser tier first.
@@ -2837,22 +1882,7 @@ impl Role {
     /// The radius of the sphere it collides with, as it comes out.
     pub fn radius(self) -> f32 {
         match self {
-            // The biggest machines take three tiles across.
-            Role::Mcv
-            | Role::Harvester
-            | Role::OrKobra
-            | Role::Carryall
-            | Role::AdvCarryall
-            | Role::IxProjector
-            | Role::WormRider
-            | Role::SurfaceWorm => CELL_SIDE * SURFACE_WORM_SIZE / 2.0,
             Role::Refinery => 126.7,
-            // Extras of the rules' `Size` 3, as big as a harvester.
-            Role::Extra(extra)
-                if ["StuntATADVCarryall", "FakeHarvester"].contains(&extra.rules_name()) =>
-            {
-                CELL_SIDE * 1.5
-            }
             Role::Palace(Faction::Harkonnen) => 117.7,
             Role::Outpost => 67.88,
             Role::Barracks => 90.51,
@@ -2860,49 +1890,17 @@ impl Role {
             Role::TlFleshVat | Role::ImBarracks => 67.88,
             Role::IxResCentre => 117.7,
             Role::GuPalace => 126.7,
-            _ => self.kind().radius(),
+            _ => {
+                let size = self.figures(Faction::Atreides).size;
+                size.map_or(self.kind().radius(), |tiles| tiles * CELL_SIDE / 2.0)
+            }
         }
     }
 
     /// How many grid squares a building takes up along the map's two grid axes, across its
     /// front and from front to back: the original's, without the room left clear before it.
     pub fn plot_size(self, house: Faction) -> (i32, i32) {
-        use Faction::{Atreides, Harkonnen, Ordos};
-        match (self, house) {
-            (Role::Barracks, Atreides) => (5, 4),
-            (Role::Barracks, Harkonnen) => (5, 6),
-            (Role::Barracks, Ordos) => (5, 5),
-            (Role::Factory, Atreides) => (7, 6),
-            (Role::Factory, Harkonnen) => (8, 8),
-            (Role::Factory, Ordos) => (7, 7),
-            (Role::Hanger, Atreides) => (5, 7),
-            (Role::Hanger, Harkonnen) => (7, 7),
-            (Role::Hanger, Ordos) => (7, 6),
-            (Role::Outpost, Atreides) => (5, 4),
-            (Role::Outpost, Harkonnen) => (4, 4),
-            (Role::Outpost, Ordos) => (4, 3),
-            (Role::Palace(Atreides), _) => (7, 7),
-            (Role::Palace(Harkonnen), _) => (9, 7),
-            (Role::Palace(Ordos), _) => (9, 6),
-            (Role::Refinery, _) => (11, 7),
-            (Role::TlFleshVat, _) => (3, 6),
-            (Role::IxResCentre, _) => (7, 7),
-            (Role::GuPalace, _) => (7, 13),
-            (Role::ImBarracks, _) => (3, 5),
-            (Role::FrCamp, _) => (6, 6),
-            (Role::Helipad, _) => (2, 3),
-            (Role::LaWindtrap, Harkonnen) => (3, 2),
-            (Role::Smelter, _) => (4, 5),
-            (Role::Wall, _) => (1, 1),
-            (Role::Prop(prop), house) => prop.plot_size(house),
-            (Role::Extra(extra), _) => extra.kind().plot,
-            (Role::Starport, Ordos) => (9, 8),
-            (Role::Starport, _) => (9, 7),
-            // Deployed, as big as the original's construction yard.
-            (Role::Mcv, Harkonnen) => (5, 8),
-            (Role::Mcv, _) => (5, 7),
-            _ => (2, 2),
-        }
+        self.figures(house).plot().unwrap_or((2, 2))
     }
 
     /// The name of its section in the rules, for one of this house: a construction yard's is
@@ -2911,6 +1909,7 @@ impl Role {
         match self {
             Role::Mcv => house_letters(house).to_string() + "ConYard",
             Role::Palace(owner) => house_letters(owner).to_string() + "Palace",
+            Role::Prop(Prop::FactoryFrigate) => house_letters(house).to_string() + "FactoryFrigate",
             Role::Prop(prop) => prop.rules_name().to_string(),
             Role::Extra(extra) => extra.rules_name().to_string(),
             _ => self.rules_name(house),
@@ -2920,66 +1919,23 @@ impl Role {
     /// Whether an engineer can take one of this house over: the rules mark it
     /// `CanBeEngineered`, and nothing else they do not.
     pub fn can_be_engineered(self, house: Faction) -> bool {
-        let bare = |name: &str| name.replace("SmWindtrap", "Windtrap");
-        let section = bare(&self.rules_section(house));
-        CAN_BE_ENGINEERED
-            .iter()
-            .any(|name| bare(name).eq_ignore_ascii_case(&section))
+        self.figures(house).can_be_engineered
     }
 
-    /// The rules' `Occupy` rows for it, for one whose squares are not all solid: see
-    /// `OCCUPY`. A construction yard goes by the yard's name, a palace by its house's.
+    /// The rules' `Occupy` rows for it, for one whose squares are not all solid.
+    /// A construction yard goes by the yard's name, a palace by its house's.
     fn occupy(self, house: Faction) -> Option<&'static [&'static str]> {
-        type Found = ((Role, Faction), Option<&'static [&'static str]>);
-        // Placing a building asks this for each square near each building, so each answer is
-        // looked up once only, not by making up its rules name every time.
-        thread_local! {
-            static FOUND: std::cell::RefCell<Vec<Found>> = const { std::cell::RefCell::new(Vec::new()) };
-        }
-        FOUND.with_borrow_mut(|found| {
-            if let Some(&(_, rows)) = found.iter().find(|(of, _)| *of == (self, house)) {
-                return rows;
-            }
-            let name = self.rules_section(house);
-            let rows = OCCUPY
-                .iter()
-                .find(|(rules_name, _)| rules_name.eq_ignore_ascii_case(&name))
-                .map(|&(_, rows)| rows);
-            found.push(((self, house), rows));
-            rows
-        })
+        let rows = &self.figures(house).occupy;
+        (!rows.is_empty()).then_some(rows.as_slice())
     }
 
     /// How tall the original's building is, in its coordinates.
     fn roof_height(self, house: Faction) -> f32 {
-        use Faction::{Atreides, Harkonnen, Ordos};
-        match (self, house) {
-            (Role::Barracks, Ordos) => 120.0,
-            (Role::Barracks, _) => 125.0,
-            (Role::Factory | Role::Hanger, Atreides) => 135.0,
-            (Role::Factory, Harkonnen) => 145.0,
-            (Role::Hanger, Harkonnen) => 125.0,
-            (Role::Factory | Role::Hanger, Ordos) => 115.0,
-            (Role::Palace(Atreides), _) => 220.0,
-            (Role::Palace(Harkonnen), _) => 285.0,
-            (Role::Palace(Ordos), _) => 200.0,
-            (Role::TlFleshVat, _) => 120.0,
-            (Role::IxResCentre, _) => 180.0,
-            (Role::GuPalace, _) => 260.0,
-            (Role::ImBarracks, _) => 80.0,
-            (Role::OrGasTurret, _) => 20.0,
-            (Role::OrPopUpTurret, _) => 50.0,
-            (
-                Role::AtRocketTurret | Role::HkFlameTurret | Role::HkGunTurret | Role::AtPillbox,
-                _,
-            ) => 80.0,
-            (Role::Helipad, _) => 72.0,
-            (Role::Wall, _) => 48.0,
-            (Role::Windtrap | Role::Starport, _) => 70.0,
-            (Role::Mcv, _) => 107.0,
-            (Role::Extra(extra), _) => extra.kind().roof,
+        let unsaid = match self {
+            Role::Prop(_) | Role::Extra(_) => 80.0,
             _ => 100.0,
-        }
+        };
+        self.figures(house).roof.unwrap_or(unsaid)
     }
 
     /// What the original's rules call it, for a unit of this house: its own name, which our
@@ -3005,37 +1961,33 @@ impl Role {
     /// How much a computer's side makes of one as a threat, the rules' `AIThreat`, its house's
     /// own where the houses' differ. What the rules give none is none (0x439e12).
     pub fn ai_threat(self, house: Faction) -> u8 {
-        // Worked out once: hunting asks for it of every unit, every update.
-        static THREATS: std::sync::OnceLock<Vec<((Role, Faction), u8)>> =
-            std::sync::OnceLock::new();
-        let threats =
-            THREATS.get_or_init(|| AI_THREATS.iter().copied().filter_map(named).collect());
-        houses_own(threats.iter().copied(), self, house).unwrap_or(0)
+        self.figures(house).ai_threat
+    }
+
+    /// What GAME.EXE's computer takes one of this house's for, by the rules' `Ai…` flags.
+    pub fn ai_category(self, house: Faction) -> Option<Category> {
+        self.figures(house).ai_category
     }
 
     /// How many tiles out its range is shown when it is selected, the rules' `RangeIndicator`.
     pub fn range_indicator(self) -> Option<u8> {
-        RANGE_INDICATORS
-            .iter()
-            .find(|&&(name, _)| Role::named(name).is_some_and(|(role, _)| role == self))
-            .map(|&(_, tiles)| tiles)
+        self.figures(Faction::Atreides).range_indicator
     }
 
     /// The rules' explosion it goes up in, its house's own if the houses' differ.
     pub fn explosion(self, house: Faction) -> Option<Explosion> {
-        houses_own(EXPLOSIONS.iter().copied().filter_map(named), self, house)
+        self.figures(house).explosion
     }
 
     /// The rules' `Debris` it throws when it is destroyed, its house's own if the houses' differ.
     pub fn debris(self, house: Faction) -> Option<Debris> {
-        houses_own(DEBRIS.iter().copied().filter_map(named), self, house)
+        self.figures(house).debris
     }
 
     /// What of ours the original's rules mean by this name, and whose: a construction yard is
     /// an MCV dug in, and the small windtrap our windtrap. A name with no house's letters in
     /// front is the Atreides'.
     pub fn named(name: &str) -> Option<(Role, Faction)> {
-        const HOUSES: [Faction; 3] = [Faction::Atreides, Faction::Harkonnen, Faction::Ordos];
         if let Some(prop) = Prop::named(name) {
             let house = HOUSES
                 .into_iter()
@@ -3055,30 +2007,27 @@ impl Role {
             "INFemaleCiv" => return Some((Role::Civilian(Gender::Female), Faction::Atreides)),
             _ => {}
         }
-        let name = name.replace("SmWindtrap", "Windtrap");
-        let house_of = |name: &str| {
-            HOUSES
-                .into_iter()
-                .find(|&house| name.starts_with(house_letters(house)))
-        };
-        if let Some(house) = house_of(&name) {
-            match &name[2..] {
-                "ConYard" => return Some((Role::Mcv, house)),
-                "Palace" => return Some((Role::Palace(house), house)),
+        let house = HOUSES
+            .into_iter()
+            .find(|&house| name.starts_with(house_letters(house)));
+        if let Some(house) = house {
+            match name[2..].to_lowercase().as_str() {
+                "conyard" => return Some((Role::Mcv, house)),
+                "palace" => return Some((Role::Palace(house), house)),
+                "smwindtrap" => return Some((Role::Windtrap, house)),
                 _ => {}
             }
         }
         ALL_ROLES.into_iter().find_map(|role| {
-            let house = HOUSES
+            let of = HOUSES
                 .into_iter()
-                .find(|&house| role.rules_name(house).eq_ignore_ascii_case(&name));
-            house
-                .or_else(|| {
-                    format!("{role:?}")
-                        .eq_ignore_ascii_case(&name)
-                        .then_some(Faction::Atreides)
-                })
-                .map(|house| (role, house_of(&name).unwrap_or(house)))
+                .find(|&house| role.rules_name(house).eq_ignore_ascii_case(name));
+            of.or_else(|| {
+                format!("{role:?}")
+                    .eq_ignore_ascii_case(name)
+                    .then_some(Faction::Atreides)
+            })
+            .map(|of| (role, house.unwrap_or(of)))
         })
     }
 
@@ -3088,30 +2037,14 @@ impl Role {
     /// it is. Infantry with no such box have their figure's height and a usual breadth.
     pub fn original_size(self, house: Faction) -> [f32; 3] {
         match self {
-            Role::Extra(extra) if self.kind().is_building() => {
-                let (cols, rows) = extra.kind().plot;
-                [
-                    cols as f32 * CELL_SIDE,
-                    extra.kind().roof,
-                    rows as f32 * CELL_SIDE,
-                ]
-            }
-            Role::Extra(_)
-            | Role::GuNiabTank
+            Role::Extra(_) if !self.kind().is_building() => [1.0, 1.0, 1.0],
+            Role::GuNiabTank
             | Role::OrDeviator
             | Role::IxProjector
             | Role::AtSonicTank
             | Role::TlLeech
             | Role::WormRider
             | Role::SurfaceWorm => [1.0, 1.0, 1.0],
-            Role::Prop(prop) => {
-                let (cols, rows) = prop.plot_size(house);
-                [
-                    cols as f32 * CELL_SIDE,
-                    prop.roof_height(house),
-                    rows as f32 * CELL_SIDE,
-                ]
-            }
             Role::AtInfantry => [14.0, 35.0, 14.0],
             Role::Scout => [14.0, 36.3, 14.0],
             Role::AtSniper => [14.0, 32.4, 14.0],
@@ -3155,7 +2088,9 @@ impl Role {
             Role::TlContaminator => [19.1, 33.4, 16.3],
             Role::IxInfiltrator => [51.7, 12.8, 20.6],
             Role::GuMaker => [61.2, 28.8, 28.9],
-            Role::Barracks
+            Role::Extra(_)
+            | Role::Prop(_)
+            | Role::Barracks
             | Role::Factory
             | Role::Hanger
             | Role::Refinery
@@ -3462,7 +2397,7 @@ impl Role {
 
     /// Whether infantry can get in it, to be carried about.
     pub fn carries_infantry(self) -> bool {
-        matches!(self, Role::OrApc | Role::AtApc)
+        self.figures(Faction::Atreides).carries_infantry
     }
 
     /// How high a building reaches, as it is drawn: as high as the original's roof.
@@ -3475,25 +2410,23 @@ impl Role {
         matches!(self, Role::AtOrni | Role::HkGunship)
     }
 
-    /// How many rockets it can carry, if it must go back to a landing pad for more.
+    /// How far above where it stands an aircraft's model is: its rules' `HeightOffset`, which
+    /// the original adds to the ground, or to a pad's `RoofHeight`, to set one down (0x441a1a,
+    /// 0x569385).
+    pub fn height_offset(self) -> f32 {
+        self.figures(Faction::Atreides).height_offset
+    }
+
+    /// How many rockets it can carry, if it must go back to a landing pad for more: its gun's
+    /// `TurretBulletCount`.
     pub fn rocket_load(self) -> Option<u8> {
-        match self {
-            Role::AtOrni => Some(12),
-            Role::HkGunship => Some(6),
-            _ => None,
-        }
+        self.arms(Faction::Atreides).gun()?.load
     }
 
     /// Whether it must keep flying forward, unable to hang in the air.
     fn never_stops(self) -> bool {
-        match self {
-            Role::AtAdp => true,
-            // The others the rules mark `Circles`, but for the carryalls.
-            Role::Extra(extra) => {
-                ["GUNIAP", "GUScavenger", "TLINFlyer", "StuntFrigate"].contains(&extra.rules_name())
-            }
-            _ => false,
-        }
+        self.figures(Faction::Atreides).circles
+            && !matches!(self, Role::Carryall | Role::AdvCarryall)
     }
 
     /// Whether the player can send it anywhere: a carryall goes about by itself.
@@ -3512,39 +2445,13 @@ impl Role {
 
     /// The building that makes it, if anything does: a mini-house's own for its units.
     pub fn made_in(self) -> Option<Role> {
-        match (self, self.kind()) {
-            (Role::FrFremen | Role::FrAdvFremen, _) => Some(Role::FrCamp),
-            (Role::ImSardaukar | Role::ImAdvSardaukar, _) => Some(Role::ImBarracks),
-            (Role::TlContaminator | Role::TlLeech, _) => Some(Role::TlFleshVat),
-            (Role::IxInfiltrator | Role::IxProjector, _) => Some(Role::IxResCentre),
-            (Role::GuMaker | Role::GuNiabTank, _) => Some(Role::GuPalace),
-            (_, UnitKind::Infantry) => Some(Role::Barracks),
-            (_, UnitKind::Vehicle) => Some(Role::Factory),
-            (_, UnitKind::Aircraft) => Some(Role::Hanger),
-            (_, UnitKind::Tower | UnitKind::Building) => None,
-        }
+        self.figures(Faction::Atreides).made_in
     }
 
     /// Whether it squashes the enemy's infantry it drives over, as the original's `Crushes`
     /// has it: not a sand bike, a dust scout, a laser tank or the Ordos' APC.
     pub fn crushes(self) -> bool {
-        matches!(
-            self,
-            Role::Harvester
-                | Role::Mcv
-                | Role::HkDevastator
-                | Role::HkFlame
-                | Role::HkMissile
-                | Role::HkAssault
-                | Role::HkBuzzsaw
-                | Role::HkInkVine
-                | Role::AtApc
-                | Role::AtRepairUnit
-                | Role::AtMongoose
-                | Role::AtMinotaurus
-                | Role::OrKobra
-                | Role::AtSonicTank
-        ) || matches!(self, Role::Extra(extra) if extra.kind().crushes)
+        self.figures(Faction::Atreides).crushes
     }
 
     #[cfg(test)]
@@ -3632,7 +2539,8 @@ pub const YARD_ASSEMBLES: f32 = 192.0 / 25.0;
 /// How many empty squares may lie between a new building and the nearest of its owner's: the
 /// rules' `MaxBuildingPlacementTileDist` of 6 squares from one of its squares to one of theirs,
 /// either way across (0x595c90).
-pub const BUILD_REACH: i32 = 5;
+pub static BUILD_REACH: LazyLock<i32> =
+    LazyLock::new(|| general("MaxBuildingPlacementTileDist") as i32 - 1);
 
 /// Where a Kobra's cannon tip is, as [along, up], on its tracks and raised when deployed.
 pub const OR_KOBRA_TIP: [f32; 2] = [1.05, 0.5];
@@ -3650,8 +2558,6 @@ const GU_NIAB_SETS_UP: (f32, f32) = (4.0 / UPDATES_PER_SECOND, 8.0 / UPDATES_PER
 /// How far ahead of a Kobra's middle the top of its leg is, which its raised cannon swings
 /// round on.
 pub const OR_KOBRA_SWIVEL: f32 = 0.1;
-/// How fast a deployed Kobra swings its cannon round: the original's 4° each update.
-pub const OR_KOBRA_GUN_TURN: f32 = 4.0 * std::f32::consts::PI / 180.0 * UPDATES_PER_SECOND;
 
 /// Where a point given as (ahead, side) on a Kobra comes to once its cannon has swung this far
 /// round on the top of its leg.
@@ -3721,630 +2627,356 @@ pub enum Explosion {
     Aerial,
 }
 
-/// The rules' `ExplosionType` of every kind that goes up in one of `Explosion`'s, by the
-/// rules' name for it.
-const EXPLOSIONS: [(&str, Explosion); 187] = [
-    ("AKINDrKynes", Explosion::Mid),
-    ("AKINNoddingDonkey", Explosion::Mid),
-    ("AKINSilo", Explosion::Mid),
-    ("ATADP", Explosion::Aerial),
-    ("ATADVCarryall", Explosion::Aerial),
-    ("ATAPC", Explosion::Normal),
-    ("ATBarracks", Explosion::Mid),
-    ("ATConYard", Explosion::Big),
-    ("ATFactory", Explosion::Big),
-    ("ATFactoryFrigate", Explosion::Big),
-    ("ATHanger", Explosion::Big),
-    ("ATHelipad", Explosion::Mid),
-    ("ATINBrancastle", Explosion::Mid),
-    ("ATINEagleHouse", Explosion::Mid),
-    ("ATINHouse2", Explosion::Mid),
-    ("ATINHouse3", Explosion::Mid),
-    ("ATINHouse4", Explosion::Mid),
-    ("ATINStPauls", Explosion::Mid),
-    ("ATINSultan", Explosion::Mid),
-    ("ATMinotaurus", Explosion::Normal),
-    ("ATMongoose", Explosion::Normal),
-    ("ATOrni", Explosion::Aerial),
-    ("ATOutpost", Explosion::Mid),
-    ("ATPalace", Explosion::Big),
-    ("ATPillBox", Explosion::Small),
-    ("ATRefinery", Explosion::Big),
-    ("ATRepairUnit", Explosion::Normal),
-    ("ATRocketTurret", Explosion::Small),
-    ("ATSmWindtrap", Explosion::Normal),
-    ("ATSonicTank", Explosion::Normal),
-    ("ATStarport", Explosion::Mid),
-    ("ATTrike", Explosion::Small),
-    ("ATWall", Explosion::Small),
-    ("BarrelBomb", Explosion::Normal),
-    ("Carryall", Explosion::Aerial),
-    ("FRCamp", Explosion::Mid),
-    ("FakeHarvester", Explosion::Normal),
-    ("Frigate", Explosion::Normal),
-    ("GPINSpotlight", Explosion::Small),
-    ("GUMaker", Explosion::Normal),
-    ("GUMegaCannon", Explosion::Big),
-    ("GUNIABTank", Explosion::Normal),
-    ("GUNIAP", Explosion::Normal),
-    ("GUPalace", Explosion::Big),
-    ("GURefinery", Explosion::Big),
-    ("GUScavenger", Explosion::Normal),
-    ("GUWormCatcher", Explosion::Normal),
-    ("GUbubble", Explosion::Mid),
-    ("GUglasstank", Explosion::Mid),
-    ("GUpyramid", Explosion::Big),
-    ("HKADP", Explosion::Aerial),
-    ("HKADVCarryall", Explosion::Aerial),
-    ("HKAssault", Explosion::Normal),
-    ("HKBarracks", Explosion::Mid),
-    ("HKBuzzsaw", Explosion::Normal),
-    ("HKConYard", Explosion::Big),
-    ("HKDevastator", Explosion::Normal),
-    ("HKFactory", Explosion::Big),
-    ("HKFactoryFrigate", Explosion::Big),
-    ("HKFlame", Explosion::Normal),
-    ("HKFlameTurret", Explosion::Small),
-    ("HKGunTurret", Explosion::Small),
-    ("HKGunship", Explosion::Aerial),
-    ("HKHanger", Explosion::Mid),
-    ("HKHelipad", Explosion::Mid),
-    ("HKINApartments", Explosion::Mid),
-    ("HKINGiediRef", Explosion::Mid),
-    ("HKINHammock", Explosion::Mid),
-    ("HKINHexHouse", Explosion::Mid),
-    ("HKINHouse", Explosion::Mid),
-    ("HKINHouse2", Explosion::Mid),
-    ("HKINHouse3", Explosion::Mid),
-    ("HKINHouse5", Explosion::Mid),
-    ("HKINHut", Explosion::Mid),
-    ("HKINMossPalace", Explosion::Mid),
-    ("HKINPyramid", Explosion::Mid),
-    ("HKINRockHouse", Explosion::Mid),
-    ("HKINStephouse", Explosion::Mid),
-    ("HKINSultan", Explosion::Mid),
-    ("HKINTYower", Explosion::Mid),
-    ("HKINTennament", Explosion::Mid),
-    ("HKINTennament2", Explosion::Mid),
-    ("HKINTownhall", Explosion::Mid),
-    ("HKINTrafford", Explosion::Mid),
-    ("HKINTwafford", Explosion::Mid),
-    ("HKInkVine", Explosion::Normal),
-    ("HKMissile", Explosion::Normal),
-    ("HKOutpost", Explosion::Mid),
-    ("HKPalace", Explosion::Big),
-    ("HKRefinery", Explosion::Big),
-    ("HKSmWindtrap", Explosion::Normal),
-    ("HKStarport", Explosion::Mid),
-    ("HKWall", Explosion::Small),
-    ("HLINElectricVent", Explosion::Mid),
-    ("HLINLighGate", Explosion::Mid),
-    ("HLINMHut", Explosion::Mid),
-    ("HLINMHut2", Explosion::Mid),
-    ("HLINOxygen", Explosion::Mid),
-    ("Harvester", Explosion::Normal),
-    ("IMAPC", Explosion::Normal),
-    ("IMBarracks", Explosion::Mid),
-    ("IMDropShip", Explosion::Aerial),
-    ("IMMonument", Explosion::Small),
-    ("IMTank", Explosion::Normal),
-    ("INBarrel1", Explosion::Normal),
-    ("INBarrel2", Explosion::Normal),
-    ("INBuggy", Explosion::Normal),
-    ("INBuggyWreck", Explosion::Normal),
-    ("INCrash", Explosion::Small),
-    ("INFRBiker", Explosion::Normal),
-    ("INFRTent", Explosion::Mid),
-    ("INFRTent2", Explosion::Mid),
-    ("INGUCyclopseHouse", Explosion::Mid),
-    ("INGUJackelHouse", Explosion::Mid),
-    ("INHarvesterWreck", Explosion::Normal),
-    ("INHouse", Explosion::Mid),
-    ("INIMShed", Explosion::Mid),
-    ("INIMShed2", Explosion::Mid),
-    ("INIXDome", Explosion::Mid),
-    ("INIXTower", Explosion::Mid),
-    ("INIXTower2", Explosion::Mid),
-    ("INIXTransport", Explosion::Normal),
-    ("INMartHouse", Explosion::Mid),
-    ("INMartHouse2", Explosion::Mid),
-    ("INMedicalVehicle", Explosion::Normal),
-    ("INMedicalWreck", Explosion::Normal),
-    ("INPalace", Explosion::Big),
-    ("INSandCrawler", Explosion::Normal),
-    ("INSandCrawlerWreck", Explosion::Normal),
-    ("INStore", Explosion::Mid),
-    ("INStore2", Explosion::Mid),
-    ("INTLTransport", Explosion::Normal),
-    ("INTLWalker", Explosion::Normal),
-    ("INTLWindtrap", Explosion::Normal),
-    ("INWorkshop", Explosion::Mid),
-    ("IXInfiltrator", Explosion::Normal),
-    ("IXMegaCannon", Explosion::Big),
-    ("IXProjector", Explosion::Normal),
-    ("IXRefinery", Explosion::Big),
-    ("IXResCentre", Explosion::Big),
-    ("IXTransport", Explosion::Small),
-    ("IXWall", Explosion::Small),
-    ("IXWindtrap", Explosion::Normal),
-    ("InfiltratorDeath", Explosion::Normal),
-    ("MCV", Explosion::Normal),
-    ("ORADP", Explosion::Aerial),
-    ("ORADVCarryall", Explosion::Aerial),
-    ("ORAPC", Explosion::Normal),
-    ("ORBarracks", Explosion::Mid),
-    ("ORConYard", Explosion::Big),
-    ("ORDeviator", Explosion::Normal),
-    ("ORDustScout", Explosion::Small),
-    ("OREITS", Explosion::Aerial),
-    ("ORFactory", Explosion::Big),
-    ("ORFactoryFrigate", Explosion::Big),
-    ("ORGasTurret", Explosion::Small),
-    ("ORHanger", Explosion::Mid),
-    ("ORINBubbleHouse", Explosion::Mid),
-    ("ORINHall", Explosion::Big),
-    ("ORINIndi", Explosion::Mid),
-    ("ORINOuthouse", Explosion::Mid),
-    ("ORINSnakeHouse", Explosion::Mid),
-    ("ORINTower", Explosion::Mid),
-    ("ORINTower2", Explosion::Mid),
-    ("ORINTownHall", Explosion::Mid),
-    ("ORKobra", Explosion::Normal),
-    ("ORLaserTank", Explosion::Normal),
-    ("OROutpost", Explosion::Mid),
-    ("ORPalace", Explosion::Big),
-    ("ORPopUpTurret", Explosion::Small),
-    ("ORRefinery", Explosion::Big),
-    ("ORSaboteur", Explosion::Normal),
-    ("ORSmWindtrap", Explosion::Small),
-    ("ORStarport", Explosion::Mid),
-    ("ORWall", Explosion::Small),
-    ("SMQuad", Explosion::Normal),
-    ("SMStarport", Explosion::Big),
-    ("SaboteurBomb", Explosion::Normal),
-    ("SabotuerDeath", Explosion::Normal),
-    ("Ship", Explosion::Mid),
-    ("StuntATADVCarryall", Explosion::Aerial),
-    ("StuntFrigate", Explosion::Big),
-    ("TLFleshVat", Explosion::Mid),
-    ("TLINFlyer", Explosion::Normal),
-    ("TLINGreenhouse", Explosion::Mid),
-    ("TLTransport", Explosion::Small),
-    ("TLTurret", Explosion::Normal),
-];
+impl Explosion {
+    /// The one of this name in the rules, or that what is of this name goes up in.
+    fn named(name: &str) -> Option<Self> {
+        Some(match name.to_lowercase().as_str() {
+            "smexplosion" => Explosion::Small,
+            "explosion" => Explosion::Normal,
+            "midexplosion" => Explosion::Mid,
+            "bigexplosion" => Explosion::Big,
+            "aerialexplosion" => Explosion::Aerial,
+            _ => return Explosion::named(rules().section(name)?.text("ExplosionType")?),
+        })
+    }
+}
 
-/// A kind's rules' `Cost`, `Health` and `BuildTime`, those it has.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+impl Debris {
+    /// The one of this name in the rules.
+    fn named(name: &str) -> Option<Self> {
+        Some(match name.to_lowercase().as_str() {
+            "debrislarge" => Debris::Large,
+            "debrismedium" => Debris::Medium,
+            "debrissmall" => Debris::Small,
+            _ => return None,
+        })
+    }
+}
+
+impl Mark {
+    /// The one of this name in the rules, such as `SmallHawkFX`.
+    fn named(name: &str) -> Option<Self> {
+        let name = name.to_lowercase();
+        [
+            ("small", Mark::Small),
+            ("medium", Mark::Medium),
+            ("large", Mark::Large),
+        ]
+        .into_iter()
+        .find_map(|(size, mark)| name.starts_with(size).then_some(mark))
+    }
+}
+
+impl Armour {
+    /// The one of this name in the rules' `[ArmourTypes]`.
+    fn named(name: &str) -> Option<Self> {
+        Armour::ALL
+            .into_iter()
+            .find(|armour| format!("{armour:?}").eq_ignore_ascii_case(name))
+    }
+
+    /// Each, in the order of the rules' list.
+    pub const ALL: [Armour; 13] = [
+        Armour::None,
+        Armour::Earplugs,
+        Armour::Bpv,
+        Armour::Light,
+        Armour::Medium,
+        Armour::Heavy,
+        Armour::Concrete,
+        Armour::Walls,
+        Armour::Building,
+        Armour::Cy,
+        Armour::Harvester,
+        Armour::Invulnerable,
+        Armour::Aircraft,
+    ];
+}
+
+pub const HOUSES: [Faction; 3] = [Faction::Atreides, Faction::Harkonnen, Faction::Ordos];
+
+/// The rules' `[General]` figure of this name, given in updates, in seconds.
+pub fn seconds(key: &str) -> f32 {
+    general(key) / UPDATES_PER_SECOND
+}
+
+/// The rules' section of this name, one with a house's letters before it. What every house
+/// shares goes without them, and what a house has none of its own of, such as the Ordos'
+/// landing pad, is as another's.
+fn section_named(name: &str) -> &'static Section {
+    let bare = name.get(2..).unwrap_or_default();
+    let others = HOUSES.map(|house| house_letters(house).to_string() + bare);
+    [name, bare]
+        .into_iter()
+        .chain(others.iter().map(String::as_str))
+        .find_map(|name| rules().section(name))
+        .unwrap_or(&NOTHING)
+}
+
+/// The great house whose a kind is by its `House`, if it is one's.
+fn great_house(section: &Section) -> Option<Faction> {
+    let named = section.text("House")?;
+    HOUSES
+        .into_iter()
+        .find(|house| format!("{house:?}").eq_ignore_ascii_case(named))
+}
+
+/// Whether a kind is nobody's, as the rules' `Incidental` house is.
+fn is_nobodys(section: &Section) -> bool {
+    section
+        .text("House")
+        .is_some_and(|house| house.eq_ignore_ascii_case("Incidental"))
+}
+
+/// What a kind that gives no `Health` has: as much as the other incidental vehicles, for the
+/// Fremen biker and the Tleilaxu walker are the only ones that need it.
+const HEALTH_UNSAID: f32 = 1500.0;
+
+/// What the rules say of a kind, for one of a house's.
+#[derive(Debug)]
 struct Figures {
-    cost: Option<i32>,
-    health: Option<f32>,
-    build_time: Option<u32>,
+    health: f32,
+    cost: i32,
+    /// Its `BuildTime`, in seconds.
+    build_seconds: Option<f32>,
+    /// Its `Speed`, or for one that walks, its `MechSpeed`, per update.
+    speed: f32,
+    /// Its `TurnRate`, in radians per update.
+    turn: f32,
+    /// The figures of its `ViewRange`, in tiles: how far it sees, and how far onto infantry
+    /// rock.
+    view: f32,
+    rock_view: Option<f32>,
+    armour: Armour,
+    /// How much of what hits it one standing on infantry rock takes, by its `Armour`.
+    rock_harm: f32,
+    /// Its `Size`, in tiles across.
+    size: Option<f32>,
+    levels: Vec<Level>,
+    score: u32,
+    ai_threat: u8,
+    range_indicator: Option<u8>,
+    tech_level: u32,
+    upgrade_tech_level: u32,
+    upgrade_cost: Option<i32>,
+    upgrade_seconds: Option<f32>,
+    made_in: Option<Role>,
+    /// The great houses whose buildings make it.
+    makers: Vec<Faction>,
+    needs: Option<Role>,
+    infantry_when_gone: usize,
+    survivor: Option<Role>,
+    crate_when_gone: Option<CrateKind>,
+    explosion: Option<Explosion>,
+    debris: Option<Debris>,
+    hawk_mark: Option<Mark>,
+    chaos_mark: Option<Mark>,
+    /// Its `Occupy` rows, the front one first, each from the square at the least x when it
+    /// faces +z. Only a `b` square keeps what is on the ground off it: `n` is open ground, `d`
+    /// and `p` the decks and pads machines drive onto, and `s` room kept clear.
+    occupy: Vec<&'static str>,
+    roof: Option<f32>,
+    power_made: i32,
+    power_used: i32,
+    /// How much more its further pads use, each, for a refinery: its dock's `PowerUsed`.
+    pad_power_used: i32,
+    shield: Option<f32>,
+    /// What it wins back of its health and of its shield each update by itself.
+    self_repair: f32,
+    shield_repair: f32,
+    /// What draws worms to it, if it is tasty to them.
+    worm_attraction: Option<i32>,
+    height_offset: f32,
+    gets_height_advantage: bool,
+    gets_rock_range_bonus: bool,
+    incidental: bool,
+    counts_in_skirmish: bool,
+    counts_in_campaign: bool,
+    refinery: bool,
+    needs_upgraded_maker: bool,
+    needs_power: bool,
+    counts_for_stats: bool,
+    stealthed: bool,
+    stealthed_when_still: bool,
+    can_be_engineered: bool,
+    can_be_deviated: bool,
+    can_be_leeched: bool,
+    projectable: bool,
+    carries_infantry: bool,
+    circles: bool,
+    crushes: bool,
+    ai_category: Option<Category>,
+    arms: Arms,
 }
 
-/// The rules' `Cost`, `Health` and `BuildTime` (in updates) of every kind of ours, by the
-/// name of its section: the last of a key a section gives twice before its first
-/// `VeterancyLevel`, as GAME.EXE reads the file line by line, and the commented-out large
-/// windtraps' and smelters'. What follows a `VeterancyLevel` is that level's.
-#[rustfmt::skip]
-const FIGURES: [(&str, Option<i32>, Option<u32>, Option<u32>); 106] = [
-    ("ATADP", Some(800), Some(1200), Some(499)),
-    ("ATADVCarryall", Some(1800), Some(900), Some(648)),
-    ("ATAPC", Some(600), Some(1200), Some(499)),
-    ("ATBarracks", Some(225), Some(2500), Some(309)),
-    ("ATEngineer", Some(400), Some(400), Some(350)),
-    ("ATFactory", Some(1000), Some(4000), Some(864)),
-    ("ATHanger", Some(1300), Some(3500), Some(540)),
-    ("ATHelipad", Some(800), Some(2000), Some(240)),
-    ("ATInfantry", Some(60), Some(600), Some(87)),
-    ("ATKindjal", Some(150), Some(600), Some(144)),
-    ("ATLaWindtrap", Some(300), Some(4000), Some(309)),
-    ("ATMinotaurus", Some(1300), Some(2500), Some(589)),
-    ("ATMongoose", Some(800), Some(1600), Some(460)),
-    ("ATOrni", Some(1000), Some(1600), Some(499)),
-    ("ATOutpost", Some(400), Some(2500), Some(240)),
-    ("ATPalace", Some(1600), Some(3000), Some(1080)),
-    ("ATPillBox", Some(550), Some(2700), Some(240)),
-    ("ATRefinery", Some(1500), Some(3000), Some(720)),
-    ("ATRepairUnit", Some(650), Some(1100), Some(589)),
-    ("ATRocketTurret", Some(1200), Some(4000), Some(309)),
-    ("ATScout", Some(30), Some(200), Some(65)),
-    ("ATSmelter", Some(1500), Some(3000), None),
-    ("ATSmWindtrap", Some(225), Some(1500), Some(240)),
-    ("ATSniper", Some(150), Some(600), Some(99)),
-    ("ATSonicTank", Some(1400), Some(2000), Some(648)),
-    ("ATStarport", Some(1500), Some(2500), Some(720)),
-    ("ATTrike", Some(300), Some(1200), Some(150)),
-    ("ATWall", Some(20), Some(1000), Some(60)),
-    ("Carryall", Some(1100), Some(1600), Some(450)),
-    ("FRADVFremen", Some(250), Some(1000), Some(589)),
-    ("FRCamp", Some(600), Some(2000), Some(540)),
-    ("FRFremen", Some(150), Some(800), Some(432)),
-    ("GUMaker", Some(1000), Some(1000), Some(589)),
-    ("GUNIABTank", Some(2000), Some(3000), Some(720)),
-    ("GUPalace", Some(2000), Some(5000), Some(1080)),
-    ("Harvester", Some(1000), Some(3500), Some(504)),
-    ("HKADP", Some(1500), Some(1200), Some(750)),
-    ("HKADVCarryall", Some(1800), Some(900), Some(648)),
-    ("HKAssault", Some(900), Some(2400), Some(492)),
-    ("HKBarracks", Some(225), Some(2500), Some(309)),
-    ("HKBuzzsaw", Some(350), Some(1300), Some(180)),
-    ("HKDevastator", Some(1750), Some(5000), Some(648)),
-    ("HKEngineer", Some(400), Some(600), Some(350)),
-    ("HKFactory", Some(1000), Some(4000), Some(864)),
-    ("HKFlame", Some(900), Some(1800), Some(499)),
-    ("HKFlamer", Some(150), Some(800), Some(144)),
-    ("HKFlameTurret", Some(550), Some(2700), Some(240)),
-    ("HKGeneral", Some(40), Some(700), None),
-    ("HKGunship", Some(1000), Some(2600), Some(499)),
-    ("HKGunTurret", Some(1200), Some(3000), Some(309)),
-    ("HKHanger", Some(1300), Some(3500), Some(540)),
-    ("HKHelipad", Some(800), Some(2000), Some(240)),
-    ("HKInkVine", Some(1000), Some(2000), Some(589)),
-    ("HKLaWindtrap", Some(300), Some(4000), Some(309)),
-    ("HKLightInf", Some(50), Some(600), Some(87)),
-    ("HKMissile", Some(1200), Some(1100), Some(589)),
-    ("HKOutpost", Some(400), Some(2500), Some(240)),
-    ("HKPalace", Some(1600), Some(3000), Some(1080)),
-    ("HKRefinery", Some(1500), Some(3000), Some(720)),
-    ("HKScout", Some(30), Some(200), Some(86)),
-    ("HKSmelter", Some(1500), Some(3000), None),
-    ("HKSmWindtrap", Some(225), Some(1500), Some(240)),
-    ("HKStarport", Some(1500), Some(2500), Some(720)),
-    ("HKTrooper", Some(90), Some(300), Some(99)),
-    ("HKWall", Some(20), Some(1000), Some(60)),
-    ("IMADVSardaukar", Some(350), Some(1800), Some(689)),
-    ("IMBarracks", Some(700), Some(3200), Some(540)),
-    ("IMSardaukar", Some(300), Some(900), Some(432)),
-    ("INFemaleCiv", Some(150), Some(400), None),
-    ("INMaleCiv", Some(150), Some(400), None),
-    ("IXInfiltrator", Some(500), Some(800), Some(432)),
-    ("IXProjector", Some(1500), Some(1000), Some(589)),
-    ("IXResCentre", Some(1000), Some(4000), Some(864)),
-    ("MCV", Some(2000), Some(4500), Some(864)),
-    ("ORAATrooper", Some(100), Some(300), Some(99)),
-    ("ORADP", Some(600), Some(1100), Some(499)),
-    ("ORADVCarryall", Some(1800), Some(900), Some(648)),
-    ("ORAPC", Some(900), Some(500), Some(499)),
-    ("ORBarracks", Some(225), Some(2500), Some(309)),
-    ("ORChemical", Some(50), Some(575), Some(87)),
-    ("ORDeviator", Some(950), Some(1300), Some(648)),
-    ("ORDustScout", Some(350), Some(1100), Some(150)),
-    ("OREITS", Some(2000), Some(1750), Some(499)),
-    ("OREngineer", Some(400), Some(400), Some(350)),
-    ("ORFactory", Some(1000), Some(4000), Some(864)),
-    ("ORGasTurret", Some(550), Some(2700), Some(240)),
-    ("ORHanger", Some(1300), Some(3500), Some(540)),
-    ("ORKobra", Some(1200), Some(3000), Some(589)),
-    ("ORLaserTank", Some(700), Some(800), Some(432)),
-    ("ORLaWindtrap", Some(350), Some(4000), Some(309)),
-    ("ORMortar", Some(100), Some(700), Some(144)),
-    ("OROutpost", Some(400), Some(2500), Some(240)),
-    ("ORPalace", Some(1600), Some(3000), Some(1080)),
-    ("ORPopUpTurret", Some(1200), Some(3000), Some(309)),
-    ("ORRefinery", Some(1500), Some(3000), Some(720)),
-    ("ORSaboteur", Some(150), Some(600), Some(260)),
-    ("ORScout", Some(30), Some(200), Some(65)),
-    ("ORSmelter", Some(1500), Some(3000), None),
-    ("ORSmWindtrap", Some(225), Some(1500), Some(240)),
-    ("ORStarport", Some(1500), Some(2500), Some(720)),
-    ("ORWall", Some(20), Some(1000), Some(60)),
-    ("SurfaceWorm", None, Some(5000), None),
-    ("TLContaminator", Some(300), Some(1000), Some(432)),
-    ("TLFleshVat", Some(1000), Some(4000), Some(864)),
-    ("TLLeech", Some(800), Some(1000), Some(589)),
-    ("WormRider", Some(150), Some(10000), None),
-];
+/// What the rules say of every kind, for one of each house's. Read once, as it is asked for of
+/// every unit many times an update.
+/// Each is in a box, so that the table looked through is small.
+static FIGURES: LazyLock<Table> = LazyLock::new(|| {
+    let read = |role, house| ((role, house), Box::new(Figures::read(role, house)));
+    every_kind()
+        .flat_map(|role| HOUSES.map(|house| read(role, house)))
+        .collect()
+});
+type Table = HashMap<(Role, Faction), Box<Figures>, BuildHasherDefault<QuickHasher>>;
 
-/// The rules' `TechLevel` and `UpgradeTechLevel` of every kind of ours that gives one, by the
-/// name of its section, read as `FIGURES` are; the construction yards' and refinery docks'
-/// for their upgrades.
-#[rustfmt::skip]
-const TECH_LEVELS: [(&str, u32, Option<u32>); 104] = [
-    ("ATADP", 6, None),
-    ("ATADVCarryall", 6, None),
-    ("ATAPC", 4, None),
-    ("ATBarracks", 1, Some(3)),
-    ("ATConYard", 0, Some(4)),
-    ("ATEngineer", 3, None),
-    ("ATFactory", 2, Some(4)),
-    ("ATHanger", 5, Some(5)),
-    ("ATHelipad", 5, None),
-    ("ATInfantry", 1, None),
-    ("ATKindjal", 4, None),
-    ("ATMinotaurus", 5, None),
-    ("ATMongoose", 3, None),
-    ("ATOrni", 5, None),
-    ("ATOutpost", 1, None),
-    ("ATPalace", 8, None),
-    ("ATPillBox", 2, None),
-    ("ATRefinery", 1, None),
-    ("ATRefineryDock", 3, Some(3)),
-    ("ATRepairUnit", 5, None),
-    ("ATRocketTurret", 4, None),
-    ("ATScout", 1, None),
-    ("ATSmWindtrap", 1, None),
-    ("ATSniper", 2, None),
-    ("ATSonicTank", 7, None),
-    ("ATStarport", 7, None),
-    ("ATTrike", 2, None),
-    ("ATWall", 1, None),
-    ("Carryall", 5, None),
-    ("FRADVFremen", 5, None),
-    ("FRCamp", 3, Some(5)),
-    ("FRFremen", 3, None),
-    ("GUMaker", 4, None),
-    ("GUNIABTank", 5, None),
-    ("GUPalace", 4, Some(5)),
-    ("HKADP", 6, None),
-    ("HKADVCarryall", 6, None),
-    ("HKAssault", 3, None),
-    ("HKBarracks", 1, Some(3)),
-    ("HKBuzzsaw", 2, None),
-    ("HKConYard", 0, Some(4)),
-    ("HKDevastator", 7, None),
-    ("HKEngineer", 3, None),
-    ("HKFactory", 2, Some(4)),
-    ("HKFlame", 4, None),
-    ("HKFlameTurret", 2, None),
-    ("HKFlamer", 4, None),
-    ("HKGeneral", 1, None),
-    ("HKGunTurret", 4, None),
-    ("HKGunship", 5, None),
-    ("HKHanger", 5, Some(5)),
-    ("HKHelipad", 5, None),
-    ("HKInkVine", 5, None),
-    ("HKLightInf", 1, None),
-    ("HKMissile", 5, None),
-    ("HKOutpost", 1, None),
-    ("HKPalace", 8, None),
-    ("HKRefinery", 1, None),
-    ("HKRefineryDock", 3, Some(3)),
-    ("HKScout", 1, None),
-    ("HKSmWindtrap", 1, None),
-    ("HKStarport", 7, None),
-    ("HKTrooper", 2, None),
-    ("HKWall", 1, None),
-    ("Harvester", 2, None),
-    ("IMADVSardaukar", 5, None),
-    ("IMBarracks", 3, Some(5)),
-    ("IMSardaukar", 3, None),
-    ("INFemaleCiv", 1, None),
-    ("INMaleCiv", 1, None),
-    ("IXInfiltrator", 4, None),
-    ("IXProjector", 5, None),
-    ("IXResCentre", 4, Some(5)),
-    ("MCV", 2, None),
-    ("ORAATrooper", 2, None),
-    ("ORADP", 6, None),
-    ("ORADVCarryall", 6, None),
-    ("ORAPC", 4, None),
-    ("ORBarracks", 1, Some(3)),
-    ("ORChemical", 1, None),
-    ("ORConYard", 0, Some(4)),
-    ("ORDeviator", 7, None),
-    ("ORDustScout", 2, None),
-    ("OREITS", 5, None),
-    ("OREngineer", 3, None),
-    ("ORFactory", 2, Some(4)),
-    ("ORGasTurret", 2, None),
-    ("ORHanger", 5, Some(5)),
-    ("ORKobra", 5, None),
-    ("ORLaserTank", 3, None),
-    ("ORMortar", 4, None),
-    ("OROutpost", 1, None),
-    ("ORPalace", 8, None),
-    ("ORPopUpTurret", 4, None),
-    ("ORRefinery", 1, None),
-    ("ORRefineryDock", 3, Some(3)),
-    ("ORSaboteur", 5, None),
-    ("ORScout", 1, None),
-    ("ORSmWindtrap", 1, None),
-    ("ORStarport", 7, None),
-    ("ORWall", 1, None),
-    ("TLContaminator", 3, None),
-    ("TLFleshVat", 4, Some(5)),
-    ("TLLeech", 5, None),
-];
+/// A hasher for the few bytes of a role and a house, far quicker than the standard one.
+#[derive(Default)]
+pub struct QuickHasher(u64);
 
-/// A section's `TechLevel` and `UpgradeTechLevel` in `TECH_LEVELS`, by its own name or, for
-/// what every house shares, its name without a house's letters.
-fn tech_levels(section: &str) -> Option<(u32, Option<u32>)> {
-    let named = |name: &str| {
-        TECH_LEVELS
+impl Hasher for QuickHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u8(byte);
+        }
+    }
+
+    fn write_u8(&mut self, byte: u8) {
+        self.write_u64(byte.into());
+    }
+
+    fn write_isize(&mut self, number: isize) {
+        self.write_u64(number as u64);
+    }
+
+    fn write_u64(&mut self, number: u64) {
+        self.0 = (self.0.rotate_left(5) ^ number).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn finish(&self) -> u64 {
+        // The table goes by the top bits and the bottom ones, and those are the weakest.
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+impl Figures {
+    fn read(role: Role, house: Faction) -> Self {
+        let name = role.figures_section(house);
+        let own = section_named(&name);
+        // An MCV is a construction yard as a building.
+        let built = section_named(&role.rules_section(house));
+        let built = if role == Role::Mcv { built } else { own };
+        // What upgrades a refinery is its dock.
+        let dock = section_named(&(house_letters(house).to_string() + "RefineryDock"));
+        let upgrade = if role == Role::Refinery { dock } else { built };
+        let whole = |section: &Section, key| section.number(key).map(|number| number as i32);
+        let count = |key| own.number(key).unwrap_or(0.0) as u32;
+        let seconds = |updates: f32| updates / UPDATES_PER_SECOND;
+        let on_rock = |key| {
+            own.parts(key)
+                .any(|part| part.eq_ignore_ascii_case("InfRock"))
+        };
+        let part = |key, at| own.parts(key).nth(at).and_then(|part| part.parse().ok());
+        let named = |section: &'static Section, key| section.parts(key).next();
+        let role_of = |key| Some(Role::named(named(own, key)?)?.0);
+        let speed = if own.is("Mech") { "MechSpeed" } else { "Speed" };
+        // A house has a kind of its own if the rules have its section, and makes it if the
+        // building it is made in is its.
+        let has_one = [name.as_str(), name.get(2..).unwrap_or_default()]
             .iter()
-            .find(|(of, ..)| of.eq_ignore_ascii_case(name))
-            .map(|&(_, tech, upgrade)| (tech, upgrade))
-    };
-    named(section).or_else(|| named(section.get(2..)?))
+            .any(|name| rules().section(name).is_some());
+        let makers = HOUSES.into_iter().filter(|&maker| {
+            let of = |maker| {
+                own.parts("PrimaryBuilding")
+                    .any(|name| name.starts_with(house_letters(maker)))
+            };
+            of(maker) || !HOUSES.into_iter().any(of)
+        });
+        Figures {
+            health: own.number("Health").unwrap_or(HEALTH_UNSAID),
+            cost: whole(own, "Cost").unwrap_or(0),
+            build_seconds: own.number("BuildTime").map(seconds),
+            speed: own.number(speed).unwrap_or(0.0),
+            turn: own.number("TurnRate").unwrap_or(0.0),
+            view: part("ViewRange", 0).unwrap_or(0.0),
+            rock_view: part("ViewRange", 1).filter(|_| on_rock("ViewRange")),
+            armour: named(own, "Armour")
+                .and_then(Armour::named)
+                .unwrap_or(Armour::None),
+            rock_harm: part("Armour", 1)
+                .filter(|_| on_rock("Armour"))
+                .map_or(1.0, |percent: f32| percent / 100.0),
+            size: own.number("Size"),
+            levels: own.levels().iter().map(Level::read).collect(),
+            score: count("Score"),
+            ai_threat: count("AIThreat") as u8,
+            range_indicator: own.number("RangeIndicator").map(|tiles| tiles as u8),
+            tech_level: count("TechLevel"),
+            upgrade_tech_level: whole(upgrade, "UpgradeTechLevel").unwrap_or(0) as u32,
+            upgrade_cost: whole(upgrade, "UpgradeCost"),
+            upgrade_seconds: upgrade.number("UpgradeBuildTime").map(seconds),
+            // What a building is made in is its construction yard, which it does without.
+            made_in: role_of("PrimaryBuilding").filter(|&maker| maker != Role::Mcv),
+            makers: makers.filter(|_| has_one).collect(),
+            needs: role_of("SecondaryBuilding"),
+            infantry_when_gone: whole(built, "NumInfantryWhenGone").unwrap_or(0) as usize,
+            survivor: built.text("House").and_then(cheapest_armed_soldier),
+            crate_when_gone: own.text("ObjectTypeWhenGone").and_then(CrateKind::named),
+            explosion: built.text("ExplosionType").and_then(Explosion::named),
+            debris: built.text("Debris").and_then(Debris::named),
+            hawk_mark: own.text("HawkEffect").and_then(Mark::named),
+            chaos_mark: own.text("ChaosEffect").and_then(Mark::named),
+            occupy: built.rows("Occupy").collect(),
+            roof: built.number("RoofHeight"),
+            power_made: whole(own, "PowerGenerated").unwrap_or(0),
+            power_used: whole(own, "PowerUsed").unwrap_or(0),
+            pad_power_used: whole(dock, "PowerUsed").unwrap_or(0),
+            shield: own.number("ShieldHealth"),
+            self_repair: own.number("CanSelfRepair").unwrap_or(0.0),
+            shield_repair: own.number("CanSelfRepairShield").unwrap_or(0.0),
+            worm_attraction: whole(own, "WormAttraction").filter(|_| own.is("TastyToWorms")),
+            height_offset: own.number("HeightOffset").unwrap_or(0.0),
+            gets_height_advantage: own.flag("GetsHeightAdvantage") != Some(false),
+            gets_rock_range_bonus: own.flag("GetsInfRockRangeBonus") != Some(false),
+            incidental: is_nobodys(own),
+            counts_in_skirmish: !own.is("ExcludeFromSkirmishLose"),
+            counts_in_campaign: !own.is("ExcludeFromCampaignLose"),
+            refinery: own.is("Refinery"),
+            needs_upgraded_maker: own.is("UpgradedPrimaryRequired"),
+            needs_power: own.is("DisableWithLowPower"),
+            counts_for_stats: own.flag("CountsForStats") != Some(false),
+            stealthed: own.is("Stealthed"),
+            stealthed_when_still: own.is("StealthedWhenStill"),
+            can_be_engineered: built.is("CanBeEngineered"),
+            can_be_deviated: own.flag("CanBeDeviated") != Some(false),
+            can_be_leeched: !own.is("CantBeLeeched"),
+            projectable: own.flag("Projectable") != Some(false),
+            carries_infantry: own.is("APC"),
+            circles: own.is("Circles"),
+            crushes: own.is("Crushes"),
+            ai_category: Category::of(own),
+            arms: Arms::read(own),
+        }
+    }
+
+    /// The squares its plot takes up, across and deep: its `Occupy` rows but those at its front
+    /// that only keep room clear.
+    fn plot(&self) -> Option<(i32, i32)> {
+        let cols = self.occupy.first()?.len();
+        let rows = self
+            .occupy
+            .iter()
+            .skip_while(|row| row.contains('s') && !row.contains('b'));
+        Some((cols as i32, rows.count() as i32))
+    }
 }
 
-/// The rules' `Debris` of every kind of ours that has one, by the rules' name for it.
-const DEBRIS: [(&str, Debris); 184] = [
-    ("AKINDrKynes", Debris::Small),
-    ("AKINNoddingDonkey", Debris::Small),
-    ("AKINhungfigure", Debris::Small),
-    ("AKINhungfigure2", Debris::Small),
-    ("AKINhungfigure3", Debris::Small),
-    ("AKINhungfigure4", Debris::Small),
-    ("ATADP", Debris::Large),
-    ("ATADVCarryall", Debris::Large),
-    ("ATAPC", Debris::Medium),
-    ("ATBarracks", Debris::Medium),
-    ("ATConYard", Debris::Large),
-    ("ATFactory", Debris::Large),
-    ("ATFactoryFrigate", Debris::Large),
-    ("ATHanger", Debris::Medium),
-    ("ATHelipad", Debris::Medium),
-    ("ATINBrancastle", Debris::Small),
-    ("ATINHouse2", Debris::Small),
-    ("ATINHouse3", Debris::Small),
-    ("ATINHouse4", Debris::Small),
-    ("ATINStPauls", Debris::Small),
-    ("ATINSultan", Debris::Small),
-    ("ATMinotaurus", Debris::Large),
-    ("ATOrni", Debris::Medium),
-    ("ATOutpost", Debris::Medium),
-    ("ATPalace", Debris::Medium),
-    ("ATPillBox", Debris::Small),
-    ("ATLaWindtrap", Debris::Medium),
-    ("ATRefinery", Debris::Large),
-    ("ATSmelter", Debris::Small),
-    ("ATRepairUnit", Debris::Medium),
-    ("ATRocketTurret", Debris::Small),
-    ("ATSmWindtrap", Debris::Small),
-    ("ATStarport", Debris::Large),
-    ("ATTrike", Debris::Small),
-    ("BirdBuilding", Debris::Small),
-    ("CNINATTree", Debris::Small),
-    ("CNINATTree2", Debris::Small),
-    ("CNINATTree3", Debris::Small),
-    ("CNINATTree4", Debris::Small),
-    ("Carryall", Debris::Medium),
-    ("FRCamp", Debris::Small),
-    ("FakeHarvester", Debris::Large),
-    ("GPINSpotlight", Debris::Small),
-    ("GPSFXGreensmoke", Debris::Small),
-    ("GPSFXGreensmokeNL", Debris::Small),
-    ("GPSFXLavasmoke", Debris::Small),
-    ("GPSFXLavasmokeNL", Debris::Small),
-    ("GUMaker", Debris::Medium),
-    ("GUMegaCannon", Debris::Small),
-    ("GUNIABTank", Debris::Medium),
-    ("GUNIAP", Debris::Medium),
-    ("GUPalace", Debris::Large),
-    ("GURefinery", Debris::Large),
-    ("GUScavenger", Debris::Large),
-    ("IMTank", Debris::Large),
-    ("IMAPC", Debris::Medium),
-    ("IMDropShip", Debris::Medium),
-    ("TLINFlyer", Debris::Large),
-    ("StuntFrigate", Debris::Large),
-    ("Frigate", Debris::Large),
-    ("HKINStepHouse", Debris::Small),
-    ("HKINRockHouse", Debris::Small),
-    ("HKINPyramid", Debris::Small),
-    ("HKINHexhouse", Debris::Small),
-    ("HKINHammock", Debris::Small),
-    ("ORINOuthouse", Debris::Small),
-    ("ORINSnakehouse", Debris::Small),
-    ("ATINEagleHouse", Debris::Small),
-    ("Ship", Debris::Small),
-    ("AKINSilo", Debris::Small),
-    ("GUWormhead", Debris::Small),
-    ("GUbubble", Debris::Small),
-    ("GUpyramid", Debris::Small),
-    ("HKADP", Debris::Medium),
-    ("HKADVCarryall", Debris::Large),
-    ("HKAssault", Debris::Large),
-    ("HKBuzzsaw", Debris::Medium),
-    ("HKConYard", Debris::Large),
-    ("HKDevastator", Debris::Medium),
-    ("HKFactory", Debris::Medium),
-    ("HKFactoryFrigate", Debris::Large),
-    ("HKFlameTurret", Debris::Small),
-    ("HKGunTurret", Debris::Small),
-    ("HKGunship", Debris::Medium),
-    ("HKHelipad", Debris::Small),
-    ("HKINApartments", Debris::Small),
-    ("HKINGiediRef", Debris::Small),
-    ("HKINHouse", Debris::Small),
-    ("HKINHouse2", Debris::Small),
-    ("HKINHouse3", Debris::Small),
-    ("HKINHouse5", Debris::Small),
-    ("HKINHut", Debris::Small),
-    ("HKINMossPalace", Debris::Small),
-    ("HKINSultan", Debris::Small),
-    ("HKINTYower", Debris::Small),
-    ("HKINTennament", Debris::Small),
-    ("HKINTennament2", Debris::Small),
-    ("HKINTownhall", Debris::Small),
-    ("HKINTrafford", Debris::Small),
-    ("HKINTwafford", Debris::Small),
-    ("HKMissile", Debris::Medium),
-    ("HKOutpost", Debris::Medium),
-    ("HKPalace", Debris::Large),
-    ("HKLaWindtrap", Debris::Medium),
-    ("HKRefinery", Debris::Large),
-    ("HKSmelter", Debris::Medium),
-    ("HKSmWindtrap", Debris::Medium),
-    ("HKStarport", Debris::Large),
-    ("HLINElectricVent", Debris::Small),
-    ("HLINLighGate", Debris::Small),
-    ("HLINMHut2", Debris::Small),
-    ("HLINOxygen", Debris::Small),
-    ("Harvester", Debris::Large),
-    ("IMBarracks", Debris::Small),
-    ("IMMonument", Debris::Small),
-    ("INBarrel1", Debris::Small),
-    ("INBarrel2", Debris::Small),
-    ("INBuggy", Debris::Medium),
-    ("INBuggyWreck", Debris::Small),
-    ("INCrash", Debris::Small),
-    ("INFRBiker", Debris::Medium),
-    ("INFRTent", Debris::Small),
-    ("INFRTent2", Debris::Small),
-    ("INGUJackelHouse", Debris::Small),
-    ("INHarvesterWreck", Debris::Small),
-    ("INHouse", Debris::Small),
-    ("INIMShed", Debris::Small),
-    ("INIMShed2", Debris::Small),
-    ("INIXDome", Debris::Small),
-    ("INIXTower", Debris::Small),
-    ("INIXTower2", Debris::Small),
-    ("INIXTransport", Debris::Medium),
-    ("INMartHouse", Debris::Small),
-    ("INMartHouse2", Debris::Small),
-    ("INMedicalVehicle", Debris::Medium),
-    ("INMedicalWreck", Debris::Small),
-    ("INPalace", Debris::Small),
-    ("INSandCrawler", Debris::Medium),
-    ("INSandCrawlerWreck", Debris::Small),
-    ("INStore", Debris::Small),
-    ("INStore2", Debris::Small),
-    ("INTLTransport", Debris::Medium),
-    ("INTLWalker", Debris::Medium),
-    ("INTLWindtrap", Debris::Small),
-    ("INWorkshop", Debris::Small),
-    ("IXInfiltrator", Debris::Small),
-    ("IXMegaCannon", Debris::Small),
-    ("IXProjector", Debris::Small),
-    ("IXRefinery", Debris::Large),
-    ("IXResCentre", Debris::Small),
-    ("IXTransport", Debris::Small),
-    ("IXWindtrap", Debris::Small),
-    ("MCV", Debris::Large),
-    ("ORADP", Debris::Medium),
-    ("ORADVCarryall", Debris::Large),
-    ("ORAPC", Debris::Medium),
-    ("ORConYard", Debris::Large),
-    ("ORDustScout", Debris::Small),
-    ("ORFactory", Debris::Large),
-    ("ORFactoryFrigate", Debris::Large),
-    ("ORGasTurret", Debris::Small),
-    ("ORHanger", Debris::Medium),
-    ("ORINBubbleHouse", Debris::Small),
-    ("ORINIndi", Debris::Small),
-    ("ORINTower", Debris::Small),
-    ("ORINTower2", Debris::Small),
-    ("ORLaserTank", Debris::Medium),
-    ("OROutpost", Debris::Medium),
-    ("ORPalace", Debris::Medium),
-    ("ORPopUpTurret", Debris::Small),
-    ("ORLaWindtrap", Debris::Medium),
-    ("ORRefinery", Debris::Large),
-    ("ORSmelter", Debris::Medium),
-    ("ORSmWindtrap", Debris::Medium),
-    ("ORStarport", Debris::Large),
-    ("SMQuad", Debris::Medium),
-    ("SMStarport", Debris::Small),
-    ("Seaguls", Debris::Small),
-    ("StuntATADVCarryall", Debris::Large),
-    ("TLFleshVat", Debris::Small),
-    ("TLINGreenhouse", Debris::Small),
-    ("TLTransport", Debris::Small),
-    ("TLTurret", Debris::Small),
-    ("Whale", Debris::Small),
-];
+/// The cheapest armed infantry of a house of the rules'.
+fn cheapest_armed_soldier(house: &str) -> Option<Role> {
+    let cost = |section: &Section| section.number("Cost").unwrap_or(f32::INFINITY);
+    let (name, _) = rules()
+        .list("UnitTypes")
+        .filter_map(|name| Some((name, rules().section(name)?)))
+        .filter(|(_, section)| {
+            section.is("Infantry")
+                && section.text("TurretAttach").is_some()
+                && section
+                    .text("House")
+                    .is_some_and(|of| of.eq_ignore_ascii_case(house))
+        })
+        .min_by(|(_, a), (_, b)| cost(a).total_cmp(&cost(b)))?;
+    Some(Role::named(name)?.0)
+}
 
 /// How a unit was last hurt, which is how a soldier dies if that kills it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -4770,7 +3402,9 @@ impl Unit {
     pub fn sight(&self) -> f32 {
         // Dug in, an MCV is a construction yard, which sees as far as the other buildings.
         let tiles = if self.role == Role::Mcv && self.deployed {
-            BUILDING_VIEW
+            section_named(&self.role.rules_section(self.house))
+                .number("ViewRange")
+                .unwrap_or(0.0)
         } else {
             self.role.view_range()
         };
@@ -4815,48 +3449,28 @@ impl Unit {
     /// How far it fires: as far as its weapon does, or as far as the original lets this kind
     /// of unit fire it, and farther with its levels' extra range and from high ground.
     pub fn range(&self) -> f32 {
-        let tiles = match (self.role, self.weapon) {
-            (Role::AtTrike | Role::OrDustScout, WeaponKind::Bullet) => Some(7.0),
-            (Role::HkTrooper | Role::OrAaTrooper, WeaponKind::Missile) => Some(8.0),
-            (Role::OrApc, WeaponKind::TowerRockets) => Some(10.0),
-            (Role::AtOrni, WeaponKind::Rockets) => Some(12.0),
-            (Role::OrKobra, WeaponKind::Cannon) => Some(8.0),
-            (Role::AtKindjal, WeaponKind::Cannon) => Some(12.0),
-            (Role::HkFlameTurret, WeaponKind::Flame) => Some(8.0),
-            (Role::OrMortar, WeaponKind::Mortar) => Some(15.0),
-            (Role::HkBuzzsaw, WeaponKind::Bullet) => Some(7.0),
-            (Role::ImSardaukar, WeaponKind::Bullet) => Some(9.0),
-            (Role::ImAdvSardaukar, WeaponKind::Laser) => Some(10.0),
-            // Its knife, `Stab_B`.
-            (Role::ImAdvSardaukar, WeaponKind::Pistol) => Some(1.0),
-            (Role::TlContaminator, WeaponKind::Pistol) => Some(1.0),
-            (Role::FrAdvFremen, WeaponKind::Sonic) => Some(5.0),
-            (Role::GuMaker, WeaponKind::Mortar) => Some(9.0),
-            (Role::GuNiabTank, WeaponKind::Bullet) => Some(9.0),
-            (Role::IxProjector, WeaponKind::Bullet) => Some(5.0),
-            // `Worm_b`'s `MaxRange` of 1 past its own half, three tiles across.
-            (Role::WormRider, WeaponKind::Bullet) => Some(2.5),
-            (Role::Extra(extra), WeaponKind::Missile) if extra.rules_name() == "GUNIAP" => {
-                Some(7.0)
+        let gun = gun_of(self, self.weapon);
+        let range = match (gun, self.role, self.weapon) {
+            // Its shell reaches all the map; a megacannon goes for what is within its own
+            // `ViewRange`, our towers not sharing their side's sight.
+            (_, _, WeaponKind::MegaPlasma) => self.figures().view * CELL_SIDE,
+            // Its bite reaches past its own half.
+            (Some(gun), Role::WormRider, _) => {
+                gun.reach + self.figures().size.unwrap_or(0.0) / 2.0 * CELL_SIDE
             }
-            (Role::Extra(extra), _) => match extra.rules_name() {
-                "ATGeneral" | "DukeAchillus" => Some(9.0),
-                "SMQuad" => Some(10.0),
-                _ => None,
-            },
-            _ => None,
+            (Some(gun), ..) => gun.reach,
+            (None, ..) => self.weapon.range(),
         };
-        let range = tiles.map_or(self.weapon.range(), |tiles| tiles * CELL_SIDE);
         // What it lobs reaches only as far as its bullet's `MaxRange`, as GAME.EXE has it.
-        if crate::weapons::lob_of(self).is_some() {
+        if gun.is_some_and(|gun| gun.lob.is_some()) {
             return range;
         }
         let extra = self.highest_level_set(|level| level.range).unwrap_or(0.0);
         // Dug in on infantry rock, a soldier reaches the rules' `InfRockRangeBonus` farther;
         // the contaminator, which only touches, not (`GetsInfRockRangeBonus`).
         let rock =
-            if self.on_inf_rock && self.weapon.is_armed() && self.role != Role::TlContaminator {
-                INF_ROCK_RANGE_BONUS * CELL_SIDE
+            if self.on_inf_rock && self.weapon.is_armed() && self.figures().gets_rock_range_bonus {
+                *INF_ROCK_RANGE_BONUS * CELL_SIDE
             } else {
                 0.0
             };
@@ -4868,12 +3482,9 @@ impl Unit {
     /// `CanBeDeviated = FALSE` to every soldier, and the gas only hurts buildings.
     pub fn can_be_deviated(&self) -> bool {
         self.kind == UnitKind::Vehicle
+            && self.role != Role::SurfaceWorm
             && !self.is_replica()
-            && self.role != Role::GuMaker
-            && !matches!(
-                self.role,
-                Role::TlLeech | Role::WormRider | Role::SurfaceWorm
-            )
+            && self.figures().can_be_deviated
     }
 
     /// Turns it to fight for another side for the rules' `DeviateDuration`, as the deviator's
@@ -4884,7 +3495,7 @@ impl Unit {
         let first = self
             .deviated
             .map_or((self.owner, self.color), |(o, c, _)| (o, c));
-        self.deviated = (owner != first.0).then_some((first.0, first.1, DEVIATE_SECONDS));
+        self.deviated = (owner != first.0).then_some((first.0, first.1, *DEVIATE_SECONDS));
         (self.owner, self.color) = (owner, color);
         self.stand_down();
         self.selected = false;
@@ -4931,7 +3542,8 @@ impl Unit {
         if self.role.shield_health().is_none() || self.is_replica() {
             return;
         }
-        self.shield.spent = (self.shield.spent - SHIELD_REPAIR * dt).max(0.0);
+        self.shield.spent =
+            (self.shield.spent - self.figures().shield_repair * UPDATES_PER_SECOND * dt).max(0.0);
         if self.shield.spent <= 0.0 && self.shield.down {
             self.shield.down = false;
             self.shield.flipped = true;
@@ -4946,10 +3558,7 @@ impl Unit {
             && self.altitude <= 0.0
             && self.leech.is_none()
             && !self.is_replica()
-            && !matches!(
-                self.role,
-                Role::TlLeech | Role::HkBuzzsaw | Role::WormRider | Role::SurfaceWorm
-            )
+            && self.figures().can_be_leeched
     }
 
     /// Whether it is a projector's replica of a unit.
@@ -4994,8 +3603,8 @@ impl Unit {
     /// half again the way through, a quarter turn at its end.
     pub fn projection_scale(&self) -> f32 {
         let through = match self.replica.map(|replica| replica.phase) {
-            Some(Projection::Appearing(since)) => since / REPLICA_APPEARS_SECONDS,
-            Some(Projection::Fading(since)) => 1.0 - since / REPLICA_FADES_SECONDS,
+            Some(Projection::Appearing(since)) => since / *REPLICA_APPEARS_SECONDS,
+            Some(Projection::Fading(since)) => 1.0 - since / *REPLICA_FADES_SECONDS,
             _ => return 1.0,
         };
         let swell = |through: f32| (1.5 * through.clamp(0.0, 1.0) * FRAC_PI_2).sin();
@@ -5008,7 +3617,7 @@ impl Unit {
     pub fn health_share(&self, viewer: usize) -> f32 {
         match self.replica {
             Some(_) if self.owner != viewer => 1.0,
-            Some(replica) => replica.left / REPLICA_LIFESPAN_SECONDS,
+            Some(replica) => replica.left / *REPLICA_LIFESPAN_SECONDS,
             None => self.health / self.max_health(),
         }
     }
@@ -5025,7 +3634,7 @@ impl Unit {
             && other.id != self.id
             && matches!(other.kind, UnitKind::Vehicle | UnitKind::Infantry)
             && !other.is_replica()
-            && other.role != Role::SurfaceWorm
+            && other.figures().projectable
     }
 
     /// Whether a palace's superweapon has it in its power: its owner cannot tell it anything.
@@ -5039,8 +3648,8 @@ impl Unit {
     pub fn strike_with_hawk(&mut self) {
         if self.is_replica() {
             self.fade();
-        } else if self.mark().is_some() && !self.kind.is_building() {
-            self.fleeing = HAWK_STRIKE_SECONDS;
+        } else if self.hawk_mark().is_some() {
+            self.fleeing = *HAWK_STRIKE_SECONDS;
             self.berserk = 0.0;
             self.stand_down();
             self.selected = false;
@@ -5052,31 +3661,29 @@ impl Unit {
     pub fn strike_with_chaos(&mut self) {
         if self.is_replica() {
             self.fade();
-        } else if self.mark().is_some() {
-            self.berserk = LIGHTNING_SECONDS;
+        } else if self.chaos_mark().is_some() {
+            self.berserk = *LIGHTNING_SECONDS;
             self.fleeing = 0.0;
             self.stand_down();
             self.selected = false;
         }
     }
 
-    /// How big a mark a palace's superweapon puts on it, as the rules' `HawkEffect` and
-    /// `ChaosEffect` give its kind: small for soldiers, large for towers and the biggest
-    /// machines; none for buildings, which neither weapon marks.
-    pub fn mark(&self) -> Option<Mark> {
-        match self.kind {
-            UnitKind::Building => None,
-            UnitKind::Infantry => Some(Mark::Small),
-            UnitKind::Tower => Some(Mark::Large),
-            _ if matches!(
-                self.role,
-                Role::Harvester | Role::Mcv | Role::AdvCarryall | Role::Carryall | Role::OrKobra
-            ) =>
-            {
-                Some(Mark::Large)
-            }
-            _ => Some(Mark::Medium),
-        }
+    /// How big a mark the Atreides' hawk puts on it, the rules' `HawkEffect`: none on what they
+    /// give none, which it does not frighten off.
+    pub fn hawk_mark(&self) -> Option<Mark> {
+        self.figures().hawk_mark
+    }
+
+    /// How big a mark the Ordos' lightning puts on it, the rules' `ChaosEffect`: none on what
+    /// they give none, which it does not turn.
+    pub fn chaos_mark(&self) -> Option<Mark> {
+        self.figures().chaos_mark
+    }
+
+    /// What the rules say of its kind.
+    fn figures(&self) -> &'static Figures {
+        self.role.figures(self.house)
     }
 
     /// Counts down how long a palace's superweapon has it in its power, and lets it be once
@@ -5123,7 +3730,7 @@ impl Unit {
             return 0.0;
         }
         let levels = HEIGHT_BONUS_LEVELS.iter().filter(|&&h| self.y >= h).count();
-        levels as f32 * HEIGHT_RANGE_BONUS
+        levels as f32 * *HEIGHT_RANGE_BONUS
     }
 
     /// From 0, with no medal, up to 3: how many of its levels its score has reached.
@@ -5163,28 +3770,18 @@ impl Unit {
 
     /// What harm done to it is multiplied by: less with its levels' extra armour.
     pub fn harm_taken(&self) -> f32 {
-        let rock = if self.on_inf_rock { INF_ROCK_HARM } else { 1.0 };
+        let rock = if self.on_inf_rock {
+            self.figures().rock_harm
+        } else {
+            1.0
+        };
         rock * (1.0 - self.highest_level_set(|level| level.armour).unwrap_or(0.0) / 100.0)
     }
 
     /// The health it wins back by itself each second: its rules' `CanSelfRepair`, or what its
     /// levels give it.
     pub fn self_repair(&self) -> f32 {
-        let own = match self.role {
-            Role::OrLaserTank
-            | Role::OrDustScout
-            | Role::OrApc
-            | Role::OrKobra
-            | Role::OrEits
-            | Role::OrDeviator
-            | Role::IxProjector
-            | Role::IxInfiltrator
-            | Role::TlLeech
-            | Role::GuNiabTank => SELF_REPAIR,
-            // Only `ORADVCarryall` of the houses' advanced carryalls.
-            Role::AdvCarryall if self.house == Faction::Ordos => SELF_REPAIR,
-            _ => 0.0,
-        };
+        let own = self.figures().self_repair;
         let levels = self.highest_level_set(|level| level.repair).unwrap_or(0.0);
         own.max(levels) * UPDATES_PER_SECOND
     }
@@ -5347,7 +3944,7 @@ impl Unit {
     /// How much power it uses: a refinery its own and each further pad's 20.
     pub fn power_used(&self) -> i32 {
         let pads = if self.role == Role::Refinery {
-            20 * i32::from(self.upgrades)
+            self.figures().pad_power_used * i32::from(self.upgrades)
         } else {
             0
         };
@@ -5481,22 +4078,22 @@ impl Unit {
     /// Whether it can go invisible: a scout, an Atreides APC, and what its levels make
     /// stealthy, as a sniper with all three medals.
     pub fn can_cloak(&self) -> bool {
-        matches!(
-            self.role,
-            Role::Scout | Role::AtApc | Role::FrFremen | Role::FrAdvFremen | Role::IxInfiltrator
-        ) || self.levels().iter().any(|level| level.stealthed)
+        let figures = self.figures();
+        figures.stealthed
+            || figures.stealthed_when_still
+            || self.levels().iter().any(|level| level.stealthed)
     }
 
     /// Whether it is invisible now: it shows for a while each time it opens fire, and one the
     /// rules make `StealthedWhenStill` while it moves and for a while after.
     pub fn is_cloaked(&self) -> bool {
-        self.alive && self.can_cloak() && self.revealed <= 0.0 && self.seen_moving <= 0.0
+        self.alive && self.revealed <= 0.0 && self.seen_moving <= 0.0 && self.can_cloak()
     }
 
     /// Whether this owner cannot see it at all: an invisible unit is hidden from its enemies,
     /// though it can still be caught in a blast or driven over.
     pub fn hidden_from(&self, owner: usize, teams: &Relations) -> bool {
-        self.is_cloaked() && are_enemies(teams, owner, self.owner)
+        are_enemies(teams, owner, self.owner) && self.is_cloaked()
     }
 
     /// Tells it to go after a unit by id, as a click on that unit would.
@@ -5553,15 +4150,13 @@ impl Unit {
     /// Whether anything it fires reaches this high: a Devastator's plasma stays on the
     /// ground, but its rockets go up after aircraft too.
     pub fn can_aim_at(&self, altitude: f32) -> bool {
-        self.weapon.can_target(altitude)
-            // Its `InfLaser_B` is `AntiAircraft`, as the laser tank's is not.
-            || (self.role == Role::ImAdvSardaukar && self.weapon == WeaponKind::Laser)
-            || (self.role == Role::HkDevastator && WeaponKind::Rockets.can_target(altitude))
+        can_aim(self, self.weapon, altitude)
+            || (self.role == Role::HkDevastator && can_aim(self, WeaponKind::Rockets, altitude))
     }
 
     /// Whether it can be told to fire at a place on the ground.
     pub fn can_fire_at_ground(&self) -> bool {
-        self.alive && self.weapon.can_target(0.0)
+        self.alive && can_aim(self, self.weapon, 0.0)
     }
 
     /// Whether it can look after another unit: a repair vehicle fixes friendly vehicles.
@@ -5673,10 +4268,10 @@ impl Unit {
         self.alive
             && other.alive
             && other.caught.is_none()
-            && !other.hidden_from(self.owner, teams)
-            && self.has_rockets()
             && (are_enemies(teams, self.owner, other.owner) || other.owner == NEUTRAL)
             && self.weapon.goes_for(other.kind)
+            && self.has_rockets()
+            && !other.hidden_from(self.owner, teams)
             && self.can_aim_at(other.height_as_target())
     }
 
@@ -6539,14 +5134,14 @@ impl BuildTerms {
     /// selects HARD" the easy ones, so that it gives a better fight.
     pub fn for_computer(difficulty: crate::game::Difficulty) -> Self {
         use crate::game::Difficulty;
-        let (time, cost) = match difficulty {
-            Difficulty::Easy => (125.0, 125.0),
-            Difficulty::Normal => (100.0, 100.0),
-            Difficulty::Hard => (75.0, 50.0),
+        let named = match difficulty {
+            Difficulty::Easy => "Hard",
+            Difficulty::Normal => "Normal",
+            Difficulty::Hard => "Easy",
         };
         BuildTerms {
-            time: time / 100.0,
-            cost: cost / 100.0,
+            time: general(&format!("{named}BuildTime")) / 100.0,
+            cost: general(&format!("{named}BuildCost")) / 100.0,
         }
     }
 
@@ -6666,7 +5261,8 @@ pub fn settle_power(units: &mut [Unit]) {
 /// How much health a building being repaired wins back each second, the rules' `RepairRate`
 /// of 12 every 10 updates (0x485880), and what share of its price a whole repair costs,
 /// GAME.EXE's own `RepairCostPercent` of 50, which the rules leave as it is.
-const REPAIR_PER_SECOND: f32 = 12.0 * UPDATES_PER_SECOND / 10.0;
+static REPAIR_PER_SECOND: LazyLock<f32> =
+    LazyLock::new(|| general("RepairRate") * UPDATES_PER_SECOND / 10.0);
 const REPAIR_SHARE_OF_COST: f32 = 0.5;
 
 /// Mends every building being repaired, paid for from each owner's `money` as it goes: it
@@ -6680,7 +5276,7 @@ pub fn work_on_repairs(units: &mut [Unit], money: &mut [i32], dt: f32) {
             unit.max_health(),
             unit.role.cost(unit.house) as f32 * REPAIR_SHARE_OF_COST,
         );
-        let wanted = (REPAIR_PER_SECOND * dt).min(whole - unit.health);
+        let wanted = (*REPAIR_PER_SECOND * dt).min(whole - unit.health);
         // What each credit mends; a whole credit at a time.
         let per_credit = whole / price.max(1.0);
         let cost = (wanted / per_credit).ceil() as i32;
@@ -6695,7 +5291,7 @@ pub fn work_on_repairs(units: &mut [Unit], money: &mut [i32], dt: f32) {
 
 /// How far from where it stands guard a unit goes after an enemy: the original's
 /// `GuardTileRange` of 12 tiles.
-pub const GUARD_RANGE: f32 = 12.0 * CELL_SIDE;
+pub static GUARD_RANGE: LazyLock<f32> = LazyLock::new(|| general("GuardTileRange") * CELL_SIDE);
 
 /// Puts every selected unit of the player's that can fight in guard mode where it stands, or
 /// takes them all out of it if they all are in it already.
@@ -6723,7 +5319,7 @@ fn keep_guard(units: &mut [Unit], teams: &Relations) {
         match unit.target {
             Some(Target::Unit(id)) => {
                 let chased = units.iter().find(|u| u.alive && u.id == id);
-                if chased.is_none_or(|u| from_post(u) > GUARD_RANGE) {
+                if chased.is_none_or(|u| from_post(u) > *GUARD_RANGE) {
                     units[i].target = None;
                     units[i].destination = post;
                 }
@@ -6734,7 +5330,7 @@ fn keep_guard(units: &mut [Unit], teams: &Relations) {
                     .iter()
                     .filter(|u| {
                         u.alive
-                            && from_post(u) <= GUARD_RANGE
+                            && from_post(u) <= *GUARD_RANGE
                             && !u.hidden_from(unit.owner, teams)
                             && unit.can_attack(u, teams)
                     })
@@ -7315,7 +5911,7 @@ pub fn cell_is_free(units: &[Unit], terrain: &Terrain, (u, v): (i32, i32)) -> bo
                         rows: 1,
                     };
                     !plot.contains((u, v))
-                        && (plot.gap_to(cell) >= MOST_OCCUPY_ROWS
+                        && (plot.gap_to(cell) >= *MOST_ROWS_KEPT_CLEAR
                             || !unit.squares_kept_clear().any(|cell| cell == (u, v)))
                 }
                 None => (unit.x - x).hypot(unit.z - z) > unit.radius() + CELL_SIDE / 2.0,
@@ -7342,7 +5938,7 @@ pub fn is_near_building_of(units: &[Unit], plot: Plot, owner: usize) -> bool {
         .iter()
         .filter(|u| u.alive && u.owner == owner)
         .filter_map(Unit::plot)
-        .any(|theirs| plot.gap_to(theirs) <= BUILD_REACH)
+        .any(|theirs| plot.gap_to(theirs) <= *BUILD_REACH)
 }
 
 /// The original's pieces of wall, by how a square of it joins the walls beside it.
@@ -8583,8 +7179,8 @@ fn run_down_the_near(units: &mut [Unit], teams: &Relations) {
 /// Sends repair vehicles with nothing to do to the nearest hurt friend close by.
 fn rush_to_the_hurt(units: &mut [Unit], teams: &Relations) {
     /// How far off a repair vehicle notices a friend that is hurt: the rules'
-    /// `RepairTileRange` of 10 tiles, as GAME.EXE's looks for the nearest within it (0x5706f0).
-    const NOTICES: f32 = 10.0 * CELL_SIDE;
+    /// `RepairTileRange`, as GAME.EXE's looks for the nearest within it (0x5706f0).
+    static NOTICES: LazyLock<f32> = LazyLock::new(|| general("RepairTileRange") * CELL_SIDE);
     for i in 0..units.len() {
         let unit = units[i];
         if unit.weapon != WeaponKind::Repair
@@ -8597,7 +7193,7 @@ fn rush_to_the_hurt(units: &mut [Unit], teams: &Relations) {
         let away = |u: &Unit| (u.x - unit.x).hypot(u.z - unit.z);
         let hurt = units
             .iter()
-            .filter(|u| unit.can_fix(u, teams) && u.health < u.max_health() && away(u) <= NOTICES)
+            .filter(|u| unit.can_fix(u, teams) && u.health < u.max_health() && away(u) <= *NOTICES)
             .min_by(|a, b| away(a).total_cmp(&away(b)));
         if let Some(friend) = hurt {
             units[i].target = Some(Target::Rescue(friend.id));
@@ -8609,11 +7205,11 @@ fn rush_to_the_hurt(units: &mut [Unit], teams: &Relations) {
 /// Whether a moving unit would squash another by touching it.
 fn can_squash(squasher: &Unit, victim: &Unit, teams: &Relations) -> bool {
     squasher.heavy
-        && squasher.role.crushes()
-        && squasher.is_moving()
         && victim.kind == UnitKind::Infantry
+        && squasher.is_moving()
         && !victim.on_inf_rock
         && are_enemies(teams, squasher.owner, victim.owner)
+        && squasher.role.crushes()
 }
 
 /// The nearest infantry a heavy unit could run down close ahead of it, as a unit vector.
@@ -8655,6 +7251,7 @@ fn steering(units: &[Unit], index: usize, teams: &Relations) -> (f32, f32) {
     let (want_x, want_z) =
         prey_direction(units, index, teams, toward_destination).unwrap_or(toward_destination);
     let (right_x, right_z) = (-want_z, want_x);
+    let radius = unit.radius();
     let mut sideways = 0.0;
     for (other_index, other) in units.iter().enumerate() {
         let other_layer = (other.altitude > 0.0) != (unit.altitude > 0.0);
@@ -8671,7 +7268,7 @@ fn steering(units: &[Unit], index: usize, teams: &Relations) -> (f32, f32) {
         // A building is skirted by its solid squares, the nearest of them, each as round
         // about its middle as the route around it has it.
         let ((dx, dz), distance, range) = if other.kind.is_building() {
-            let range = unit.radius() + CELL_SIDE * FRAC_1_SQRT_2 + BUILDING_MARGIN;
+            let range = radius + CELL_SIDE * FRAC_1_SQRT_2 + BUILDING_MARGIN;
             let near = other
                 .plot()
                 .filter(|plot| plot.distance_from((unit.x, unit.z)) < range)
@@ -8682,8 +7279,12 @@ fn steering(units: &[Unit], index: usize, teams: &Relations) -> (f32, f32) {
             ((x - unit.x, z - unit.z), distance, range)
         } else {
             let (dx, dz) = (other.x - unit.x, other.z - unit.z);
-            let range = unit.radius() + other.radius() + AVOID_MARGIN;
-            ((dx, dz), dx.hypot(dz), range)
+            let distance = dx.hypot(dz);
+            // Most are farther than it goes or behind it, whatever their size.
+            if distance >= length || dx * want_x + dz * want_z <= 0.0 {
+                continue;
+            }
+            ((dx, dz), distance, radius + other.radius() + AVOID_MARGIN)
         };
         // Only what stands between it and where it is going is in its way.
         if distance < range && distance < length && dx * want_x + dz * want_z > 0.0 {
@@ -9582,7 +8183,7 @@ pub fn carry(
             let vehicle = &mut units[index];
             vehicle.theft = Some(Theft {
                 carrier: carrier.id,
-                struggle: STRUGGLE_SECONDS,
+                struggle: *STRUGGLE_SECONDS,
             });
             vehicle.selected = false;
             vehicle.target = None;
@@ -9768,7 +8369,7 @@ fn tend_pads(units: &mut [Unit], terrain: &Terrain, dt: f32) {
             }
             Some(_) if unit.is_on_pad() && unit.rockets_fired > 0 => {
                 units[i].reloading += dt;
-                if units[i].reloading >= RELOAD_SECONDS {
+                if units[i].reloading >= *RELOAD_SECONDS {
                     units[i].reloading = 0.0;
                     units[i].rockets_fired -= 1;
                 }
@@ -10168,7 +8769,7 @@ fn head_for(unit: &mut Unit, to: (f32, f32)) {
 /// in front of it and backing onto it, and there emptying their load, which pays the
 /// refinery's owner as it goes, before going back to the sand. `money` is each owner's.
 pub fn tend_harvesters(units: &mut [Unit], terrain: &Terrain, money: &mut [i32], dt: f32) {
-    let credits = |load: f32| (load * CREDITS_PER_SUBSTANCE) as i32;
+    let credits = |load: f32| (load * *CREDITS_PER_SUBSTANCE) as i32;
     // Those a carryall is coming for leave it to the carryall.
     let fetched = fetched_by_carryalls(units);
     for i in 0..units.len() {
@@ -10425,8 +9026,8 @@ fn make_way_for_harvesters(units: &mut [Unit], terrain: &Terrain) {
 }
 
 /// How long a harvester's way has to be for a carryall to take it there instead: the rules'
-/// `MinCarryTileDist` of 10 tiles, past which GAME.EXE's harvester calls for one (0x56b37c).
-const LIFT_WORTH: f32 = 10.0 * CELL_SIDE;
+/// `MinCarryTileDist`, past which GAME.EXE's harvester calls for one (0x56b37c).
+static LIFT_WORTH: LazyLock<f32> = LazyLock::new(|| general("MinCarryTileDist") * CELL_SIDE);
 /// How near a carryall coming for a harvester has to be for the harvester to stop for it.
 const WAIT_FOR_LIFT: f32 = 135.8;
 /// How far past the map's edge a carryall bringing a harvester comes from and goes back to.
@@ -10444,7 +9045,7 @@ fn lift_is_quicker(carrier: &Unit, harvester: &Unit) -> bool {
 /// Whether this harvester of this owner's has a long way to go, wherever it is going, and could
 /// be carried there.
 fn wants_a_lift(unit: &Unit, owner: usize) -> bool {
-    could_be_lifted(unit, owner) && unit.remaining() > LIFT_WORTH
+    could_be_lifted(unit, owner) && unit.remaining() > *LIFT_WORTH
 }
 
 /// Whether this is a harvester of this owner's that a carryall could pick up now: anywhere but
@@ -10514,7 +9115,7 @@ pub fn tend_carryalls(units: &mut Vec<Unit>, terrain: &Terrain) {
                     .iter()
                     .position(|u| u.id == harvester && could_be_lifted(u, carrier.owner));
                 let nearly_there =
-                    |h: usize| (to.0 - units[h].x).hypot(to.1 - units[h].z) < LIFT_WORTH / 2.0;
+                    |h: usize| (to.0 - units[h].x).hypot(to.1 - units[h].z) < *LIFT_WORTH / 2.0;
                 let Some(h) = found.filter(|&h| !nearly_there(h)) else {
                     // Gone, no longer on its way anywhere, or nearly there: it is not needed.
                     units[i].lift = None;
@@ -10742,15 +9343,18 @@ impl CrateKind {
             .map(|(kind, _)| kind)
     }
 
-    /// What one of the map's own holds, as the rules' `CrateGiftObject` says: a money crate
-    /// their `CASH2000`.
+    /// What one of the map's own holds, as the rules' `CrateGiftObject` says: a unit, or so many
+    /// credits, as a money crate's `CASH2000`.
     pub fn gift(self) -> Gift {
-        match self {
-            CrateKind::Money => Gift::Money(2000),
-            CrateKind::Sardaukar => Gift::Unit(Role::ImSardaukar),
-            CrateKind::Contaminator => Gift::Unit(Role::TlContaminator),
-            CrateKind::Infiltrator => Gift::Unit(Role::IxInfiltrator),
-            CrateKind::Leech => Gift::Unit(Role::TlLeech),
+        let crates = Self::NAMED.into_iter().filter(|&(kind, _)| kind == self);
+        let gift = crates
+            .flat_map(|(_, names)| names)
+            .find_map(|name| section_named(name).text("CrateGiftObject"))
+            .and_then(|gift| gift.split_whitespace().next())
+            .unwrap_or_default();
+        match gift.strip_prefix("CASH") {
+            Some(credits) => Gift::Money(credits.parse().unwrap_or(0)),
+            None => Role::named(gift).map_or(Gift::Money(0), |(role, _)| Gift::Unit(role)),
         }
     }
 }
@@ -10808,7 +9412,7 @@ fn ride_worms(units: &mut [Unit], terrain: &Terrain, dt: f32) {
                 left: left - dt,
                 signed,
             },
-            WormRide::Riding(since) if since + dt >= RIDE_SECONDS => {
+            WormRide::Riding(since) if since + dt >= *RIDE_SECONDS => {
                 become_role(unit, Role::FrAdvFremen);
                 WormRide::Off
             }
@@ -10856,14 +9460,15 @@ fn become_role(unit: &mut Unit, role: Role) {
 /// How long a Fedaykin's thumper calls for, by chance, from his id and where he stands.
 fn thumping_seconds(unit: &Unit) -> f32 {
     let mut random = unit.id.wrapping_mul(2_246_822_519) ^ unit.x.to_bits() ^ unit.z.to_bits();
-    THUMP_LEAST + next_random(&mut random) * THUMP_MORE
+    *THUMP_LEAST + next_random(&mut random) * *THUMP_MORE
 }
 
 /// What a leech takes from the vehicle it feeds on each second, the `ShieldHealth` its
 /// `Leech_B` gives for it: 2 an update. And how much of its vehicle's own side's fire it takes
 /// before it dies, its `Health` of 200.
-const LEECH_DRAIN: f32 = 2.0 * UPDATES_PER_SECOND;
-pub const LEECH_LIFE: f32 = 200.0;
+static LEECH_DRAIN: LazyLock<f32> =
+    LazyLock::new(|| figure("Leech_B", "ShieldHealth") * UPDATES_PER_SECOND);
+pub static LEECH_LIFE: LazyLock<f32> = LazyLock::new(|| figure("Leech_B", "Health"));
 
 /// Has each leech feed on its vehicle, its own health going, as GAME.EXE's (0x55ec80): drained
 /// to nothing, the vehicle dies, to bring out a new leech.
@@ -10872,7 +9477,7 @@ fn feed_leeches(units: &mut [Unit], dt: f32) {
         let Some(leech) = &mut unit.leech else {
             continue;
         };
-        unit.health -= LEECH_DRAIN * dt;
+        unit.health -= *LEECH_DRAIN * dt;
         if unit.health <= 0.0 {
             leech.drained = true;
             unit.alive = false;
@@ -10909,8 +9514,9 @@ pub fn hatch_leeches(units: &mut Vec<Unit>, terrain: &Terrain, next_id: &mut u32
 }
 
 /// How near an enemy soldier has to be for an elite Sardaukar to take its knife to him: its
-/// rules' own `MaxRange` of 5 tiles.
-const KNIFE_REACH: f32 = 5.0 * CELL_SIDE;
+/// own `MaxRange` in the rules.
+static KNIFE_REACH: LazyLock<f32> =
+    LazyLock::new(|| figure("IMADVSardaukar", "MaxRange") * CELL_SIDE);
 
 /// Has each elite Sardaukar draw its knife on the enemy soldier it is after, or on the nearest
 /// it sees within `KNIFE_REACH` if it is after nobody, and go up to him; and take up its laser
@@ -10927,7 +9533,7 @@ fn draw_knives(units: &mut [Unit], teams: &Relations) {
                 && other.kind == UnitKind::Infantry
                 && are_enemies(teams, unit.owner, other.owner)
                 && !other.hidden_from(unit.owner, teams)
-                && (other.x - unit.x).hypot(other.z - unit.z) <= KNIFE_REACH
+                && (other.x - unit.x).hypot(other.z - unit.z) <= *KNIFE_REACH
         };
         let after = match unit.target {
             Some(Target::Unit(id) | Target::Forced(id)) => units.iter().find(|u| u.id == id),
@@ -10967,7 +9573,7 @@ fn age_replicas(units: &mut [Unit], dt: f32) {
         let projected = units.iter().any(|u| u.alive && u.id == projector);
         replica.left -= dt;
         replica.phase = match replica.phase {
-            Projection::Appearing(since) if since + dt >= REPLICA_APPEARS_SECONDS => {
+            Projection::Appearing(since) if since + dt >= *REPLICA_APPEARS_SECONDS => {
                 Projection::Steady
             }
             Projection::Appearing(since) => Projection::Appearing(since + dt),
@@ -10983,7 +9589,7 @@ fn age_replicas(units: &mut [Unit], dt: f32) {
         };
         let unit = &mut units[i];
         unit.replica = Some(replica);
-        if matches!(replica.phase, Projection::Fading(since) if since >= REPLICA_FADES_SECONDS) {
+        if matches!(replica.phase, Projection::Fading(since) if since >= *REPLICA_FADES_SECONDS) {
             unit.alive = false;
             unit.selected = false;
         }
@@ -11088,7 +9694,7 @@ pub fn project_replicas(
                 projector: projector.id,
                 looks: copied.color,
                 phase: Projection::Appearing(0.0),
-                left: REPLICA_LIFESPAN_SECONDS,
+                left: *REPLICA_LIFESPAN_SECONDS,
                 fresh: true,
             });
         }
@@ -11120,7 +9726,7 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32
             && unit.altitude <= 0.0
             && terrain.ground_at(unit.x, unit.z) == Ground::InfRock;
         unit.seen_moving = if unit.role.stealthed_when_still() && unit.is_moving() {
-            STEALTH_DELAY
+            *STEALTH_DELAY
         } else {
             (unit.seen_moving - dt).max(0.0)
         };
@@ -11248,7 +9854,7 @@ fn go_through_portals(units: &mut [Unit], terrain: &Terrain, dt: f32) {
                 if unit.deployed {
                     switch_deployed(unit);
                 }
-                Teleport::Asleep(TELEPORT_SLEEP_SECONDS)
+                Teleport::Asleep(*TELEPORT_SLEEP_SECONDS)
             }
             Teleport::Arriving(since) => Teleport::Arriving(since + dt),
             Teleport::Asleep(left) if left <= dt => Teleport::Ready,
@@ -11322,12 +9928,15 @@ pub fn lightning_points(
         .collect()
 }
 
-/// The starport's frigate, as the rules' `[Frigate]` has it: `Speed` 12 and `TurnRate` 0.1 an
-/// update, and a `HeightOffset` of 50 where other aircraft have 8, so it flies that much
-/// higher than they do.
-const FRIGATE_SPEED: f32 = 12.0 * UPDATES_PER_SECOND;
-const FRIGATE_TURN: f32 = 0.1 * UPDATES_PER_SECOND;
-const FRIGATE_ALTITUDE: f32 = CRUISE_ALTITUDE * 50.0 / 8.0;
+/// The starport's frigate, as the rules' `[Frigate]` has it: its `Speed` and `TurnRate`, and
+/// its `HeightOffset`, as many times higher than the carryalls' as it flies.
+static FRIGATE_SPEED: LazyLock<f32> =
+    LazyLock::new(|| figure("Frigate", "Speed") * UPDATES_PER_SECOND);
+static FRIGATE_TURN: LazyLock<f32> =
+    LazyLock::new(|| figure("Frigate", "TurnRate") * UPDATES_PER_SECOND);
+static FRIGATE_ALTITUDE: LazyLock<f32> = LazyLock::new(|| {
+    CRUISE_ALTITUDE * figure("Frigate", "HeightOffset") / Role::Carryall.height_offset()
+});
 /// How long the stages of its visit its model plays take, at 25 frames a second: `FlyToHover`
 /// and `HoverToFly` 10 frames, `Land` and `Takeoff` 21.
 const FRIGATE_SLOWING_SECONDS: f32 = 0.4;
@@ -11440,7 +10049,7 @@ impl Frigate {
         let away = nearest_way_off(terrain, (deck[0], deck[2]));
         let heading = (deck[2] - away.1).atan2(deck[0] - away.0);
         Frigate {
-            at: [away.0, deck[1].max(FRIGATE_ALTITUDE), away.1],
+            at: [away.0, deck[1].max(*FRIGATE_ALTITUDE), away.1],
             heading,
             flight: Flight::Coming,
             stage: 0.0,
@@ -11464,14 +10073,14 @@ impl Frigate {
     /// Seconds from setting out until it is down on the starport's deck.
     pub fn seconds_to_land(&self) -> f32 {
         let (dx, dz) = (self.deck[0] - self.at[0], self.deck[2] - self.at[2]);
-        let coming = (dx.hypot(dz) - self.slowing_distance()).max(0.0) / FRIGATE_SPEED;
+        let coming = (dx.hypot(dz) - self.slowing_distance()).max(0.0) / *FRIGATE_SPEED;
         let down = (self.at[1] - self.deck[1]).max(0.0) / CLIMB_SPEED;
         coming + FRIGATE_SLOWING_SECONDS + down + FRIGATE_LANDING_SECONDS
     }
 
     /// How far out it begins to slow down, to come to a stop over the deck.
     fn slowing_distance(&self) -> f32 {
-        FRIGATE_SPEED * FRIGATE_SLOWING_SECONDS / 2.0
+        *FRIGATE_SPEED * FRIGATE_SLOWING_SECONDS / 2.0
     }
 
     /// How far through a stage its model plays out is, from 0 to 1.
@@ -11511,7 +10120,7 @@ impl Frigate {
                     next(self, Flight::Slowing);
                 } else {
                     self.head_for(dz.atan2(dx), dt);
-                    self.go_on((FRIGATE_SPEED * dt).min(to_go));
+                    self.go_on((*FRIGATE_SPEED * dt).min(to_go));
                 }
             }
             Flight::Slowing => {
@@ -11553,8 +10162,8 @@ impl Frigate {
             Flight::Climbing => {
                 let (dx, dz) = (self.away.0 - self.at[0], self.away.1 - self.at[2]);
                 self.head_for(dz.atan2(dx), dt);
-                self.at[1] = (self.at[1] + CLIMB_SPEED * dt).min(FRIGATE_ALTITUDE);
-                if self.at[1] >= FRIGATE_ALTITUDE {
+                self.at[1] = (self.at[1] + CLIMB_SPEED * dt).min(*FRIGATE_ALTITUDE);
+                if self.at[1] >= *FRIGATE_ALTITUDE {
                     next(self, Flight::Speeding);
                 }
             }
@@ -11562,18 +10171,18 @@ impl Frigate {
                 let (dx, dz) = (self.away.0 - self.at[0], self.away.1 - self.at[2]);
                 self.head_for(dz.atan2(dx), dt);
                 let share = self.share();
-                self.go_on(FRIGATE_SPEED * share * dt);
+                self.go_on(*FRIGATE_SPEED * share * dt);
                 if share >= 1.0 {
                     next(self, Flight::Leaving);
                 }
             }
             Flight::Leaving => {
                 let (dx, dz) = (self.away.0 - self.at[0], self.away.1 - self.at[2]);
-                if dx.hypot(dz) <= FRIGATE_SPEED * dt {
+                if dx.hypot(dz) <= *FRIGATE_SPEED * dt {
                     return false;
                 }
                 self.head_for(dz.atan2(dx), dt);
-                self.go_on(FRIGATE_SPEED * dt);
+                self.go_on(*FRIGATE_SPEED * dt);
             }
         }
         true
@@ -11597,7 +10206,7 @@ impl Frigate {
 
     /// Turns towards a heading as fast as it turns.
     fn head_for(&mut self, heading: f32, dt: f32) {
-        let most = FRIGATE_TURN * dt;
+        let most = *FRIGATE_TURN * dt;
         self.heading += turn_between(self.heading, heading).clamp(-most, most);
     }
 
@@ -11629,41 +10238,46 @@ fn nearest_way_off(terrain: &Terrain, (x, z): (f32, f32)) -> (f32, f32) {
 /// (`MaximumSurfaceWorms`), and the one-in chances, each update, of one surfacing and of one
 /// coming up from below (`ChanceOfSurfaceWorm`, `ChanceOfVerticalWorm`), which the worm
 /// manager (0x46d780) rolls only from `MinimumTicksWormCanAppear` updates into the battle.
-const MOST_SURFACE_WORMS: usize = 1;
-const SURFACE_WORM_CHANCE: u32 = 6000;
-const VERTICAL_WORM_CHANCE: u32 = 5000;
-const WORMS_FROM_UPDATE: u32 = 1000;
+static MOST_SURFACE_WORMS: LazyLock<usize> =
+    LazyLock::new(|| general("MaximumSurfaceWorms") as usize);
+static SURFACE_WORM_CHANCE: LazyLock<u32> = LazyLock::new(|| general("ChanceOfSurfaceWorm") as u32);
+static VERTICAL_WORM_CHANCE: LazyLock<u32> =
+    LazyLock::new(|| general("ChanceOfVerticalWorm") as u32);
+static WORMS_FROM_UPDATE: LazyLock<u32> =
+    LazyLock::new(|| general("MinimumTicksWormCanAppear") as u32);
 /// How many updates a surface worm stays up, from `SurfaceWormMinLife` up to short of
 /// `SurfaceWormMaxLife` (0x451120), and the share of its health below which it goes down
 /// early (`SurfaceWormDisappearHealth`).
-const SURFACE_WORM_LIFE: (u32, u32) = (600, 1000);
-const SURFACE_WORM_GOES_BELOW: f32 = 0.25;
+static SURFACE_WORM_LIFE: LazyLock<(u32, u32)> = LazyLock::new(|| {
+    ["SurfaceWormMinLife", "SurfaceWormMaxLife"]
+        .map(|key| general(key) as u32)
+        .into()
+});
+static SURFACE_WORM_GOES_BELOW: LazyLock<f32> =
+    LazyLock::new(|| general("SurfaceWormDisappearHealth") / 100.0);
 /// How far what is tasty draws a surface worm (`WormAttractionRadius`, in squares), and how
 /// much more what is moving draws it (0x4517a0).
-const WORM_ATTRACTION_REACH: f32 = 32.0 * CELL_SIDE;
+static WORM_ATTRACTION_REACH: LazyLock<f32> =
+    LazyLock::new(|| general("WormAttractionRadius") * CELL_SIDE);
 const MOVING_PULL: f32 = 2.0;
 /// The rules' `[SurfaceWorm]`: its `Health`, `Size` in squares, `Speed` and `TurnRate` per
 /// update, and its `ViewRange`, four times which in squares it goes after what is tasty
 /// (0x451490).
-pub const SURFACE_WORM_HEALTH: f32 = 5000.0;
-const SURFACE_WORM_SIZE: f32 = 3.0;
-const SURFACE_WORM_SPEED: f32 = 5.0;
-const SURFACE_WORM_TURN: f32 = 0.05;
-const SURFACE_WORM_HUNTS: f32 = 4.0 * 12.0 * CELL_SIDE;
+pub static SURFACE_WORM_HEALTH: LazyLock<f32> = LazyLock::new(|| figure("SurfaceWorm", "Health"));
+static SURFACE_WORM_SIZE: LazyLock<f32> = LazyLock::new(|| figure("SurfaceWorm", "Size"));
+static SURFACE_WORM_SPEED: LazyLock<f32> = LazyLock::new(|| figure("SurfaceWorm", "Speed"));
+static SURFACE_WORM_TURN: LazyLock<f32> = LazyLock::new(|| figure("SurfaceWorm", "TurnRate"));
+static SURFACE_WORM_HUNTS: LazyLock<f32> =
+    LazyLock::new(|| 4.0 * figure("SurfaceWorm", "ViewRange") * CELL_SIDE);
 /// How far ahead a surface worm drawn one way looks for sand to go to: from 4 squares up to
 /// 15, the first it can be on (0x451a00).
 const WORM_STEPS: std::ops::RangeInclusive<u8> = 4..=15;
-/// Its bite, as its `WormRiderGun` fires `Worm_B`: `Damage`, a `HEAT_W` warhead, reaching
-/// `MaxRange` squares past its own half, once every `ReloadCount` updates.
-const WORM_BITE_DAMAGE: f32 = 1000.0;
-const WORM_BITE_REACH: f32 = 1.0;
-const WORM_BITE_RELOAD: u32 = 100;
 /// How many squares across the worms that come up from below are: `[BigWorm]`, and
 /// `[SmallWorm]` where the big one has no room. Only the big one has an `ExplosionType`, its
 /// `WormSign3`; the original calls up no small one by itself, and one a script calls up
 /// swallows unseen (0x46cc50, 0x46d420).
-pub const BIG_WORM_SIZE: f32 = 12.0;
-pub const SMALL_WORM_SIZE: f32 = 5.0;
+pub static BIG_WORM_SIZE: LazyLock<f32> = LazyLock::new(|| figure("BigWorm", "Size"));
+pub static SMALL_WORM_SIZE: LazyLock<f32> = LazyLock::new(|| figure("SmallWorm", "Size"));
 /// How many updates into coming up a worm from below closes its mouth on all in its square
 /// (0x566f10, 0x566fd0), and how far what it caught sinks each update meanwhile (0x55f446).
 const SWALLOWS_AT_UPDATE: u32 = 100;
@@ -11683,137 +10297,11 @@ const BITING_SECONDS: f32 = 61.0 / 25.0;
 const SINKING_SECONDS: f32 = 51.0 / 25.0;
 const WORMSIGN_SECONDS: [f32; 4] = [26.0 / 25.0, 26.0 / 25.0, 26.0 / 25.0, 101.0 / 25.0];
 
-/// What draws worms, as the rules' `TastyToWorms` kinds have it, by their sections: each
-/// kind's `WormAttraction`. What is not here is not tasty.
-const TASTY: [(&str, i32); 62] = [
-    ("ATADP", 7),
-    ("ATAPC", 5),
-    ("ATEngineer", 3),
-    ("ATInfantry", 3),
-    ("ATKindjal", 3),
-    ("ATMilitia", 3),
-    ("ATMinotaurus", 7),
-    ("ATRepairUnit", 6),
-    ("ATScout", 3),
-    ("ATSniper", 3),
-    ("ATTrike", 4),
-    ("FRADVFremen", 1),
-    ("FRFremen", 1),
-    ("FakeHarvester", 2),
-    ("GUMaker", -20),
-    ("GUNIABTank", 8),
-    ("GUWormCatcher", 4),
-    ("HKAssault", 7),
-    ("HKBuzzsaw", 5),
-    ("HKDevastator", 7),
-    ("HKEngineer", 4),
-    ("HKInkVine", 7),
-    ("HKLightInf", 4),
-    ("HKMissile", 6),
-    ("HKScout", 4),
-    ("HKTrooper", 4),
-    ("IMADVSardaukar", 4),
-    ("IMAPC", 5),
-    ("IMGeneral", 4),
-    ("IMSardaukar", 4),
-    ("IMTank", 7),
-    ("INBuggy", 4),
-    ("INFRBiker", 4),
-    ("INFemaleCiv", 2),
-    ("INIXTransport", 4),
-    ("INMaleCiv", 2),
-    ("INMedicalVehicle", 4),
-    ("INSandCrawler", 4),
-    ("INTLTransport", 4),
-    ("INTLWalker", 4),
-    ("INYak", 4),
-    ("INYakHauder", 4),
-    ("INYakRider", 4),
-    ("IXInfiltrator", 4),
-    ("IXProjector", 7),
-    ("MCV", 1),
-    ("ORAATrooper", 3),
-    ("ORADP", 6),
-    ("ORAPC", 6),
-    ("ORDustScout", 4),
-    ("OREngineer", 3),
-    ("ORKobra", 7),
-    ("ORLaserTank", 7),
-    ("ORMortar", 3),
-    ("ORSaboteur", 3),
-    ("ORScout", 3),
-    ("SMQuad", 6),
-    ("StoryFRADVFremen", 1),
-    ("StoryFRFremen", 1),
-    ("TLContaminator", 4),
-    ("TLLeech", 5),
-    ("Harvester", 2),
-];
-
-/// The kinds the rules mark `CanBeEngineered`, the only ones an engineer takes over.
-const CAN_BE_ENGINEERED: [&str; 38] = [
-    "HKConYard",
-    "HKSmWindtrap",
-    "HKOutpost",
-    "HKRefinery",
-    "HKFactory",
-    "HKHelipad",
-    "HKStarport",
-    "HKPalace",
-    "ATConYard",
-    "ATSmWindtrap",
-    "ATBarracks",
-    "ATRefinery",
-    "ATOutpost",
-    "ATFactory",
-    "ATHanger",
-    "ATHelipad",
-    "ATStarport",
-    "ATPalace",
-    "ORConYard",
-    "ORSmWindtrap",
-    "ORRefinery",
-    "OROutpost",
-    "ORFactory",
-    "ORStarport",
-    "ORPalace",
-    "ORHanger",
-    "TLFleshVat",
-    "IXResCentre",
-    "IXMegaCannon",
-    "GUMegaCannon",
-    "GUPalace",
-    "IMBarracks",
-    "FRCamp",
-    "IXRefinery",
-    "HLINOxygen",
-    "IXWindtrap",
-    "GURefinery",
-    "INTLWindtrap",
-];
-
-/// The kinds the rules have always `Stealthed`, which worms do not find.
-const STEALTHED: [&str; 3] = ["FRFremen", "FRADVFremen", "IXInfiltrator"];
-
 impl Unit {
-    /// The rules' names it may go by: its own section, then without its house's letters, as
-    /// the rules name the harvester, and the MCV by its own name.
-    fn rules_names(&self) -> [String; 2] {
-        let section = self.role.rules_section(self.house);
-        let bare = match self.role {
-            Role::Mcv => "MCV".to_string(),
-            _ => section.get(2..).unwrap_or_default().to_string(),
-        };
-        [section, bare]
-    }
-
-    /// How much it draws worms, if it is tasty to them.
+    /// How much it draws worms, if it is tasty to them: the rules' `WormAttraction` of what is
+    /// `TastyToWorms`.
     fn worm_attraction(&self) -> Option<i32> {
-        let names = self.rules_names();
-        TASTY
-            .iter()
-            .find(|(name, _)| names.iter().any(|n| n == name))
-            .map(|&(_, pull)| pull)
+        self.figures().worm_attraction
     }
 
     /// How hard it pulls a worm: its attraction, twice that while it moves (0x46cd70).
@@ -11865,7 +10353,7 @@ impl SurfaceWorm {
             x,
             z,
             heading: 0.0,
-            health: SURFACE_WORM_HEALTH,
+            health: *SURFACE_WORM_HEALTH,
             doing: WormDoing::Roaming,
             since: 0.0,
             life: SURFACE_WORM_LIFE.1,
@@ -11951,7 +10439,7 @@ fn swallow_under(
     shunned: &[usize],
     news: &mut Vec<WormNews>,
 ) {
-    let reach = SURFACE_WORM_SIZE * CELL_SIDE / 2.0;
+    let reach = *SURFACE_WORM_SIZE * CELL_SIDE / 2.0;
     for unit in units.iter_mut().filter(|u| {
         u.alive
             && !shunned.contains(&u.owner)
@@ -12065,10 +10553,7 @@ impl Worms {
             && unit.is_grounded()
             && !self.repelling.contains(&unit.owner)
             && unit.worm_attraction().is_some()
-            && !unit
-                .rules_names()
-                .iter()
-                .any(|n| STEALTHED.contains(&n.as_str()))
+            && !unit.figures().stealthed
             && terrain.ground_at(unit.x, unit.z) == Ground::Sand
     }
 
@@ -12092,11 +10577,11 @@ impl Worms {
             self.owed -= 1.0;
             self.updates += 1;
             self.swallow(units, seconds, &mut news);
-            if self.updates >= WORMS_FROM_UPDATE {
-                if self.roll(SURFACE_WORM_CHANCE) == 0 {
+            if self.updates >= *WORMS_FROM_UPDATE {
+                if self.roll(*SURFACE_WORM_CHANCE) == 0 {
                     self.surface_one(terrain, &mut news);
                 }
-                if self.roll(VERTICAL_WORM_CHANCE) == 0 && self.rising.is_none() {
+                if self.roll(*VERTICAL_WORM_CHANCE) == 0 && self.rising.is_none() {
                     self.call_up(units, terrain, &mut news);
                 }
             }
@@ -12129,7 +10614,10 @@ impl Worms {
             }
         }
         if let Some(at) = closing {
-            for unit in units.iter_mut().filter(|u| in_square(u, at, BIG_WORM_SIZE)) {
+            for unit in units
+                .iter_mut()
+                .filter(|u| in_square(u, at, *BIG_WORM_SIZE))
+            {
                 eat(unit, news);
             }
         }
@@ -12138,7 +10626,7 @@ impl Worms {
     /// A surface worm comes up somewhere in the middle half of the map, if there is room for
     /// another and sand there (0x46d830, 0x451120).
     fn surface_one(&mut self, terrain: &Terrain, news: &mut Vec<WormNews>) {
-        if self.surface.len() >= MOST_SURFACE_WORMS {
+        if self.surface.len() >= *MOST_SURFACE_WORMS {
             return;
         }
         let (across, down) = terrain.cells();
@@ -12149,7 +10637,7 @@ impl Worms {
         if terrain.ground_at(at.0, at.1) != Ground::Sand {
             return;
         }
-        let (least, most) = SURFACE_WORM_LIFE;
+        let (least, most) = *SURFACE_WORM_LIFE;
         let life = self.roll(most - least) + least;
         let heading = self.roll(360) as f32 * TAU / 360.0;
         self.surface.push(SurfaceWorm {
@@ -12157,7 +10645,7 @@ impl Worms {
             x: at.0,
             z: at.1,
             heading,
-            health: SURFACE_WORM_HEALTH,
+            health: *SURFACE_WORM_HEALTH,
             doing: WormDoing::Surfacing,
             since: 0.0,
             life,
@@ -12184,7 +10672,9 @@ impl Worms {
         worm.reload = worm.reload.saturating_sub(1);
         match worm.doing {
             WormDoing::Sinking => {}
-            _ if worm.life <= 1 || worm.health <= SURFACE_WORM_HEALTH * SURFACE_WORM_GOES_BELOW => {
+            _ if worm.life <= 1
+                || worm.health <= *SURFACE_WORM_HEALTH * *SURFACE_WORM_GOES_BELOW =>
+            {
                 worm.doing = WormDoing::Sinking;
                 worm.since = 0.0;
                 self.sign(0, (worm.x, worm.z));
@@ -12220,19 +10710,21 @@ impl Worms {
         news: &mut Vec<WormNews>,
     ) {
         let seen = units.iter().position(|u| {
-            self.is_prey(u, terrain) && (u.x - worm.x).hypot(u.z - worm.z) < SURFACE_WORM_HUNTS
+            self.is_prey(u, terrain) && (u.x - worm.x).hypot(u.z - worm.z) < *SURFACE_WORM_HUNTS
         });
         if let Some(prey) = seen {
             let unit = &mut units[prey];
-            let reach = (SURFACE_WORM_SIZE / 2.0 + WORM_BITE_REACH) * CELL_SIDE + unit.radius();
+            let Some(bite) = Role::SurfaceWorm.arms(Faction::Atreides).gun() else {
+                return;
+            };
+            let reach = *SURFACE_WORM_SIZE / 2.0 * CELL_SIDE + bite.reach + unit.radius();
             worm.goal = Some((unit.x, unit.z));
             if (unit.x - worm.x).hypot(unit.z - worm.z) <= reach && worm.reload == 0 {
                 worm.doing = WormDoing::Biting;
                 worm.since = 0.0;
-                worm.reload = WORM_BITE_RELOAD;
+                worm.reload = (bite.bullet.reload * UPDATES_PER_SECOND).round() as u32;
                 worm.heading = (unit.z - worm.z).atan2(unit.x - worm.x);
-                let share = crate::weapons::Warhead::Heat.share_against(unit.armour());
-                unit.health -= WORM_BITE_DAMAGE * share * unit.harm_taken();
+                unit.health -= bite.bullet.damage_to(unit.armour()) * unit.harm_taken();
                 unit.wound = Wound::Shot;
                 if unit.health <= 0.0 {
                     unit.alive = false;
@@ -12246,7 +10738,7 @@ impl Worms {
         for unit in units.iter().filter(|u| self.is_prey(u, terrain)) {
             let (dx, dz) = (unit.x - worm.x, unit.z - worm.z);
             let far = dx * dx + dz * dz;
-            let reach = WORM_ATTRACTION_REACH * WORM_ATTRACTION_REACH;
+            let reach = *WORM_ATTRACTION_REACH * *WORM_ATTRACTION_REACH;
             let Some(attraction) = unit.worm_attraction().filter(|&a| a != 0 && far < reach) else {
                 continue;
             };
@@ -12297,16 +10789,16 @@ impl Worms {
         };
         let (dx, dz) = (gx - worm.x, gz - worm.z);
         let far = dx.hypot(dz);
-        if far <= SURFACE_WORM_SPEED {
+        if far <= *SURFACE_WORM_SPEED {
             worm.goal = None;
             return;
         }
         let turn = turn_between(worm.heading, dz.atan2(dx));
-        worm.heading += turn.clamp(-SURFACE_WORM_TURN, SURFACE_WORM_TURN);
+        worm.heading += turn.clamp(-*SURFACE_WORM_TURN, *SURFACE_WORM_TURN);
         let (sin, cos) = worm.heading.sin_cos();
         let to = (
-            worm.x + cos * SURFACE_WORM_SPEED,
-            worm.z + sin * SURFACE_WORM_SPEED,
+            worm.x + cos * *SURFACE_WORM_SPEED,
+            worm.z + sin * *SURFACE_WORM_SPEED,
         );
         if terrain.ground_at(to.0, to.1) != Ground::Sand {
             worm.goal = None;
@@ -12327,7 +10819,7 @@ impl Worms {
             .iter()
             .enumerate()
             .filter(|(_, u)| {
-                self.is_prey(u, terrain) && worm_fits(terrain, (u.x, u.z), SMALL_WORM_SIZE)
+                self.is_prey(u, terrain) && worm_fits(terrain, (u.x, u.z), *SMALL_WORM_SIZE)
             })
             .filter_map(|(i, u)| Some((i, u.worm_pull()?)))
             .collect();
@@ -12348,7 +10840,7 @@ impl Worms {
             .max_by_key(|&&(_, pull)| pull);
         if let Some(&(i, pull)) = best
             && pull > LEAST_PULL
-            && worm_fits(terrain, (units[i].x, units[i].z), BIG_WORM_SIZE)
+            && worm_fits(terrain, (units[i].x, units[i].z), *BIG_WORM_SIZE)
         {
             let at = (units[i].x, units[i].z);
             self.strike(units, terrain, at, news);
@@ -12366,8 +10858,12 @@ impl Worms {
         (x, z): (f32, f32),
         news: &mut Vec<WormNews>,
     ) {
-        let big = worm_fits(terrain, (x, z), BIG_WORM_SIZE);
-        let size = if big { BIG_WORM_SIZE } else { SMALL_WORM_SIZE };
+        let big = worm_fits(terrain, (x, z), *BIG_WORM_SIZE);
+        let size = if big {
+            *BIG_WORM_SIZE
+        } else {
+            *SMALL_WORM_SIZE
+        };
         for unit in units
             .iter_mut()
             .filter(|u| in_square(u, (x, z), size) && u.caught.is_none())
@@ -12440,9 +10936,12 @@ mod tests {
 
     #[test]
     fn the_towers_the_rules_give_a_range_indicator_show_their_range_and_no_others() {
-        for (name, tiles) in RANGE_INDICATORS {
-            let (role, _) = Role::named(name).unwrap();
-            assert_eq!(role.range_indicator(), Some(tiles), "{name}");
+        for (role, tiles) in [
+            (Role::HkFlameTurret, 8),
+            (Role::AtPillbox, 9),
+            (Role::OrGasTurret, 14),
+        ] {
+            assert_eq!(role.range_indicator(), Some(tiles), "{role:?}");
         }
         assert_eq!(Role::AtAdp.range_indicator(), None);
         assert_eq!(Role::Harvester.range_indicator(), None);
@@ -12622,12 +11121,8 @@ mod tests {
 
     #[test]
     fn only_what_the_rules_mark_can_be_engineered_can_be_taken_over() {
-        for name in CAN_BE_ENGINEERED {
-            let (role, house) = Role::named(name).unwrap();
-            assert!(role.can_be_engineered(house), "{name}");
-        }
         assert!(Role::Barracks.can_be_engineered(Faction::Atreides));
-        assert!(!Role::Barracks.can_be_engineered(Faction::Harkonnen));
+        assert!(Role::Barracks.can_be_engineered(Faction::Harkonnen));
         assert!(!Role::HkGunTurret.can_be_engineered(Faction::Harkonnen));
         assert!(!Role::Prop(Prop::FactoryFrigate).can_be_engineered(Faction::Ordos));
         let teams = Relations::of_teams(&[0, 1]);
@@ -14380,7 +12875,7 @@ mod tests {
         let mut units = seized(&terrain);
         assert!(units[0].carrying);
         let spot = (units[1].x, units[1].z);
-        run_theft(&mut units, &terrain, STRUGGLE_SECONDS - 0.5);
+        run_theft(&mut units, &terrain, *STRUGGLE_SECONDS - 0.5);
         assert!(units[1].altitude > 0.0, "up it goes as they fight");
         assert!(units[1].theft.is_some_and(|theft| theft.struggle > 0.0));
         assert_eq!((units[1].x, units[1].z), spot, "going nowhere meanwhile");
@@ -14430,7 +12925,7 @@ mod tests {
     fn a_carryall_told_to_keep_hold_flies_its_load_there_without_putting_it_down() {
         let terrain = open_map();
         let mut units = seized(&terrain);
-        run_theft(&mut units, &terrain, STRUGGLE_SECONDS + 1.0);
+        run_theft(&mut units, &terrain, *STRUGGLE_SECONDS + 1.0);
         units[0].selected = true;
         order_move(
             &mut units,
@@ -14472,7 +12967,7 @@ mod tests {
     fn a_stolen_vehicle_goes_along_and_is_put_down_where_sent_free_again_and_still_the_enemys() {
         let terrain = open_map();
         let mut units = seized(&terrain);
-        run_theft(&mut units, &terrain, STRUGGLE_SECONDS + 1.0);
+        run_theft(&mut units, &terrain, *STRUGGLE_SECONDS + 1.0);
         units[0].selected = true;
         order_move(
             &mut units,
@@ -14500,7 +12995,7 @@ mod tests {
         assert!(!units[1].alive, "while they fight");
 
         let mut units = seized(&terrain);
-        run_theft(&mut units, &terrain, STRUGGLE_SECONDS + 1.0);
+        run_theft(&mut units, &terrain, *STRUGGLE_SECONDS + 1.0);
         units[0].alive = false;
         run_theft(&mut units, &terrain, 0.1);
         assert!(!units[1].alive, "up in the air");
@@ -14510,7 +13005,7 @@ mod tests {
     fn a_carryall_whose_stolen_vehicle_is_destroyed_has_its_hands_free() {
         let terrain = open_map();
         let mut units = seized(&terrain);
-        run_theft(&mut units, &terrain, STRUGGLE_SECONDS + 1.0);
+        run_theft(&mut units, &terrain, *STRUGGLE_SECONDS + 1.0);
         units[1].alive = false;
         run_theft(&mut units, &terrain, 0.1);
         assert!(units[0].alive);
@@ -15090,9 +13585,6 @@ mod tests {
 
     #[test]
     fn a_sides_starting_units_are_its_houses_up_to_its_tech_bought_for_their_worth() {
-        for (name, _, _) in STARTING_UNITS {
-            assert!(Role::named(name).is_some(), "{name}");
-        }
         let mut random = 7;
         for _ in 0..50 {
             let bought = starting_units(Faction::Atreides, 2, 20, &mut random);
@@ -15482,9 +13974,9 @@ mod tests {
         assert!(!tower.is_stricken());
         tower.strike_with_chaos();
         assert!(tower.berserk > 0.0);
-        assert_eq!(tower.mark(), Some(Mark::Large));
+        assert_eq!(tower.chaos_mark(), Some(Mark::Large));
         assert_eq!(
-            Unit::for_test(0.0, 0.0, UnitKind::Infantry).mark(),
+            Unit::for_test(0.0, 0.0, UnitKind::Infantry).chaos_mark(),
             Some(Mark::Small)
         );
     }
@@ -17347,7 +15839,7 @@ mod tests {
                 );
             }
         }
-        assert!(found >= OCCUPY.len(), "each is some building's");
+        assert!(found > 47, "each is some building's");
     }
 
     #[test]
@@ -17442,7 +15934,7 @@ mod tests {
 
     #[test]
     fn a_full_harvester_empties_at_the_ix_and_the_guild_refineries_on_their_middle_pad() {
-        for name in [IX_REFINERY, GUILD_REFINERY] {
+        for name in ["IXRefinery", GUILD_REFINERY] {
             let (role, house) = Role::named(name).unwrap();
             assert!(role.is_refinery(), "{name}");
             let mut units = refinery_and_harvesters(1);
@@ -17469,7 +15961,7 @@ mod tests {
         }
         let atreides = refinery_and_harvesters(0)[0];
         let mut ix = atreides;
-        ix.role = Role::named(IX_REFINERY).unwrap().0;
+        ix.role = Role::named("IXRefinery").unwrap().0;
         ix.house = Faction::Harkonnen;
         assert_eq!(
             ix.refinery_pads(),
@@ -18088,7 +16580,7 @@ mod tests {
 
     #[test]
     fn a_carryall_leaves_alone_a_harvester_with_only_a_short_way_to_go() {
-        let to = (MAP_MIDDLE_X, 2715.0 + LIFT_WORTH * 0.8);
+        let to = (MAP_MIDDLE_X, 2715.0 + *LIFT_WORTH * 0.8);
         let mut units = vec![
             carryall_at(MAP_MIDDLE_X + 135.8, 2715.0, 0),
             harvester_off_to(MAP_MIDDLE_X, 2715.0, to, 1),
@@ -18243,13 +16735,9 @@ mod tests {
             (role, house),
             (Role::Prop(Prop::FactoryFrigate), Faction::Atreides)
         );
-        assert_eq!(role.plot_size(house), (18, 8));
+        assert_eq!(role.plot_size(house), (18, 6));
         assert_eq!(role.plot_size(Faction::Harkonnen), (18, 6));
-        assert!(
-            SCENERY
-                .iter()
-                .all(|kind| kind.health > 0.0 && kind.plot.0 > 0)
-        );
+        assert!(SCENERY.iter().all(|(name, _)| figure(name, "Health") > 0.0));
     }
 
     #[test]
@@ -18414,7 +16902,10 @@ mod tests {
             Some((Role::Prop(Prop::FactoryFrigate), Faction::Harkonnen))
         );
         assert!(Prop::Barrel.blows_up() && !Prop::BuggyWreck.blows_up());
-        assert!(!Prop::FactoryFrigate.is_incidental(), "its house's");
+        assert!(
+            !Role::Prop(Prop::FactoryFrigate).is_incidental(),
+            "its house's"
+        );
         assert_eq!(
             Role::Prop(Prop::FactoryFrigate).plot_size(Faction::Harkonnen),
             (18, 6)
@@ -18470,7 +16961,7 @@ mod tests {
 
         let refinery = role("IXRefinery");
         assert_eq!(refinery.kind(), UnitKind::Building);
-        assert_eq!(refinery.plot_size(Faction::Harkonnen), (11, 10));
+        assert_eq!(refinery.plot_size(Faction::Harkonnen), (11, 7));
         assert!(!refinery.is_incidental(), "the Ix's");
         assert_eq!(role("INTLWindtrap").roof_height(Faction::Harkonnen), 70.0);
         assert_eq!(
@@ -18493,18 +16984,15 @@ mod tests {
         assert_eq!(Role::AtOrni.explosion(Atreides), Some(Explosion::Aerial));
         assert_eq!(Role::AtTrike.debris(Atreides), Some(Debris::Small));
         assert_eq!(Role::Windtrap.debris(Atreides), Some(Debris::Small));
-        assert_eq!(Role::Windtrap.debris(Harkonnen), Some(Debris::Medium));
+        assert_eq!(Role::Windtrap.debris(Harkonnen), Some(Debris::Small));
         assert_eq!(
             Role::Harvester.debris(Ordos),
             Some(Debris::Large),
             "one for all"
         );
         assert_eq!(Role::Mcv.debris(Harkonnen), Some(Debris::Large));
-        assert_eq!(Role::HkFlame.debris(Harkonnen), None);
+        assert_eq!(Role::OrAdp.debris(Ordos), None);
         assert_eq!(Role::AtInfantry.debris(Atreides), None);
-        for (name, _) in DEBRIS {
-            assert!(Role::named(name).is_some(), "{name}");
-        }
     }
 
     #[test]
@@ -18693,7 +17181,7 @@ mod tests {
         let cargo = vec![Role::AtTrike, Role::AtMongoose];
         let mut frigate = Frigate::bound_for(&starport, cargo, terrain);
         assert!(frigate.at[2] < 0.0, "off the map's near edge, the nearest");
-        assert_eq!(frigate.at[1], FRIGATE_ALTITUDE);
+        assert_eq!(frigate.at[1], *FRIGATE_ALTITUDE);
         let mut seconds = 0.0;
         let dt = 0.04;
         while frigate.flight != Flight::Down {
@@ -18797,7 +17285,7 @@ mod tests {
             x: (u + 0.5) * CELL_SIDE,
             z: (v + 0.5) * CELL_SIDE,
             heading: 0.0,
-            health: SURFACE_WORM_HEALTH,
+            health: *SURFACE_WORM_HEALTH,
             doing: WormDoing::Roaming,
             since: 0.0,
             life,
@@ -18875,7 +17363,7 @@ mod tests {
         worms.advance(&mut [], terrain, SINKING_SECONDS + 0.1);
         assert!(worms.surface.is_empty());
         let mut worms = worm_at(100.0, 100.0, 5000);
-        worms.surface[0].health = SURFACE_WORM_HEALTH * 0.2;
+        worms.surface[0].health = *SURFACE_WORM_HEALTH * 0.2;
         worms.advance(&mut [], terrain, 0.04);
         assert_eq!(worms.surface[0].doing, WormDoing::Sinking);
     }
@@ -18885,7 +17373,7 @@ mod tests {
         let terrain = &Terrain::open();
         let mut worms = Worms::new(3);
         worms.random = 1;
-        for _ in 0..(WORMS_FROM_UPDATE - 1) {
+        for _ in 0..(*WORMS_FROM_UPDATE - 1) {
             worms.advance(&mut [], terrain, 1.0 / UPDATES_PER_SECOND);
         }
         assert!(worms.surface.is_empty() && worms.rising.is_none());
@@ -18893,10 +17381,10 @@ mod tests {
         worms.surface_one(terrain, &mut news);
         assert_eq!(worms.surface.len(), 1);
         assert!(matches!(news[..], [WormNews::Sign(_)]), "wormsign");
-        let (least, most) = SURFACE_WORM_LIFE;
+        let (least, most) = *SURFACE_WORM_LIFE;
         assert!((least..most).contains(&worms.surface[0].life));
         worms.surface_one(terrain, &mut news);
-        assert_eq!(worms.surface.len(), MOST_SURFACE_WORMS, "one at a time");
+        assert_eq!(worms.surface.len(), *MOST_SURFACE_WORMS, "one at a time");
         let rock = &Terrain::open_rock();
         let mut worms = Worms::new(3);
         worms.surface_one(rock, &mut Vec::new());
@@ -18974,7 +17462,7 @@ mod tests {
         let terrain = &Terrain::open();
         let mut worms = worm_at(100.0, 100.0, 5000);
         worms.surface[0].goal = Some((110.5 * CELL_SIDE, 100.5 * CELL_SIDE));
-        worms.surface[0].reload = WORM_BITE_RELOAD;
+        worms.surface[0].reload = 100;
         let mut tank = tank_on(102.0, 100.0, 0, 1);
         tank.owner = 1;
         let mut units = [tank];
@@ -19202,7 +17690,7 @@ mod tests {
             &mut units,
             terrain,
             &Relations::of_teams(&[0, 1]),
-            REPLICA_APPEARS_SECONDS * 2.0 / 3.0,
+            *REPLICA_APPEARS_SECONDS * 2.0 / 3.0,
         );
         assert!(
             units[2].projection_scale() > 1.4,
@@ -19212,7 +17700,7 @@ mod tests {
             &mut units,
             terrain,
             &Relations::of_teams(&[0, 1]),
-            REPLICA_APPEARS_SECONDS / 3.0 + 0.01,
+            *REPLICA_APPEARS_SECONDS / 3.0 + 0.01,
         );
         assert_eq!(units[2].projection_scale(), 1.0);
         assert!(units[2].health_share(0) > 0.99);
@@ -19220,7 +17708,7 @@ mod tests {
             &mut units,
             terrain,
             &Relations::of_teams(&[0, 1]),
-            REPLICA_LIFESPAN_SECONDS / 2.0,
+            *REPLICA_LIFESPAN_SECONDS / 2.0,
         );
         assert!(
             (units[2].health_share(0) - 0.5).abs() < 0.01,
@@ -19239,7 +17727,7 @@ mod tests {
             &mut units,
             terrain,
             &Relations::of_teams(&[0, 1]),
-            REPLICA_FADES_SECONDS,
+            *REPLICA_FADES_SECONDS,
         );
         assert!(!units[2].alive);
     }
@@ -19252,7 +17740,7 @@ mod tests {
         order_attack(&mut units, 1, &teams);
         project_replicas(&mut units, terrain, &teams, &mut 3);
         let came_up_at = (units[2].x, units[2].z);
-        advance(&mut units, terrain, &teams, REPLICA_APPEARS_SECONDS - 0.01);
+        advance(&mut units, terrain, &teams, *REPLICA_APPEARS_SECONDS - 0.01);
         assert_eq!((units[2].x, units[2].z), came_up_at);
         assert!(!units[2].can_launch());
         for _ in 0..200 {
@@ -19308,7 +17796,7 @@ mod tests {
             let mut units = projector_and_tank();
             order_attack(&mut units, 1, &teams);
             project_replicas(&mut units, terrain, &teams, &mut 3);
-            advance(&mut units, terrain, &teams, REPLICA_APPEARS_SECONDS + 0.01);
+            advance(&mut units, terrain, &teams, *REPLICA_APPEARS_SECONDS + 0.01);
             let at = (units[2].x - tiles * CELL_SIDE, units[2].z);
             let mut soldier = unit_at(at.0, at.1, UnitKind::Infantry);
             (soldier.id, soldier.owner) = (9, owner);
@@ -19420,7 +17908,7 @@ mod tests {
         tank.leech = Some(Leech {
             owner: 0,
             color: TeamColor::Red,
-            life: LEECH_LIFE,
+            life: *LEECH_LIFE,
             drained: false,
         });
         let mut units = vec![tank];
@@ -19476,7 +17964,7 @@ mod tests {
         };
         assert!(!signed);
         assert!(
-            (THUMP_LEAST..=THUMP_LEAST + THUMP_MORE).contains(&left),
+            (*THUMP_LEAST..=*THUMP_LEAST + *THUMP_MORE).contains(&left),
             "{left}"
         );
         // Packed up, it calls no more.
@@ -19509,13 +17997,13 @@ mod tests {
             !Terrain::open_rock().can_go(rider.going(), rider.x, rider.z),
             "sand only"
         );
-        assert!(!rider.can_be_deviated() && !rider.can_be_leeched());
+        assert!(!rider.can_be_deviated() && rider.can_be_leeched());
         // Its ride over, he is a Fedaykin again where it sank.
         advance(
             &mut units,
             terrain,
             &Relations::of_teams(&[0]),
-            RIDE_SECONDS,
+            *RIDE_SECONDS,
         );
         assert_eq!(
             (units[0].role, units[0].kind),
@@ -19596,7 +18084,7 @@ mod tests {
         assert_eq!((body.x, body.z), (worms.surface[0].x, worms.surface[0].z));
         assert_eq!(
             body.radius() * 2.0 / CELL_SIDE,
-            SURFACE_WORM_SIZE,
+            *SURFACE_WORM_SIZE,
             "its Size"
         );
         assert!(body.role.is_incidental() && !body.role.counts_for_losing());

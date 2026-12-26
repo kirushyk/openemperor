@@ -4,6 +4,7 @@
 //! colors its picture has under it, and the house color where the picture leaves room for it.
 
 use super::Canvas;
+use super::art;
 use super::frontend;
 use super::lettering::{self, Lettering};
 use super::models::{Model, Paint, Place};
@@ -14,15 +15,15 @@ use crate::game::{CursorLook, Faction};
 use crate::needed::{Needed, Source};
 use crate::platform::{NO_PICTURE, Vertex, WorldVertex};
 use crate::units::{
-    CrateKind, DUMP_SECONDS, Debris, Deployment, EAT_SECONDS, Explosion, Flight, Frigate, Gender,
-    HARVESTER_LOAD, Harvest, Mark, PORTAL_IN_SECONDS, PORTAL_OUT_SECONDS, Point, Prop, RisingWorm,
-    Role, SurfaceWorm, Teleport, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
+    CrateKind, DUMP_SECONDS, Debris, Deployment, EAT_SECONDS, Explosion, Flight, Frigate,
+    HARVESTER_LOAD, HOUSES, Harvest, Mark, PORTAL_IN_SECONDS, PORTAL_OUT_SECONDS, Point, Prop,
+    RisingWorm, Role, SurfaceWorm, Teleport, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
 };
 use crate::vector::{cross, sub};
 use crate::weapons::{
-    BODY_SECONDS, BODY_SINK_SECONDS, Body, Burst, Cue, Cues, DEATH_HAND_SPLAT_SIZE, Effect, Gun,
-    Made, ModelParticles, Mote, Noise, Posing, REVEAL_SECONDS, Ruin, SPLAT_SIZE, Show, Spectacle,
-    Splat, Stain, Superweapon, Tornado, WeaponKind,
+    BODY_SECONDS, BODY_SINK_SECONDS, Body, Burst, Cue, Cues, DEATH_HAND_SPLAT, Effect, Gun,
+    INK_VINE_SPLAT, Made, ModelParticles, Mote, Noise, Posing, REVEAL_SECONDS, Ruin, Show,
+    Spectacle, Splat, Stain, Superweapon, Tornado, guns,
 };
 use crate::xbf::{self, Animation, Bending, Image, Object, Sequence, Slide};
 pub(super) use crate::xbf::{point, times};
@@ -52,274 +53,10 @@ const SPICE_PER_PATCH: u8 = 64;
 /// Where on its picture each corner of a patch is.
 const SPICE_CORNERS: [[f32; 2]; 3] = [[0.5, 0.0], [1.0, 1.0], [0.0, 1.0]];
 
-/// The model of each role, for every house or for one, out of the data file.
-const MODELS: &[(Role, Option<Faction>, &str)] = {
-    use Faction::{Atreides, Harkonnen, Ordos};
-    &[
-        (Role::HkAssault, None, "Units\\HK_assault_H0.xbf"),
-        (Role::AtRepairUnit, None, "Units\\AT_Repair_H0.xbf"),
-        (Role::Mcv, None, "Units\\G_MCV_h0.xbf"),
-        (Role::Harvester, None, "Units\\G_harvester_h0.XbF"),
-        (Role::HkInkVine, None, "Units\\HK_Inkvine_H0.xbf"),
-        (Role::HkMissile, None, "Units\\HK_missile_H0.xbf"),
-        (Role::AtMongoose, None, "Units\\AT_mongoose_H0.xbf"),
-        (Role::AtMinotaurus, None, "Units\\AT_minotaurus_H0.xbf"),
-        (
-            Role::AdvCarryall,
-            Some(Atreides),
-            "Units\\AT_Carryall_H0.xbf",
-        ),
-        (
-            Role::AdvCarryall,
-            Some(Harkonnen),
-            "Units\\HK_Carryall_H0.xbf",
-        ),
-        (Role::AdvCarryall, Some(Ordos), "Units\\OR_Carryall_H0.xbf"),
-        (Role::Carryall, None, "Units\\G_Carryall_H0.XbF"),
-        (Role::HkAdp, None, "Units\\HK_airgun_H0.xbf"),
-        (Role::AtAdp, None, "Units\\AT_drone_H0.xbf"),
-        (Role::AtOrni, None, "Units\\AT_Ornithopter_H0.xbf"),
-        (Role::HkGunship, None, "Units\\HK_Ornithopter_H0.xbf"),
-        (Role::OrAdp, None, "Units\\OR_ADD_H0.xbf"),
-        (Role::OrEits, None, "Units\\OR_EITS_H0.xbf"),
-        (Role::AtTrike, None, "Units\\AT_Trike_H0.xbf"),
-        (Role::HkBuzzsaw, None, "Units\\HK_buzzsaw_H0.xbf"),
-        (Role::HkFlame, None, "Units\\HK_flame_H0.xbf"),
-        (Role::HkDevastator, None, "Units\\HK_devastator_H0.xbf"),
-        (Role::OrDustScout, None, "Units\\Or_DustScout_H0.xbf"),
-        (Role::OrLaserTank, None, "Units\\OR_Lasertank_H0.XBF"),
-        (Role::OrKobra, None, "Units\\OR_Kobra_H0.XBF"),
-        (Role::OrApc, None, "Units\\Or_apc_H0.xbf"),
-        (Role::AtApc, None, "Units\\AT_APC_H0.xbf"),
-        (Role::Scout, Some(Atreides), "Units\\AT_Scout_H0.XBF"),
-        (Role::Scout, Some(Harkonnen), "Units\\HK_Scout_H0.xbf"),
-        (Role::Scout, Some(Ordos), "Units\\OR_Scout_H0.xbf"),
-        (Role::Engineer, Some(Atreides), "Units\\AT_Engineer_H0.XBF"),
-        (Role::Engineer, Some(Harkonnen), "Units\\HK_Engineer_H0.xbf"),
-        (Role::Engineer, Some(Ordos), "Units\\OR_Engineer_H0.xbf"),
-        (Role::AtInfantry, None, "Units\\AT_inf_H0.xbf"),
-        (Role::AtSniper, None, "Units\\AT_Sniper_H0.XBF"),
-        (Role::AtKindjal, None, "Units\\AT_Kindjal_H0.xbf"),
-        (Role::HkLightInf, None, "Units\\HK_ltinf_H0.xbf"),
-        (Role::HkTrooper, None, "Units\\HK_Trooper_H0.xbf"),
-        (Role::HkFlamer, None, "Units\\HK_Flamer_H0.xbf"),
-        (Role::OrChemical, None, "Units\\OR_Chemical_H0.xbf"),
-        (Role::OrAaTrooper, None, "Units\\or_aatrooper_h0.xbf"),
-        (Role::AtSonicTank, None, "Units\\at_sonictank_h0.xbf"),
-        (Role::OrSaboteur, None, "Units\\OR_Saboteur_H0.xbf"),
-        (Role::OrMortar, None, "Units\\OR_Mortar_H0.xbf"),
-        (
-            Role::AtRocketTurret,
-            None,
-            "Buildings\\AT_rocketturret_h0.XbF",
-        ),
-        (Role::AtPillbox, None, "Buildings\\AT_MGT_H0.xbf"),
-        (Role::HkGunTurret, None, "Buildings\\HK_GunTurret_H0.XBF"),
-        (
-            Role::HkFlameTurret,
-            None,
-            "Buildings\\HK_flameturret_h0.XbF",
-        ),
-        (Role::OrGasTurret, None, "Buildings\\OR_gasturret_H0.XbF"),
-        (
-            Role::OrPopUpTurret,
-            None,
-            "Buildings\\OR_popupturret_H0.XBF",
-        ),
-        (
-            Role::Outpost,
-            Some(Atreides),
-            "Buildings\\AT_OUTPOST_H0.XbF",
-        ),
-        (
-            Role::Outpost,
-            Some(Harkonnen),
-            "Buildings\\hk_Outpost_H0.XBF",
-        ),
-        (Role::Outpost, Some(Ordos), "Buildings\\OR_Outpost_h0.XbF"),
-        (
-            Role::Barracks,
-            Some(Atreides),
-            "Buildings\\at_barracks_H0.xbf",
-        ),
-        (
-            Role::Barracks,
-            Some(Harkonnen),
-            "Buildings\\HK_barracks_h0.XbF",
-        ),
-        (Role::Barracks, Some(Ordos), "Buildings\\OR_Barracks_H0.XBF"),
-        (
-            Role::Factory,
-            Some(Atreides),
-            "Buildings\\at_factory_H0.xbf",
-        ),
-        (
-            Role::Factory,
-            Some(Harkonnen),
-            "Buildings\\HK_Factory_H0.xbf",
-        ),
-        (Role::Factory, Some(Ordos), "Buildings\\or_factory_H0.XBF"),
-        (Role::Hanger, Some(Atreides), "Buildings\\at_hanger_H0.xbf"),
-        (Role::Hanger, Some(Harkonnen), "Buildings\\hk_hanger_H0.xbf"),
-        (Role::Hanger, Some(Ordos), "Buildings\\OR_Hanger_H0.xbf"),
-        (
-            Role::Helipad,
-            Some(Atreides),
-            "Buildings\\at_helipad_H0.XbF",
-        ),
-        (
-            Role::Helipad,
-            Some(Harkonnen),
-            "Buildings\\hk_helipad_H0.XbF",
-        ),
-        (
-            Role::Refinery,
-            Some(Atreides),
-            "Buildings\\at_refinery_h0.xbf",
-        ),
-        (
-            Role::Refinery,
-            Some(Harkonnen),
-            "Buildings\\hk_refinery_H0.xbf",
-        ),
-        (Role::Refinery, Some(Ordos), "Buildings\\OR_refinery_H0.xbf"),
-        (
-            Role::Windtrap,
-            Some(Atreides),
-            "Buildings\\AT_Windtrap_H0.XbF",
-        ),
-        (
-            Role::Windtrap,
-            Some(Harkonnen),
-            "Buildings\\HK_Windtrap_H0.XBF",
-        ),
-        (Role::Windtrap, Some(Ordos), "Buildings\\or_windtrap_H0.XbF"),
-        (
-            Role::LaWindtrap,
-            Some(Atreides),
-            "Buildings\\at_upgrdwindtrap_H0.xbf",
-        ),
-        (
-            Role::LaWindtrap,
-            Some(Harkonnen),
-            "Buildings\\HK_upgrdwindtrap_H0.XBF",
-        ),
-        (
-            Role::LaWindtrap,
-            Some(Ordos),
-            "Buildings\\or_upgrdwindtrap_H0.XbF",
-        ),
-        (
-            Role::Smelter,
-            Some(Atreides),
-            "Buildings\\AT_Smelter_H0.XbF",
-        ),
-        (
-            Role::Smelter,
-            Some(Harkonnen),
-            "Buildings\\HK_Smelter_H0.XBF",
-        ),
-        (Role::Smelter, Some(Ordos), "Buildings\\OR_Smelter_H0.XBF"),
-        (
-            Role::Prop(Prop::Barrel),
-            None,
-            "Buildings\\IN_barrel_h0.xbf",
-        ),
-        (Role::Prop(Prop::Drum), None, "Buildings\\IN_barrel1_h0.xbf"),
-        (
-            Role::Prop(Prop::FactoryFrigate),
-            Some(Atreides),
-            "Buildings\\AT_FactoryFrigate_H0.xbf",
-        ),
-        (
-            Role::Prop(Prop::FactoryFrigate),
-            Some(Ordos),
-            "Buildings\\Or_FactoryFrigate_H0.xbf",
-        ),
-        (
-            Role::Prop(Prop::FactoryFrigate),
-            None,
-            "Buildings\\HK_FactoryFrigate_H0.xbf",
-        ),
-        (
-            Role::Prop(Prop::Spotlight),
-            None,
-            "Buildings\\GP_IN_Spotlight_H0.xbf",
-        ),
-        (
-            Role::Prop(Prop::GreenSmoke),
-            None,
-            "Buildings\\GP_SFX_GreenSmoke_H0.xbf",
-        ),
-        (
-            Role::Prop(Prop::CrawlerWreck),
-            None,
-            "Buildings\\IN_SandCrawlerWreck_h0.xbf",
-        ),
-        (
-            Role::Prop(Prop::HarvesterWreck),
-            None,
-            "Buildings\\IN_HarvesterWreck_h0.xbf",
-        ),
-        (
-            Role::Prop(Prop::BuggyWreck),
-            None,
-            "Buildings\\IN_BuggyWreck_h0.xbf",
-        ),
-        (
-            Role::Prop(Prop::HungFigure),
-            None,
-            "Buildings\\AK_IN_hungfigure2_H0.xbf",
-        ),
-        (
-            Role::Starport,
-            Some(Atreides),
-            "Buildings\\AT_StarPort_H0.XbF",
-        ),
-        (
-            Role::Starport,
-            Some(Harkonnen),
-            "Buildings\\hk_starport_H0.XBF",
-        ),
-        (Role::Starport, Some(Ordos), "Buildings\\Or_StarPort_H0.XbF"),
-        (Role::Palace(Atreides), None, "Buildings\\AT_Palace_H0.XbF"),
-        (Role::Palace(Harkonnen), None, "Buildings\\hk_palace_h0.XBF"),
-        (Role::Palace(Ordos), None, "Buildings\\OR_Palace_H0.XBF"),
-        (Role::TlFleshVat, None, "Buildings\\TL_Fleshvat_H0.xbf"),
-        (Role::IxResCentre, None, "Buildings\\IX_ResCentre_H0.xbf"),
-        (Role::GuPalace, None, "Buildings\\GU_Palace_H0.xbf"),
-        (Role::ImBarracks, None, "Buildings\\IM_Barracks_H0.xbf"),
-        (Role::FrCamp, None, "Buildings\\FR_Camp_H0.xbf"),
-        (Role::FrFremen, None, "Units\\FR_Fremen_H0.xbf"),
-        (Role::FrAdvFremen, None, "Units\\FR_ADVFremen_H0.xbf"),
-        (Role::HkGeneral, None, "Units\\HK_General_H0.XBF"),
-        (
-            Role::Civilian(Gender::Male),
-            None,
-            "Units\\IN_MaleCiv_H0.xbf",
-        ),
-        (
-            Role::Civilian(Gender::Female),
-            None,
-            "Units\\IN_FemaleCiv_H0.xbf",
-        ),
-        (Role::ImSardaukar, None, "Units\\IM_Sardaukar_H0.xbf"),
-        (Role::ImAdvSardaukar, None, "Units\\im_advsardaukar_h0.xbf"),
-        (Role::TlLeech, None, "Units\\tl_leech_h0.xbf"),
-        (Role::WormRider, None, "Units\\worm_h0.xbf"),
-        (Role::TlContaminator, None, "Units\\TL_Contaminator_H0.xbf"),
-        (Role::IxInfiltrator, None, "Units\\IX_Infiltrator_H0.xbf"),
-        (Role::GuMaker, None, "Units\\GU_Maker_H0.xbf"),
-        (Role::GuNiabTank, None, "Units\\gu_niabtank_h0.xbf"),
-        (Role::OrDeviator, None, "Units\\or_deviator_h0.xbf"),
-        (Role::IxProjector, None, "Units\\ix_radar_h0.xbf"),
-    ]
-};
-
-/// The original's model of a tornado.
-const TORNADO: &str = "Units\\IN_Tornado_H0.xbf";
-/// The original's model of the starport's frigate, the rules' `[Frigate]`.
-const FRIGATE: &str = "Units\\G_Frigate_H0.xbf";
+/// The original's tornado, in the rules' name of it.
+const TORNADO: &str = "StormUnit";
+/// The starport's frigate.
+const FRIGATE: &str = "Frigate";
 /// The picture of the ink an inkvine catapult's shell leaves on the ground: the patch of its
 /// `InkVineSplat`'s model, `InkVineHit.xbf`.
 const INK: &str = "@inkvine.tga";
@@ -338,32 +75,39 @@ const CHEVRONS_HANG: f32 = 1.5;
 const INK_PIECES: usize = 3;
 const INK_LIFT: f32 = 0.5;
 
-/// The palaces' superweapons as the disc has them: the Death Hand's missile, the rules'
-/// `[HKDeathHand]`, and the `ExplosionType` of each, as the art list names it: the Death Hand's
-/// `DHBigExplosion`, the Atreides palace's `ATPalaceBeam` and the hawk's `ATHawk`, the Ordos
-/// palace's `ORPalaceLightning` and the lightning's `ORLightning`.
-const DEATH_HAND: &str = "Units\\HK_Deathhand_H0.xbf";
-const DEATH_HAND_BLAST: &str = "Explosion\\DHBigExplosion.xbf";
-const HAWK_BEAM: &str = "Explosion\\ATpalacebeam.xbf";
-const HAWK_STRIKE: &str = "Explosion\\athawkstrike.XBF";
-const PALACE_LIGHTNING: &str = "Explosion\\ORpalacelightning.xbf";
-const CHAOS_STRIKE: &str = "Explosion\\OrdosLightning.XBF";
-/// The rules' explosions things go up in, as `ArtIni.txt` names their models.
+/// The palaces' superweapons, by the rules' names of what is seen of them: the Death Hand's
+/// missile, what it goes up in, and each other palace's sight as its own leaves and as it
+/// strikes.
+const DEATH_HAND: &str = "HKDeathHand";
+const DEATH_HAND_BLAST: &str = "DHBigExplosion";
+const HAWK_BEAM: &str = "ATPalaceBeam";
+const HAWK_STRIKE: &str = "ATHawk";
+const PALACE_LIGHTNING: &str = "ORPalaceLightning";
+const CHAOS_STRIKE: &str = "ORLightning";
+/// What things go up in, what is thrown from them, and the crates, by the rules' names.
 const EXPLOSIONS: [(Explosion, &str); 5] = [
-    (Explosion::Small, "Explosion\\SmallExplosion.xbf"),
-    (Explosion::Normal, "Explosion\\explosion.XBF"),
-    (Explosion::Mid, "Explosion\\MidExplosion.xbf"),
-    (Explosion::Big, "Explosion\\BigExplosion.xbf"),
-    (Explosion::Aerial, "Explosion\\AerialExplosion.xbf"),
+    (Explosion::Small, "SmExplosion"),
+    (Explosion::Normal, "Explosion"),
+    (Explosion::Mid, "MidExplosion"),
+    (Explosion::Big, "BigExplosion"),
+    (Explosion::Aerial, "AerialExplosion"),
 ];
-/// The marks they put on what they strike: the rules' `HawkEffect`, the same `HawkHit.xbf` at
-/// every size, and `ChaosEffect`, `SFX_Chaos_2` small to `SFX_Chaos_0` large.
-const HAWK_MARK: &str = "Explosion\\Hawkhit.xbf";
-const CHAOS_MARKS: [&str; 3] = [
-    "Explosion\\SFX_Chaos_2.xbf",
-    "Explosion\\SFX_Chaos_1.xbf",
-    "Explosion\\SFX_Chaos_0.xbf",
+const DEBRIS: [(Debris, &str); 3] = [
+    (Debris::Large, "DebrisLarge"),
+    (Debris::Medium, "DebrisMedium"),
+    (Debris::Small, "DebrisSmall"),
 ];
+const CRATES: [(CrateKind, &str); 5] = [
+    (CrateKind::Money, "MoneyCrate"),
+    (CrateKind::Sardaukar, "SardaukarCrate"),
+    (CrateKind::Contaminator, "ContaminatorCrate"),
+    (CrateKind::Infiltrator, "InfiltratorCrate"),
+    (CrateKind::Leech, "LeechCrate"),
+];
+/// The marks the superweapons put on what they strike, the rules' `HawkEffect` and
+/// `ChaosEffect`, from small to large.
+const HAWK_MARKS: [&str; 3] = ["SmallHawkFX", "MediumHawkFX", "LargeHawkFX"];
+const CHAOS_MARKS: [&str; 3] = ["SmallChaosFX", "MediumChaosFX", "LargeChaosFX"];
 /// The picture of the radiation the Death Hand leaves on the ground: the patch of its
 /// `DeathHandSplat`'s model, `deathhandsplat.xbf`.
 const STAIN: &str = "deathhandhit2.tga";
@@ -380,467 +124,18 @@ const STATIONARY: &str = "Stationary";
 /// The run of a palace's model that closes it again once its superweapon has gone.
 const MOVE_STOP: &str = "Move Stop";
 
-/// The original's models of the sandworms: the rules' `[SurfaceWorm]`, and `[BigWorm]`, which
-/// comes up from below.
-const SURFACE_WORM: &str = "Units\\IN_SurfaceWorm_H0.xbf";
-const BIG_WORM: &str = "Units\\IN_BigWorm_H0.xbf";
-/// The original's wormsigns, the rules' `WormSign0` to `WormSign3`.
-const WORMSIGNS: [&str; 4] = [
-    "Explosion\\SFX_Wormsign_0.xbf",
-    "Explosion\\SFX_Wormsign_1.xbf",
-    "Explosion\\SFX_Wormsign_2.xbf",
-    "Explosion\\SFX_Wormsign_3.xbf",
-];
-
-/// How a gun's shots look, as the rules give it for the unit, by the rules' name of it and, for
-/// one with two guns, the weapon: its turret's `TurretMuzzleFlash`, its bullet's model in
-/// flight as the art list names it, for a bullet that flies, and its bullet's `ExplosionType`
-/// where it hits; each as the disc's model of it.
-struct GunLook {
-    unit: &'static str,
-    weapon: Option<WeaponKind>,
-    muzzle: Option<&'static str>,
-    bullet: Option<&'static str>,
-    hit: Option<&'static str>,
-}
-
-const MUZZLE1: Option<&str> = Some("Explosion\\muzzle1.xbf");
-const MUZZLE2: Option<&str> = Some("Explosion\\muzzle2.xbf");
-const MUZZLE3: Option<&str> = Some("Explosion\\muzzle3.xbf");
-const SMALL_MUZZLE: Option<&str> = Some("Explosion\\smuzz2.xbf");
-const MISSILE: Option<&str> = Some("Bullets\\missile.xbf");
-const SHELL: Option<&str> = Some("Bullets\\shell.xbf");
-const TRAIL_MISSILE: Option<&str> = Some("Bullets\\trailmissile.xbf");
-const DEV_PLASMA: Option<&str> = Some("Bullets\\devplasma.xbf");
-const SONIC: Option<&str> = Some("Bullets\\lsonic.xbf");
-const MISSILE_HIT: Option<&str> = Some("Explosion\\missilehit.xbf");
-const SHELL_HIT: Option<&str> = Some("Explosion\\shellhit.xbf");
-const MG_HIT: Option<&str> = Some("Explosion\\mghit.xbf");
-const BLOOD: Option<&str> = Some("Explosion\\bloodsplat.xbf");
-const DEVIATE_HIT: Option<&str> = Some("Explosion\\deviatehit.xbf");
-
-const fn look(
-    unit: &'static str,
-    weapon: Option<WeaponKind>,
-    muzzle: Option<&'static str>,
-    bullet: Option<&'static str>,
-    hit: Option<&'static str>,
-) -> GunLook {
-    GunLook {
-        unit,
-        weapon,
-        muzzle,
-        bullet,
-        hit,
-    }
-}
-
-#[rustfmt::skip]
-const GUN_LOOKS: [GunLook; 53] = [
-    look("HKGunTurret", None, MUZZLE3, None, MG_HIT),
-    look("ATPillBox", None, None, None, MG_HIT),
-    look("ATRocketTurret", None, MUZZLE3, MISSILE, MISSILE_HIT),
-    look("ORPopUpTurret", None, Some("Explosion\\gplasglow.xbf"), Some("Bullets\\gplasbolt.xbf"), SHELL_HIT),
-    look("ORGasTurret", None, MUZZLE3, Some("Bullets\\gasgrenade.xbf"), DEVIATE_HIT),
-    look("TLTurret", None, MUZZLE3, None, MG_HIT),
-    look("IXMegaCannon", None, Some("Explosion\\ixplasmaflash.xbf"), Some("Bullets\\ixplasma.xbf"), None),
-    look("GUMegaCannon", None, Some("Explosion\\guplasmaflash.xbf"), Some("Bullets\\guplasma.xbf"), None),
-    look("ATKindjal", Some(WeaponKind::Pistol), None, None, MG_HIT),
-    look("ATKindjal", None, MUZZLE2, None, SHELL_HIT),
-    look("ATInfantry", None, SMALL_MUZZLE, None, MG_HIT),
-    look("ATSniper", None, SMALL_MUZZLE, None, Some("Explosion\\sniperhit.xbf")),
-    look("HKLightInf", None, None, None, MG_HIT),
-    look("HKTrooper", None, MUZZLE2, MISSILE, MISSILE_HIT),
-    look("HKEngineer", None, None, None, MG_HIT),
-    look("ORMortar", Some(WeaponKind::Pistol), None, None, MG_HIT),
-    look("ORMortar", None, None, Some("Bullets\\mortarshell.xbf"), None),
-    look("ORAATrooper", None, MUZZLE2, MISSILE, MISSILE_HIT),
-    look("ATGeneral", None, None, None, MG_HIT),
-    look("DukeAchillus", None, None, None, MG_HIT),
-    look("IMGeneral", None, None, None, SHELL_HIT),
-    look("ATMilitia", None, SMALL_MUZZLE, None, MG_HIT),
-    look("HKDevastator", Some(WeaponKind::Rockets), MUZZLE2, MISSILE, MISSILE_HIT),
-    look("HKDevastator", None, Some("Explosion\\devmuzzle.xbf"), DEV_PLASMA, SHELL_HIT),
-    look("HKMissile", None, MUZZLE3, MISSILE, MISSILE_HIT),
-    look("HKAssault", None, MUZZLE2, None, SHELL_HIT),
-    look("HKBuzzsaw", None, MUZZLE1, None, MG_HIT),
-    look("HKGunship", None, None, TRAIL_MISSILE, MISSILE_HIT),
-    look("HKADP", None, MUZZLE3, None, MG_HIT),
-    look("HKInkVine", None, None, Some("Bullets\\inkvinebullet.xbf"), Some("Explosion\\inkvinesplat.xbf")),
-    look("ATTrike", None, MUZZLE1, None, MG_HIT),
-    look("ATAPC", None, MUZZLE1, None, MG_HIT),
-    look("ATMongoose", None, MUZZLE3, MISSILE, MISSILE_HIT),
-    look("ATOrni", None, None, TRAIL_MISSILE, MISSILE_HIT),
-    look("ATADP", None, None, Some("Bullets\\ormissile.xbf"), MISSILE_HIT),
-    look("ATSonicTank", None, Some("Explosion\\sonicflash.xbf"), SONIC, None),
-    look("ATMinotaurus", None, MUZZLE3, SHELL, None),
-    look("ORLaserTank", None, Some("Explosion\\ltmuzzle.xbf"), None, SHELL_HIT),
-    look("ORDustScout", None, MUZZLE1, None, MG_HIT),
-    look("ORAPC", None, MUZZLE3, MISSILE, None),
-    look("ORKobra", None, MUZZLE2, SHELL, None),
-    look("ORADP", None, None, Some("Bullets\\ormissile.xbf"), MISSILE_HIT),
-    look("OREITS", None, None, Some("Bullets\\eitsbomb.xbf"), SHELL_HIT),
-    look("ORDeviator", None, MUZZLE3, Some("Bullets\\gasrocket.xbf"), DEVIATE_HIT),
-    look("TLLeech", None, None, Some("Bullets\\leechbullet.xbf"), BLOOD),
-    look("TLContaminator", None, None, None, BLOOD),
-    look("IXProjector", None, MUZZLE1, None, MG_HIT),
-    look("IMSardaukar", None, None, None, MG_HIT),
-    look("IMTank", None, MUZZLE2, None, SHELL_HIT),
-    look("IMADVSardaukar", None, None, None, SHELL_HIT),
-    look("FRFremen", None, SMALL_MUZZLE, None, None),
-    look("FRADVFremen", None, None, SONIC, None),
-    look("GUNIAP", None, None, DEV_PLASMA, MISSILE_HIT),
-];
-
-/// The look of the gun a shot came from, if the rules give it one.
-fn gun_look(gun: Gun) -> Option<&'static GunLook> {
-    let name = match gun.role {
-        Role::Extra(extra) => extra.rules_name().to_string(),
-        role => role.rules_name(gun.house),
-    };
-    GUN_LOOKS.iter().find(|look| {
-        look.unit.eq_ignore_ascii_case(&name) && look.weapon.is_none_or(|w| w == gun.weapon)
-    })
-}
+/// The sandworms, by the rules' names: the one that goes about, and the one that comes up from
+/// below.
+const SURFACE_WORM: &str = "SurfaceWorm";
+const BIG_WORM: &str = "BigWorm";
+/// The wormsigns, by the rules' names.
+const WORMSIGNS: [&str; 4] = ["WormSign0", "WormSign1", "WormSign2", "WormSign3"];
 
 /// Whether a model is a shot's, a flash's or a hit's, all of whose glowing faces show.
 fn is_effect(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.starts_with("bullets\\") || name.starts_with("explosion\\")
 }
-
-/// The picture on the build button of each role, for every house or for one, and the grey one
-/// it shows while it cannot be made, as the original's `ArtIni.txt` names them. Ordos have no
-/// helipad on the disc.
-const ICONS: &[(Role, Option<Faction>, &str, &str)] = {
-    use Faction::{Atreides, Harkonnen, Ordos};
-    &[
-        (Role::Scout, Some(Atreides), "AT_Scout", "grey_AT_Scout"),
-        (Role::Scout, Some(Harkonnen), "HK_Scout", "grey_HK_Scout"),
-        (Role::Scout, Some(Ordos), "OR_Scout", "grey_OR_Scout"),
-        (
-            Role::Engineer,
-            Some(Atreides),
-            "AT_Engineer",
-            "Grey_AT_Engineer",
-        ),
-        (
-            Role::Engineer,
-            Some(Harkonnen),
-            "HK_Engineer",
-            "Grey_HK_Engineer",
-        ),
-        (
-            Role::Engineer,
-            Some(Ordos),
-            "OR_Engineer",
-            "Grey_OR_Engineer",
-        ),
-        (Role::AtInfantry, None, "AT_Inf", "grey_AT_Inf"),
-        (Role::AtSniper, None, "AT_Sniper", "grey_AT_Sniper"),
-        (Role::AtKindjal, None, "AT_DeployInf", "grey_AT_DeployInf"),
-        (Role::HkLightInf, None, "HK_LightInf", "grey_HK_LightInf"),
-        (Role::HkTrooper, None, "HK_Trooper", "grey_HK_Trooper"),
-        (Role::HkFlamer, None, "HK_Flamer", "grey_HK_Flamer"),
-        (Role::OrChemical, None, "OR_Chemical", "Grey_OR_Chemical"),
-        (Role::OrAaTrooper, None, "OR_AATrooper", "Grey_OR_AATrooper"),
-        (Role::AtSonicTank, None, "AT_SonicTank", "grey_AT_SonicTank"),
-        (Role::OrSaboteur, None, "OR_Saboteur", "Grey_OR_Saboteur"),
-        (Role::OrMortar, None, "OR_mortar", "grey_OR_mortar"),
-        (Role::AtTrike, None, "At_Trike", "grey_AT_Trike"),
-        (Role::AtRepairUnit, None, "AT_Repair", "grey_AT_Repair"),
-        (Role::AtMongoose, None, "At_Mongoose", "grey_AT_Mongoose"),
-        (
-            Role::AtMinotaurus,
-            None,
-            "At_Minotaurus",
-            "grey_AT_Minotaurus",
-        ),
-        (Role::AtApc, None, "AT_APC", "grey_AT_APC"),
-        (Role::AtOrni, None, "AT_Ornithopter", "grey_AT_Ornithopter"),
-        (Role::AtAdp, None, "AT_Drone", "grey_AT_Drone"),
-        (Role::HkAssault, None, "HK_AsTank", "grey_HK_AsTank"),
-        (Role::HkInkVine, None, "HK_InkVine", "grey_HK_InkVine"),
-        (
-            Role::HkMissile,
-            None,
-            "HK_MissileTank",
-            "grey_HK_MissileTank",
-        ),
-        (Role::HkBuzzsaw, None, "HK_BuzzSaw", "grey_HK_BuzzSaw"),
-        (Role::HkFlame, None, "HK_FlameTank", "grey_HK_FlameTank"),
-        (
-            Role::HkDevastator,
-            None,
-            "HK_Devestator",
-            "grey_HK_Devestator",
-        ),
-        (Role::HkGunship, None, "HK_Gunship", "grey_HK_Gunship"),
-        (Role::HkAdp, None, "HK_Airgun", "grey_HK_Airgun"),
-        (Role::OrDustScout, None, "OR_DustScout", "grey_OR_DustScout"),
-        (Role::OrLaserTank, None, "OR_LaserTank", "grey_OR_LaserTank"),
-        (Role::OrApc, None, "OR_APC", "grey_OR_APC"),
-        (Role::OrKobra, None, "OR_Kobra", "grey_OR_Kobra"),
-        (Role::OrEits, None, "OR_EITS", "grey_OR_EITS"),
-        (Role::OrAdp, None, "OR_ADD", "grey_OR_ADD"),
-        (
-            Role::AdvCarryall,
-            Some(Atreides),
-            "AT_ADVCarryall",
-            "grey_AT_ADVCarryall",
-        ),
-        (
-            Role::AdvCarryall,
-            Some(Harkonnen),
-            "HK_ADVCarryall",
-            "grey_HK_ADVCarryall",
-        ),
-        (
-            Role::AdvCarryall,
-            Some(Ordos),
-            "OR_ADVCarryall",
-            "grey_OR_ADVCarryall",
-        ),
-        (Role::Carryall, None, "G_Carryall", "grey_G_Carryall"),
-        (Role::Mcv, None, "G_MCV", "grey_G_MCV"),
-        (Role::Harvester, None, "G_Harvester", "grey_G_Harvester"),
-        (
-            Role::Barracks,
-            Some(Atreides),
-            "AT_Barracks",
-            "grey_AT_Barracks",
-        ),
-        (
-            Role::Barracks,
-            Some(Harkonnen),
-            "HK_Barraks",
-            "grey_HK_Barraks",
-        ),
-        (
-            Role::Barracks,
-            Some(Ordos),
-            "OR_Barracks",
-            "grey_OR_Barracks",
-        ),
-        (
-            Role::Factory,
-            Some(Atreides),
-            "AT_Factory",
-            "grey_AT_Factory",
-        ),
-        (
-            Role::Factory,
-            Some(Harkonnen),
-            "HK_Factory",
-            "grey_HK_Factory",
-        ),
-        (Role::Factory, Some(Ordos), "OR_Factory", "grey_OR_Factory"),
-        (Role::Hanger, Some(Atreides), "AT_Hanger", "grey_AT_Hanger"),
-        (
-            Role::Hanger,
-            Some(Harkonnen),
-            "HK_Hang_ico",
-            "grey_HK_Hang_ico",
-        ),
-        (Role::Hanger, Some(Ordos), "OR_Hanger", "grey_OR_Hanger"),
-        (
-            Role::Helipad,
-            Some(Atreides),
-            "AT_Helipad",
-            "grey_AT_Helipad",
-        ),
-        (
-            Role::Helipad,
-            Some(Harkonnen),
-            "HK_Helipad",
-            "grey_HK_Helipad",
-        ),
-        (
-            Role::Outpost,
-            Some(Atreides),
-            "AT_Outpost",
-            "grey_AT_Outpost",
-        ),
-        (
-            Role::Outpost,
-            Some(Harkonnen),
-            "HK_Outpost",
-            "grey_HK_Outpost",
-        ),
-        (Role::Outpost, Some(Ordos), "OR_Outpost", "grey_OR_Outpost"),
-        (
-            Role::Refinery,
-            Some(Atreides),
-            "AT_Refinery",
-            "grey_AT_Refinery",
-        ),
-        (
-            Role::Refinery,
-            Some(Harkonnen),
-            "HK_Refinery",
-            "grey_HK_Refinery",
-        ),
-        (
-            Role::Refinery,
-            Some(Ordos),
-            "OR_Refinery",
-            "grey_OR_Refinery",
-        ),
-        (Role::Palace(Atreides), None, "AT_Palace", "grey_AT_Palace"),
-        (Role::Palace(Harkonnen), None, "HK_Palace", "grey_HK_Palace"),
-        (Role::Palace(Ordos), None, "OR_Palace", "grey_OR_Palace"),
-        (Role::AtPillbox, None, "AT_Pillbox", "grey_AT_Pillbox"),
-        (
-            Role::AtRocketTurret,
-            None,
-            "AT_RocketTurret",
-            "grey_AT_RocketTurret",
-        ),
-        (
-            Role::HkFlameTurret,
-            None,
-            "HK_FlameTurret",
-            "grey_HK_FlameTurret",
-        ),
-        (Role::HkGunTurret, None, "HK_GunTurret", "grey_HK_GunTurret"),
-        (Role::OrGasTurret, None, "OR_gasturret", "grey_OR_gasturret"),
-        (
-            Role::OrPopUpTurret,
-            None,
-            "OR_popupturret",
-            "grey_OR_popupturret",
-        ),
-        (
-            Role::Windtrap,
-            Some(Atreides),
-            "AT_Windtrap",
-            "grey_AT_Windtrap",
-        ),
-        (
-            Role::Windtrap,
-            Some(Harkonnen),
-            "HK_Windtrap",
-            "grey_HK_Windtrap",
-        ),
-        (
-            Role::Windtrap,
-            Some(Ordos),
-            "OR_Windtrap",
-            "grey_OR_Windtrap",
-        ),
-        // The disc keeps only these of the large windtrap's and the smelter's: none of the
-        // Atreides' large windtrap, and only the grey of the Ordos' two.
-        (
-            Role::LaWindtrap,
-            Some(Harkonnen),
-            "HK_UpgWTrap",
-            // The disc has no grey one.
-            "HK_UpgWTrap",
-        ),
-        (
-            Role::Smelter,
-            Some(Atreides),
-            "AT_Smelter",
-            "Grey_AT_Smelter",
-        ),
-        (
-            Role::Smelter,
-            Some(Harkonnen),
-            "HK_Smelter",
-            "grey_HK_Smelter",
-        ),
-        (
-            Role::Starport,
-            Some(Atreides),
-            "AT_StarPort",
-            "grey_AT_StarPort",
-        ),
-        (
-            Role::Starport,
-            Some(Harkonnen),
-            "HK_StarPort",
-            "grey_HK_StarPort",
-        ),
-        (
-            Role::Starport,
-            Some(Ordos),
-            "OR_StarPort",
-            "grey_OR_StarPort",
-        ),
-        // Every house's, as the original's ArtIni.txt has it.
-        (Role::Wall, None, "HK_Wall", "grey_HK_Wall"),
-        (Role::TlFleshVat, None, "TL_FleshVat", "grey_TL_FleshVat"),
-        (Role::IxResCentre, None, "IX_ResCentre", "grey_IX_ResCentre"),
-        (Role::GuPalace, None, "GU_Palace", "Grey_Gu_Palace"),
-        (Role::ImBarracks, None, "IM_Barracks", "Grey_IM_Barracks"),
-        (Role::FrCamp, None, "FR_Camp", "Grey_FR_Camp"),
-        (
-            Role::TlContaminator,
-            None,
-            "TL_Contaminator",
-            "grey_TL_Contaminator",
-        ),
-        (
-            Role::IxInfiltrator,
-            None,
-            "IX_Infiltrator",
-            "grey_IX_Infiltrator",
-        ),
-        (Role::GuMaker, None, "GU_Maker", "grey_GU_Maker"),
-        (Role::GuNiabTank, None, "GU_NIABTank", "grey_GU_NIABTank"),
-        (Role::OrDeviator, None, "OR_Deviator", "grey_OR_Deviator"),
-        // Its `ArtIni` gives it the radar's icons, as its model.
-        (Role::IxProjector, None, "IX_Radar", "grey_IX_Radar"),
-        (Role::ImSardaukar, None, "IM_Sardaukar", "grey_IM_Sardaukar"),
-        (
-            Role::ImAdvSardaukar,
-            None,
-            "IM_ADVSardaukar",
-            "grey_IM_ADVSardaukar",
-        ),
-        (Role::FrFremen, None, "FR_Fremen", "Grey_FR_Fremen"),
-        (Role::TlLeech, None, "TL_Leech", "grey_TL_Leech"),
-        (Role::FrAdvFremen, None, "FR_ADVFremen", "grey_FR_ADVFremen"),
-    ]
-};
-
-/// The buttons of the palaces' superweapons, lit and grey, as the original's `ArtIni.txt`
-/// names them.
-const SUPERWEAPON_ICONS: [(Superweapon, &str, &str); 3] = [
-    (
-        Superweapon::HkDeathHand,
-        "HK_DeathHand",
-        "grey_HK_DeathHand",
-    ),
-    (Superweapon::AtHawkWeapon, "AT_Hawk", "grey_AT_Hawk"),
-    (Superweapon::OrBeamWeapon, "OR_Chaos", "grey_OR_Chaos"),
-];
-
-/// The build buttons of what only the Upgrades menu shows, for each house: the pad a refinery
-/// gains, the original's RefineryDock, and the construction yard, lit and grey.
-const UPGRADE_ICONS: [(Faction, [(&str, &str); 2]); 3] = [
-    (
-        Faction::Atreides,
-        [
-            ("AT_RefineryPAD", "grey_AT_RefineryPAD"),
-            ("Ico2_acy", "grey_Ico2_acy"),
-        ],
-    ),
-    (
-        Faction::Harkonnen,
-        [
-            ("HK_RefineryPAD", "grey_HK_RefineryPAD"),
-            ("Ico2_hcy", "grey_Ico2_hcy"),
-        ],
-    ),
-    (
-        Faction::Ordos,
-        [
-            ("OR_RefineryPAD", "grey_OR_RefineryPAD"),
-            ("ORico2_acy", "grey_ORico2_acy"),
-        ],
-    ),
-];
 
 /// What the name of the turret a soldier fires from once dug in has in it.
 const DUG_IN_TURRET: &str = "::1";
@@ -852,209 +147,7 @@ const SEARCHLIGHT: &str = "spotlight";
 /// The part of a Kobra's model that swings its raised cannon round.
 const SWIVEL: &str = "gunpivot";
 
-/// Each house's pieces of wall, in the order of `WallPiece`: named as the disc's models of
-/// them are, its `Xaf` and then "", "_End", "_Middle", "_Corner", "_TJoin" or "_Cross" before
-/// the detail and damage letters.
-const WALLS: [(Faction, [&str; 6]); 3] = [
-    (
-        Faction::Atreides,
-        [
-            "Buildings\\AT_Wall_H0.xbf",
-            "Buildings\\AT_Wall_End_H0.xbf",
-            "Buildings\\AT_Wall_Middle_H0.xbf",
-            "Buildings\\AT_Wall_Corner_H0.xbf",
-            "Buildings\\AT_Wall_TJoin_H0.xbf",
-            "Buildings\\AT_Wall_Cross_H0.xbf",
-        ],
-    ),
-    (
-        Faction::Harkonnen,
-        [
-            "Buildings\\HK_Wall_H0.xbf",
-            "Buildings\\HK_Wall_End_H0.xbf",
-            "Buildings\\HK_Wall_Middle_H0.xbf",
-            "Buildings\\HK_Wall_Corner_H0.xbf",
-            "Buildings\\HK_Wall_TJoin_H0.xbf",
-            "Buildings\\HK_Wall_Cross_H0.xbf",
-        ],
-    ),
-    (
-        Faction::Ordos,
-        [
-            "Buildings\\OR_Wall_H0.xbf",
-            "Buildings\\OR_Wall_End_H0.xbf",
-            "Buildings\\OR_Wall_Middle_H0.xbf",
-            "Buildings\\OR_Wall_Corner_H0.xbf",
-            "Buildings\\OR_Wall_TJoin_H0.xbf",
-            "Buildings\\OR_Wall_Cross_H0.xbf",
-        ],
-    ),
-];
-
-/// The original's model of each kind of scenery, by the rules' name for it.
-#[rustfmt::skip]
-/// The disc's models of the rules' extra kinds, by their rules' names.
-const EXTRAS: &[(&str, &str)] = &[
-    ("INYak", "Units\\in_yak_h0.xbf"),
-    ("INYakHauder", "Units\\in_yakhauder_h0.xbf"),
-    ("INYakRider", "Units\\in_yakrider_h0.xbf"),
-    ("ATGeneral", "Units\\at_general_h0.xbf"),
-    ("ATMilitia", "Units\\at_militia_h0.xbf"),
-    ("ATINBrancastle", "Buildings\\at_in_brancastle_h0.xbf"),
-    ("BeaconFlare", "Buildings\\beaconflare_h0.xbf"),
-    ("FakeHarvester", "Units\\g_harvester_h0.xbf"),
-    ("GURefinery", "Buildings\\gu_refinery_h0.xbf"),
-    ("GUScavenger", "Units\\G_Scavenger_H0.xbf"),
-    ("IMTank", "Units\\IN_IM_Tank_H0.xbf"),
-    ("IMAPC", "Units\\IN_IM_APC_H0.xbf"),
-    ("ORGeneral", "Units\\OR_General_H0.XBF"),
-    ("GUAdvisor", "Units\\GU_Man_H0.XBF"),
-    ("CubScout", "Units\\HK_Scout_H0.xbf"),
-    ("IMDropShip", "Units\\IM_DropShip_H0.XBF"),
-    ("TLINFlyer", "Units\\TL_IN_Flyer_H0.xbf"),
-    ("StuntFrigate", "Units\\G_Frigate_H0.xbf"),
-    ("Frigate", "Units\\G_Frigate_H0.xbf"),
-    ("HKINStepHouse", "Buildings\\HK_IN_Stephouse_H0.xbf"),
-    ("HKINRockHouse", "Buildings\\HK_IN_RockHouse_h0.xbf"),
-    ("HKINPyramid", "Buildings\\HK_IN_Pyramid_H0.xbf"),
-    ("HKINHexhouse", "Buildings\\HK_IN_Hexhouse_H0.xbf"),
-    ("HKINHammock", "Buildings\\HK_IN_Hammock_H0.xbf"),
-    ("ORINOuthouse", "Buildings\\OR_IN_OutHouse_H0.xbf"),
-    ("ORINSnakehouse", "Buildings\\OR_IN_Snake_H0.xbf"),
-    ("ATINEagleHouse", "Buildings\\AT_IN_EagleHouse_H0.xbf"),
-    ("Ship", "Buildings\\CN_IN_Ship_H0.xbf"),
-    ("AKINSilo", "Buildings\\AK_IN_Silo_H0.xbf"),
-    ("GUWormhead", "Buildings\\gu_wormhead_h0.xbf"),
-    ("GUbubble", "Buildings\\gu_bubble_h0.xbf"),
-    ("Guglasstank", "Buildings\\gu_glasstank_h0.xbf"),
-    ("GUMegaCannon", "Buildings\\in_gu_megacannon_h0.xbf"),
-    ("GUNIAP", "Units\\gu_in_niap_h0.xbf"),
-    ("GUpyramid", "Buildings\\gu_pyramid_h0.xbf"),
-    ("IMGeneral", "Units\\im_general_h0.xbf"),
-    ("IMMonument", "Buildings\\im_monument_h0.xbf"),
-    ("INBuggy", "Units\\in_buggy_h0.xbf"),
-    ("INFRBiker", "Units\\in_fr_biker_h0.xbf"),
-    ("INGUJackelHouse", "Buildings\\in_gu_jackelhouse_h0.xbf"),
-    ("INIMShed", "Buildings\\in_im_shed_h0.xbf"),
-    ("INIMShed2", "Buildings\\in_im_shed2_h0.xbf"),
-    ("INIXDome", "Buildings\\in_ix_dome_h0.xbf"),
-    ("INIXTower", "Buildings\\in_ix_tower_h0.xbf"),
-    ("INIXTower2", "Buildings\\in_ix_tower2_h0.xbf"),
-    ("INIXTransport", "Units\\in_ix_transport_h0.xbf"),
-    ("INMedicalVehicle", "Units\\in_medical_h0.xbf"),
-    ("INSandCrawler", "Units\\in_sandcrawler_h0.xbf"),
-    ("INTLTransport", "Units\\in_tl_transport_h0.xbf"),
-    ("INTLWalker", "Units\\in_tl_walker_h0.xbf"),
-    ("INTLWindtrap", "Buildings\\in_tl_windtrap_h0.xbf"),
-    ("IXMegaCannon", "Buildings\\in_ix_megacannon_h0.xbf"),
-    ("IXWall", "Buildings\\ix_wall_h0.xbf"),
-    ("IXRefinery", "Buildings\\ix_refinery_h0.xbf"),
-    ("IXScientist", "Units\\ix_scientist_h0.xbf"),
-    ("IXSlave", "Units\\ix_slave_h0.xbf"),
-    ("IXWindtrap", "Buildings\\ix_windtrap_h0.xbf"),
-    ("SMQuad", "Units\\sm_quad_h0.xbf"),
-    ("StuntATADVCarryall", "Units\\at_carryall_h0.xbf"),
-    ("TLINGreenhouse", "Buildings\\tl_in_greenhouse_h0.xbf"),
-    ("TLScientist", "Units\\tl_scientist_h0.xbf"),
-    ("TLTurret", "Buildings\\tl_turret_h0.xbf"),
-    ("Whale", "Buildings\\cn_in_whale_h0.xbf"),
-    // The art gives the Duke the Atreides general's model.
-    ("DukeAchillus", "Units\\at_general_h0.xbf"),
-];
-
-const SCENERY: &[(&str, &str)] = &[
-    ("AKINDrKynes", "Buildings\\AK_IN_DrKynes_H0.xbf"),
-    ("AKINNoddingDonkey", "Buildings\\AK_IN_NoddingDonkey_H0.xbf"),
-    ("AKINhungfigure", "Buildings\\AK_IN_hungfigure_H0.xbf"),
-    ("AKINhungfigure3", "Buildings\\AK_IN_hungfigure3_H0.xbf"),
-    ("AKINhungfigure4", "Buildings\\AK_IN_hungfigure4_H0.xbf"),
-    ("ATINHouse2", "Buildings\\AT_IN_house2_H0.xbf"),
-    ("ATINHouse3", "Buildings\\AT_IN_house3_H0.xbf"),
-    ("ATINHouse4", "Buildings\\AT_IN_house4_H0.xbf"),
-    ("ATINStPauls", "Buildings\\AT_IN_Stpauls_H0.xbf"),
-    ("ATINSultan", "Buildings\\AT_IN_Sultan_H0.xbf"),
-    ("BirdBuilding", "Buildings\\AK_IN_Vultures_H0.xbf"),
-    ("CNINATTree", "Buildings\\CN_IN_ATTree_H0.Xbf"),
-    ("CNINATTree2", "Buildings\\CN_IN_ATTree2_H0.xbf"),
-    ("CNINATTree3", "Buildings\\CN_IN_ATTree3_H0.xbf"),
-    ("CNINATTree4", "Buildings\\CN_IN_ATTree4_H0.xbf"),
-    (
-        "GPSFXGreensmokeNL",
-        "Buildings\\GP_SFX_GreenSmoke_NL_H0.xbf",
-    ),
-    ("GPSFXLavasmoke", "Buildings\\GP_SFX_LavaSmoke_H0.xbf"),
-    ("GPSFXLavasmokeNL", "Buildings\\GP_SFX_LavaSmoke_NL_H0.xbf"),
-    ("HKINApartments", "Buildings\\HK_IN_Apartments_H0.xbf"),
-    ("HKINGiediRef", "Buildings\\HK_IN_house_H0.xbf"),
-    ("HKINHouse", "Buildings\\HK_IN_house_H0.xbf"),
-    ("HKINHouse2", "Buildings\\HK_IN_house2_H0.xbf"),
-    ("HKINHouse3", "Buildings\\HK_IN_house3_H0.xbf"),
-    ("HKINHouse5", "Buildings\\HK_IN_house5_H0.xbf"),
-    ("HKINHut", "Buildings\\HK_IN_Hut_H0.XBF"),
-    ("HKINMossPalace", "Buildings\\HK_IN_Mosspalace_H0.xbf"),
-    ("HKINSultan", "Buildings\\HK_IN_Sultan_H0.xbf"),
-    ("HKINTYower", "Buildings\\HK_IN_TYower_H0.xbf"),
-    ("HKINTennament", "Buildings\\HK_IN_Tennament_H0.xbf"),
-    ("HKINTennament2", "Buildings\\HK_IN_Tennament_H0.xbf"),
-    ("HKINTownhall", "Buildings\\HK_IN_Townhall_H0.xbf"),
-    ("HKINTrafford", "Buildings\\HK_IN_Trafford_H0.xbf"),
-    ("HKINTwafford", "Buildings\\HK_IN_Twafford_H0.xbf"),
-    ("HLINElectricVent", "Buildings\\HL_IN_ElectricVent_H0.xbf"),
-    ("HLINLighGate", "Buildings\\HL_IN_LightningGate_H0.xbf"),
-    ("HLINMHut2", "Buildings\\HL_IN_Mhut2_H0.xbf"),
-    ("HLINMhut", "Buildings\\HL_IN_MHut_H0.xbf"),
-    ("HLINOxygen", "Buildings\\HL_IN_Oxygen_H0.xbf"),
-    ("INCrash", "Buildings\\IN_aircrash_h0.xbf"),
-    ("INFRCampFire", "Buildings\\IN_FR_Campfire_H0.xbf"),
-    ("INFRTent", "Buildings\\IN_FR_Tent_H0.xbf"),
-    ("INFRTent2", "Buildings\\IN_FR_Tent2_H0.xbf"),
-    ("INHouse", "Buildings\\IN_House_H0.XBF"),
-    ("INMartHouse", "Buildings\\IN_MartHouse_H0.XBF"),
-    ("INMartHouse2", "Buildings\\IN_MartHouse2_H0.XBF"),
-    ("INMedicalWreck", "Buildings\\IN_MedicalWreck_h0.xbf"),
-    ("INPalace", "Buildings\\IN_palace_H0.xbf"),
-    ("INStore", "Buildings\\IN_Store_H0.XBF"),
-    ("INStore2", "Buildings\\IN_Store2_H0.XBF"),
-    ("INWorkshop", "Buildings\\IN_Workshop_H0.XBF"),
-    ("IXTransport", "Buildings\\IN_IX_Transportwreck_H0.xbf"),
-    ("ORINBubbleHouse", "Buildings\\or_in_bubble_h0.XBF"),
-    ("ORINIndi", "Buildings\\OR_IN_Indi_H0.xbf"),
-    ("ORINTower", "Buildings\\OR_IN_Tower_H0.xbf"),
-    ("ORINTower2", "Buildings\\OR_IN_Tower2_H0.xbf"),
-    ("ORINTownhall", "Buildings\\OR_IN_TownHall_H0.xbf"),
-    ("ORINhall", "Buildings\\Or_IN_Hall_H0.xbf"),
-    ("SMStarport", "Buildings\\SM_StarPort_H0.xbf"),
-    ("Seaguls", "Buildings\\CN_IN_Seaguls_H0.xbf"),
-    ("TLTransport", "Buildings\\IN_TL_Transportwreck_H0.xbf"),
-];
-
-/// The original's model of each kind of crate.
-const CRATES: [(CrateKind, &str); 5] = [
-    (CrateKind::Money, "crates\\G_Crates_H0.xbf"),
-    (CrateKind::Sardaukar, "crates\\Crate_IM_Sarcophahus_H0.xbf"),
-    (CrateKind::Contaminator, "crates\\Crate_TL_Egg_H0.xbf"),
-    (CrateKind::Infiltrator, "crates\\Crate_IX_Pod_H0.xbf"),
-    (CrateKind::Leech, "crates\\Crate_TL_Transport_H0.xbf"),
-];
-
-/// The original's model of each of the rules' `[DebrisTypes]`: its art list's `Xaf`, read
-/// as the `.xbf` of that name in its debris folder, as the original reads it.
-const DEBRIS: [(Debris, &str); 3] = [
-    (Debris::Large, "debris\\debris.xbf"),
-    (Debris::Medium, "debris\\debris1.xbf"),
-    (Debris::Small, "debris\\debris2.xbf"),
-];
-
-/// The construction yard each house's MCV deploys into.
-const CONSTRUCTION_YARDS: [(Faction, &str); 3] = [
-    (Faction::Atreides, "Buildings\\AT_conyard_H0.XbF"),
-    (Faction::Harkonnen, "Buildings\\HK_conyard_H0.XbF"),
-    (Faction::Ordos, "Buildings\\OR_conyard_H0.XBF"),
-];
-
-/// The folder of the buildings' and towers' models, which have damaged ones too.
-const BUILDINGS: &str = "buildings\\";
-/// What the name of a whole model ends with, and what those of its damaged ones do instead,
+/// What the name of a building's or a tower's whole model ends with, and what those of its damaged ones do instead,
 /// as it is damaged and then badly.
 const WHOLE: &str = "_h0.";
 const DAMAGED: [&str; 2] = ["_h1.", "_h2."];
@@ -1218,12 +311,8 @@ struct Original {
     pictures: Vec<u8>,
     /// How many pictures the models, spice and build buttons have, after which a map's own come.
     layers: usize,
-    /// Which of the pictures each of `ICONS` is, lit and grey, if the disc has it.
-    icons: Vec<Option<(usize, usize)>>,
-    /// Which of the pictures each of `UPGRADE_ICONS` is, a house's pad and then its yard.
-    upgrade_icons: Vec<[Option<(usize, usize)>; 2]>,
-    /// Which of the pictures each of `SUPERWEAPON_ICONS` is, lit and grey, if the disc has it.
-    superweapon_icons: Vec<Option<(usize, usize)>>,
+    /// Which of the pictures each of the build buttons' is, by its name.
+    icons: HashMap<&'static str, usize>,
     /// Each of `MENU_SCENES`, if the disc has it.
     menus: Vec<Option<frontend::Scene>>,
     /// The units the new units screen shows, by their models' files in lower case, and what
@@ -1946,34 +1035,35 @@ pub(super) fn draw_spice(
     }
 }
 
-/// The models the game draws with, by their names in the data file.
-fn model_names() -> impl Iterator<Item = &'static str> {
-    let names = MODELS.iter().map(|&(_, _, name)| name);
-    let names = names.chain(CONSTRUCTION_YARDS.iter().map(|&(_, name)| name));
-    let names = names.chain(WALLS.iter().flat_map(|(_, pieces)| pieces.iter().copied()));
-    let names = names.chain([TORNADO, FRIGATE, SURFACE_WORM, BIG_WORM]);
-    let names = names.chain([
+/// The models the game draws with, by their names in the data file, each once.
+fn model_names() -> Vec<&'static str> {
+    let sights = [
+        TORNADO,
+        FRIGATE,
+        SURFACE_WORM,
+        BIG_WORM,
         DEATH_HAND,
         DEATH_HAND_BLAST,
         HAWK_BEAM,
         HAWK_STRIKE,
         PALACE_LIGHTNING,
         CHAOS_STRIKE,
-        HAWK_MARK,
-    ]);
-    let names = names.chain(CHAOS_MARKS);
-    let names = names.chain(EXPLOSIONS.iter().map(|&(_, name)| name));
-    let names = names.chain(WORMSIGNS);
-    let names = names.chain(SCENERY.iter().map(|&(_, name)| name));
-    let names = names.chain(EXTRAS.iter().map(|&(_, name)| name));
-    let names = names.chain(CRATES.iter().map(|&(_, name)| name));
-    let names = names.chain(DEBRIS.iter().map(|&(_, name)| name));
-    names.chain(
-        GUN_LOOKS
-            .iter()
-            .flat_map(|look| [look.muzzle, look.bullet, look.hit])
-            .flatten(),
-    )
+    ];
+    let guns = guns().flat_map(|gun| [gun.flash, gun.shot, gun.hit]);
+    let named = sights
+        .into_iter()
+        .chain(HAWK_MARKS)
+        .chain(CHAOS_MARKS)
+        .chain(WORMSIGNS)
+        .chain(EXPLOSIONS.map(|(_, name)| name))
+        .chain(DEBRIS.map(|(_, name)| name))
+        .chain(CRATES.map(|(_, name)| name))
+        .chain(guns.flatten());
+    let mut names = art::models();
+    names.extend(named.filter_map(art::named));
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// What drawing the game needs off the disc, by its names: every model it shows, every picture
@@ -1989,18 +1079,8 @@ pub fn needed() -> Vec<Needed> {
     };
     let pictures = LOGOS
         .into_iter()
-        .chain(ICONS.iter().flat_map(|&(_, _, lit, grey)| [lit, grey]))
-        .chain(
-            UPGRADE_ICONS
-                .iter()
-                .flat_map(|(_, pictures)| pictures.iter().flat_map(|&(lit, grey)| [lit, grey])),
-        )
-        .chain(
-            SUPERWEAPON_ICONS
-                .iter()
-                .flat_map(|&(_, lit, grey)| [lit, grey]),
-        )
         .map(|name| format!("{name}.tga"))
+        .chain(art::buttons().into_iter().map(str::to_string))
         .chain((0..STEALTH_FRAMES).map(|frame| format!("hackedstealth{frame}.tga")))
         .chain([SPICE, INK, RETICULE, STAIN, FONT_PICTURE].map(str::to_string))
         .map(|name| format!("{TEXTURES}{name}"));
@@ -2014,6 +1094,7 @@ pub fn needed() -> Vec<Needed> {
                 .map(|(_, name)| format!("{CURSOR_FOLDER}{name}.xbf")),
         );
     model_names()
+        .into_iter()
         .map(str::to_string)
         .chain(pictures)
         .chain([HALO_SCRIPT.to_string()])
@@ -2039,21 +1120,17 @@ fn read_shapes(disc: &Path) -> Option<Original> {
     let archive = Archive::open(&index, &disc.join(DATA))?;
     let mut pictures = HashMap::new();
     let mut shapes: HashMap<_, _> = model_names()
+        .into_iter()
         .filter_map(|name| Some((name, read_shape(&archive, name, &mut pictures)?)))
         .collect();
     let variant = |name: &str, of: &str| {
-        let lower = name.to_lowercase();
-        let at = lower.rfind(WHOLE)?;
-        Some(format!(
-            "{}{of}{}",
-            &lower[..at],
-            &lower[at + WHOLE.len()..]
-        ))
+        let (before, after) = name.rsplit_once(WHOLE)?;
+        Some(format!("{before}{of}{after}"))
     };
     let buildings: Vec<&'static str> = shapes
         .keys()
         .copied()
-        .filter(|name| name.to_lowercase().starts_with(BUILDINGS))
+        .filter(|name| name.starts_with(art::BUILDINGS))
         .collect();
     let mut damaged: HashMap<_, _> = buildings
         .iter()
@@ -2082,8 +1159,8 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         .collect();
     // A joined piece of wall with no construction model goes up as the plain one does
     // (0x4fa928), and every piece plays the plain one's runs.
-    for (_, [plain, joined @ ..]) in WALLS {
-        let Some(single) = constructing.get(plain).cloned() else {
+    for [plain, joined @ ..] in HOUSES.into_iter().filter_map(art::walls) {
+        let Some(single) = constructing.get(plain.as_str()).cloned() else {
             continue;
         };
         for piece in joined {
@@ -2179,23 +1256,15 @@ fn read_shapes(disc: &Path) -> Option<Original> {
                 .map(|row| image.pixels[row * image.width].map(|c| f32::from(c) / 255.0))
                 .collect()
         });
-    let mut give = |name: &str| {
-        let image = xbf::tga(&archive.read(&format!("{TEXTURES}{name}.tga"))?)?;
-        pictures.extend(square(&image, false));
-        layers += 1;
-        Some(layers - 1)
-    };
-    let icons: Vec<_> = ICONS
+    let buttons = art::buttons();
+    let icons: HashMap<_, _> = buttons
         .iter()
-        .map(|&(_, _, lit, grey)| Some((give(lit)?, give(grey)?)))
-        .collect();
-    let upgrade_icons: Vec<[_; 2]> = UPGRADE_ICONS
-        .iter()
-        .map(|(_, pictures)| pictures.map(|(lit, grey)| Some((give(lit)?, give(grey)?))))
-        .collect();
-    let superweapon_icons: Vec<_> = SUPERWEAPON_ICONS
-        .iter()
-        .map(|&(_, lit, grey)| Some((give(lit)?, give(grey)?)))
+        .filter_map(|&name| {
+            let image = xbf::tga(&archive.read(&format!("{TEXTURES}{name}"))?)?;
+            pictures.extend(square(&image, false));
+            layers += 1;
+            Some((name, layers - 1))
+        })
         .collect();
     let interface = Interface::open(disc)?;
     let mut given = frontend::Given::default();
@@ -2277,16 +1346,14 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         })
         .collect();
     // Each was found on the disc before, so one not read is damaged.
-    let whole = model_names().all(|name| shapes.contains_key(name))
+    let whole = model_names().iter().all(|name| shapes.contains_key(name))
         && logos.len() == LOGOS.len()
         && stealth.len() == STEALTH_FRAMES
         && [ink, stain, reticule].iter().all(Option::is_some)
         && spice.is_some()
         && halo.is_some()
         && lettering.is_some()
-        && icons.iter().all(Option::is_some)
-        && upgrade_icons.iter().flatten().all(Option::is_some)
-        && superweapon_icons.iter().all(Option::is_some)
+        && icons.len() == buttons.len()
         && menus.iter().all(Option::is_some)
         && cursors.iter().all(Option::is_some)
         && sidebar_frame.is_some()
@@ -2308,8 +1375,6 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         pictures,
         layers,
         icons,
-        upgrade_icons,
-        superweapon_icons,
         menus,
         new_units,
         new_unit_stand,
@@ -2730,7 +1795,7 @@ fn read_shape(
     let (square, height) = halo_square(&model.objects, &shape).unwrap_or((footprint, top));
     shape.reach = square;
     shape.halo_height = height.max(top + HALO_CLEARANCE);
-    let building = name.to_lowercase().starts_with(BUILDINGS);
+    let building = name.starts_with(art::BUILDINGS);
     read_particles(archive, &model, pictures, &mut shape, building);
     // With no part to lift its barrel, it is what holds the end of its first weapon that does.
     if !shape.parts.iter().any(|part| part.lift)
@@ -3501,34 +2566,23 @@ fn shape_of(unit: &Unit) -> Option<&'static Shape> {
     damaged.or_else(|| original.shapes.get(name))
 }
 
+/// The model of what the rules call this, if it has been read.
+fn shape_named(name: &str) -> Option<&'static Shape> {
+    ORIGINAL.get()?.shapes.get(art::named(name)?)
+}
+
 /// The name of the original's whole model of a unit.
 fn model_name(unit: &Unit) -> Option<&'static str> {
     if unit.role == Role::Wall {
         let (piece, _) = WallPiece::of(unit.wall_joins);
-        WALLS
-            .iter()
-            .find(|&&(house, _)| house == unit.house)
-            .map(|(_, pieces)| pieces[piece as usize])
+        art::walls(unit.house).map(|pieces| pieces[piece as usize].as_str())
     } else if unit.role == Role::Mcv && (unit.deployed || assembling(unit).is_some()) {
-        CONSTRUCTION_YARDS
-            .iter()
-            .find(|&&(house, _)| house == unit.house)
-            .map(|&(_, name)| name)
-    } else if let Role::Extra(extra) = unit.role {
-        EXTRAS
-            .iter()
-            .find(|&&(rules_name, _)| rules_name == extra.rules_name())
-            .map(|&(_, name)| name)
-    } else if let Role::Prop(Prop::Scenery(scenery)) = unit.role {
-        SCENERY
-            .iter()
-            .find(|&&(rules_name, _)| rules_name == scenery.rules_name())
-            .map(|&(_, name)| name)
+        art::yard(unit.house)
+    } else if unit.role == Role::SurfaceWorm {
+        // It is drawn and heard as the worm it is the body of.
+        None
     } else {
-        MODELS
-            .iter()
-            .find(|&&(role, house, _)| role == unit.role && house.is_none_or(|h| h == unit.house))
-            .map(|&(_, _, name)| name)
+        art::model(unit.role, unit.house)
     }
 }
 
@@ -3882,44 +2936,29 @@ pub fn stealth(time: f32) -> Option<usize> {
 /// Which of the pictures given to the backend is the build button of this role for this
 /// house, grey while it cannot be made, once the disc's are read.
 pub fn icon(role: Role, house: Faction, grey: bool) -> Option<usize> {
-    let (lit, dim) = ORIGINAL.get()?.icons[icon_at(role, house)?]?;
-    Some(if grey { dim } else { lit })
+    picture(art::button(role, house, grey)?)
 }
 
 /// Which of the pictures is a palace's superweapon's button, grey while it charges.
 pub fn superweapon_icon(weapon: Superweapon, grey: bool) -> Option<usize> {
-    let at = SUPERWEAPON_ICONS
-        .iter()
-        .position(|&(of, ..)| of == weapon)?;
-    let (lit, dim) = ORIGINAL.get()?.superweapon_icons[at]?;
-    Some(if grey { dim } else { lit })
+    picture(art::superweapon_button(weapon, grey)?)
 }
 
 /// Which of the pictures is the Upgrades menu's button for a building of this role of this
-/// house: a refinery's is the pad it gains, a deployed MCV's the construction yard, and any
-/// other building's its own build button.
+/// house, grey while it cannot be upgraded.
 pub fn upgrade_icon(role: Role, house: Faction, grey: bool) -> Option<usize> {
-    let which = match role {
-        Role::Refinery => 0,
-        Role::Mcv => 1,
-        _ => return icon(role, house, grey),
-    };
-    let at = UPGRADE_ICONS.iter().position(|&(of, _)| of == house)?;
-    let (lit, dim) = ORIGINAL.get()?.upgrade_icons[at][which]?;
-    Some(if grey { dim } else { lit })
+    picture(art::upgrade_button(role, house, grey)?)
 }
 
-/// Which of `ICONS` is the build button of this role for this house.
-fn icon_at(role: Role, house: Faction) -> Option<usize> {
-    ICONS
-        .iter()
-        .position(|&(of, only, ..)| of == role && only.is_none_or(|h| h == house))
+/// Which of the pictures given to the backend is the build button's of this name.
+fn picture(name: &str) -> Option<usize> {
+    ORIGINAL.get()?.icons.get(name).copied()
 }
 
 /// Whether the disc is known to have a build button for this role of this house.
 #[cfg(test)]
 pub fn names_icon(role: Role, house: Faction) -> bool {
-    icon_at(role, house).is_some()
+    art::button(role, house, false).is_some()
 }
 
 /// Whether a building going up, or an MCV's yard putting itself together or folding up, is
@@ -4660,10 +3699,7 @@ fn death_run<'a>(shape: &'a Shape, body: &Body) -> Option<&'a [(usize, usize)]> 
 /// Draws the original's tornado, as it is at this time of the battle, if it has been read:
 /// coming up out of the sand, whirling, and sinking back into it as it dies away.
 pub(super) fn draw_tornado(canvas: &mut Canvas, tornado: &Tornado, time: f32) -> bool {
-    let Some(shape) = ORIGINAL
-        .get()
-        .and_then(|original| original.shapes.get(TORNADO))
-    else {
+    let Some(shape) = shape_named(TORNADO) else {
         return false;
     };
     let frame = tornado_frame(shape, tornado.age(), tornado.left(), time);
@@ -4701,7 +3737,7 @@ pub(super) fn draw_shot(
 
 /// The disc's model of what a gun fires.
 fn shot_shape(gun: Gun) -> Option<&'static Shape> {
-    ORIGINAL.get()?.shapes.get(gun_look(gun)?.bullet?)
+    shape_named(gun.turret()?.shot?)
 }
 
 /// Which frame of its model's flight a shot is at, this many seconds in.
@@ -4712,11 +3748,11 @@ fn shot_frame(shape: &Shape, flown: f32) -> usize {
 /// Draws a gun's muzzle flash or its shot's hit with the disc's model of it, playing it once.
 /// False if the disc has none for it; true while it is over.
 pub(super) fn draw_effect(canvas: &mut Canvas, effect: &Effect) -> bool {
-    let Some(look) = gun_look(effect.gun) else {
+    let Some(gun) = effect.gun.turret() else {
         return false;
     };
-    let name = if effect.hit { look.hit } else { look.muzzle };
-    let Some(shape) = name.and_then(|name| ORIGINAL.get()?.shapes.get(name)) else {
+    let name = if effect.hit { gun.hit } else { gun.flash };
+    let Some(shape) = name.and_then(shape_named) else {
         return false;
     };
     let ranges = shape
@@ -4755,7 +3791,7 @@ pub(super) fn draw_burst(canvas: &mut Canvas, burst: &Burst) -> bool {
 /// The disc's model of one of the rules' explosions.
 fn burst_shape(explosion: Explosion) -> Option<&'static Shape> {
     let &(_, name) = EXPLOSIONS.iter().find(|&&(of, _)| of == explosion)?;
-    ORIGINAL.get()?.shapes.get(name)
+    shape_named(name)
 }
 
 /// Which frame of its model's sequence of this name a shot is at, this many seconds in, going
@@ -4806,10 +3842,7 @@ pub(super) fn draw_frigate(
     team: [f32; 3],
     time: f32,
 ) -> bool {
-    let Some(shape) = ORIGINAL
-        .get()
-        .and_then(|original| original.shapes.get(FRIGATE))
-    else {
+    let Some(shape) = shape_named(FRIGATE) else {
         return false;
     };
     let frame = frigate_frame(shape, frigate, time);
@@ -4870,7 +3903,7 @@ pub(super) fn draw_splat(
         terrain,
         fog,
         splat.at,
-        SPLAT_SIZE,
+        INK_VINE_SPLAT.size,
         splat.shown(),
         layer,
     );
@@ -4921,7 +3954,7 @@ fn lay_patch(
 /// Draws the original's surface worm as it is, if its model has been read: coming up, on its
 /// way, biting and going down each play their run of the model.
 pub(super) fn draw_surface_worm(canvas: &mut Canvas, worm: &SurfaceWorm, y: f32, time: f32) {
-    let Some(shape) = ORIGINAL.get().and_then(|o| o.shapes.get(SURFACE_WORM)) else {
+    let Some(shape) = shape_named(SURFACE_WORM) else {
         return;
     };
     let run = |name: &str| {
@@ -4986,7 +4019,7 @@ pub(super) fn draw_ruin(canvas: &mut Canvas, ruin: &Ruin, team: [f32; 3]) -> boo
 
 /// Draws the original's big worm coming up from below, its model played once through.
 pub(super) fn draw_rising_worm(canvas: &mut Canvas, worm: &RisingWorm, y: f32) {
-    let Some(shape) = ORIGINAL.get().and_then(|o| o.shapes.get(BIG_WORM)) else {
+    let Some(shape) = shape_named(BIG_WORM) else {
         return;
     };
     let ranges = shape
@@ -5006,10 +4039,7 @@ pub(super) fn draw_rising_worm(canvas: &mut Canvas, worm: &RisingWorm, y: f32) {
 
 /// Draws one of the original's wormsigns in the sand, played once.
 pub(super) fn draw_wormsign(canvas: &mut Canvas, sign: &Wormsign, y: f32) {
-    let Some(shape) = WORMSIGNS
-        .get(sign.sign)
-        .and_then(|&name| ORIGINAL.get()?.shapes.get(name))
-    else {
+    let Some(shape) = WORMSIGNS.get(sign.sign).and_then(|&name| shape_named(name)) else {
         return;
     };
     let ranges = shape
@@ -5053,7 +4083,7 @@ fn spectacle_shape(show: Show) -> Option<&'static Shape> {
         Show::PalaceLightning => PALACE_LIGHTNING,
         Show::ChaosStrike => CHAOS_STRIKE,
     };
-    ORIGINAL.get()?.shapes.get(name)
+    shape_named(name)
 }
 
 /// Draws one of the superweapons' sights, played once: where it happens, or on its palace,
@@ -5083,10 +4113,7 @@ pub(super) fn draw_spectacle(canvas: &mut Canvas, spectacle: &Spectacle, palace:
 /// Draws the Death Hand's missile flying, its nose along the way it goes, this many seconds
 /// out of its palace, playing its model's `Move`.
 pub(super) fn draw_death_hand(canvas: &mut Canvas, at: Point, (dx, dy, dz): Point, flown: f32) {
-    let Some(shape) = ORIGINAL
-        .get()
-        .and_then(|original| original.shapes.get(DEATH_HAND))
-    else {
+    let Some(shape) = shape_named(DEATH_HAND) else {
         return;
     };
     let frame = played(shape, MOVE, flown).unwrap_or(0);
@@ -5098,18 +4125,15 @@ pub(super) fn draw_death_hand(canvas: &mut Canvas, at: Point, (dx, dy, dz): Poin
 /// Draws the mark a palace's superweapon has put on a unit while it lasts: the hawk's over
 /// what flees, the lightning's of its size over what has turned on its side.
 pub(super) fn draw_mark(canvas: &mut Canvas, unit: &Unit, time: f32) {
+    let sized = |marks: [&'static str; 3], mark: Mark| marks[mark as usize];
     let name = if unit.fleeing > 0.0 {
-        Some(HAWK_MARK)
+        unit.hawk_mark().map(|mark| sized(HAWK_MARKS, mark))
     } else if unit.berserk > 0.0 {
-        unit.mark().map(|mark| match mark {
-            Mark::Small => CHAOS_MARKS[0],
-            Mark::Medium => CHAOS_MARKS[1],
-            Mark::Large => CHAOS_MARKS[2],
-        })
+        unit.chaos_mark().map(|mark| sized(CHAOS_MARKS, mark))
     } else {
         None
     };
-    let Some(shape) = name.and_then(|name| ORIGINAL.get()?.shapes.get(name)) else {
+    let Some(shape) = name.and_then(shape_named) else {
         return;
     };
     let played = (time * FRAMES_PER_SECOND) as usize + unit.id as usize * FRAMES_APART;
@@ -5175,7 +4199,7 @@ pub(super) fn draw_stain(
         terrain,
         fog,
         stain.at,
-        DEATH_HAND_SPLAT_SIZE,
+        DEATH_HAND_SPLAT.size,
         stain.shown(),
         layer,
     );
@@ -5338,14 +4362,11 @@ fn posed(shape: &Shape, body: Place, frame: usize, seconds: f32) -> Posed {
 /// sound tables and how many seconds after it plays: its own, and for the big worm's sign the
 /// big worm's as it comes up.
 pub fn wormsign_sounds(sign: usize) -> Vec<(f32, String)> {
-    let Some(original) = ORIGINAL.get() else {
-        return Vec::new();
-    };
     let shapes = WORMSIGNS
         .get(sign)
         .into_iter()
         .chain((sign == 3).then_some(&BIG_WORM))
-        .filter_map(|name| original.shapes.get(name));
+        .filter_map(|name| shape_named(name));
     shapes
         .flat_map(|shape| {
             let ranges = shape
@@ -5362,7 +4383,7 @@ pub(super) fn draw_crate(canvas: &mut Canvas, kind: CrateKind, at: [f32; 3], tim
     let Some(shape) = CRATES
         .iter()
         .find(|&&(of, _)| of == kind)
-        .and_then(|&(_, name)| ORIGINAL.get()?.shapes.get(name))
+        .and_then(|&(_, name)| shape_named(name))
     else {
         return false;
     };
@@ -5398,7 +4419,7 @@ pub(super) fn draw_debris(
     let Some(shape) = DEBRIS
         .iter()
         .find(|&&(of, _)| of == debris)
-        .and_then(|&(_, name)| ORIGINAL.get()?.shapes.get(name))
+        .and_then(|&(_, name)| shape_named(name))
     else {
         return false;
     };
@@ -5597,6 +4618,7 @@ pub(super) const UNSHADED: f32 = -1.0;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::weapons::WeaponKind;
 
     #[test]
     fn the_grounds_corners_at_one_point_share_one_normal_and_the_seas_keep_theirs() {
@@ -5997,6 +5019,13 @@ mod tests {
         assert_eq!(frame(&shape, &tower, 3.0), 35, "not its run of firing");
     }
 
+    /// Every kind of every house the art has a model of.
+    fn kinds_with_models() -> impl Iterator<Item = (Role, Faction, &'static str)> {
+        crate::units::every_kind()
+            .flat_map(|role| HOUSES.map(|house| (role, house)))
+            .filter_map(|(role, house)| Some((role, house, art::model(role, house)?)))
+    }
+
     #[test]
     fn a_building_going_up_is_its_construction_model_on_the_disc() {
         let Some(original) = read_original() else {
@@ -6029,7 +5058,7 @@ mod tests {
             &original.shapes[name]
         ));
         // Every building's and tower's takes as long to go up as its run plays.
-        for &(role, only, name) in MODELS {
+        for (role, house, name) in kinds_with_models() {
             let Some(run) = original
                 .constructing
                 .get(name)
@@ -6038,14 +5067,11 @@ mod tests {
                 continue;
             };
             let frames: usize = run.ranges.iter().copied().map(length).sum();
-            let houses = [Faction::Atreides, Faction::Harkonnen, Faction::Ordos];
-            for house in houses.into_iter().filter(|&h| only.is_none_or(|o| o == h)) {
-                assert_eq!(
-                    role.construction_seconds(house),
-                    frames as f32 / FRAMES_PER_SECOND,
-                    "{name}"
-                );
-            }
+            assert_eq!(
+                role.construction_seconds(house),
+                frames as f32 / FRAMES_PER_SECOND,
+                "{name}"
+            );
         }
     }
 
@@ -6054,17 +5080,17 @@ mod tests {
         if read_original().is_none() {
             return;
         }
-        for &(role, only, name) in MODELS {
+        for (role, house, name) in kinds_with_models() {
             let built = matches!(role.kind(), UnitKind::Building | UnitKind::Tower);
-            if !built || matches!(role, Role::Prop(_)) {
+            if !built || matches!(role, Role::Prop(_) | Role::Extra(_)) {
                 continue;
             }
             let mut building = Unit::for_test(0.0, 0.0, role.kind());
-            (building.role, building.house) = (role, only.unwrap_or(Faction::Atreides));
+            (building.role, building.house) = (role, house);
             building.start_construction();
             assert!(plays_assembly(&building), "{name}");
         }
-        for (house, _) in WALLS {
+        for house in HOUSES {
             for joined in 0..16 {
                 let mut wall = Unit::for_test(0.0, 0.0, UnitKind::Building);
                 (wall.role, wall.house) = (Role::Wall, house);
@@ -6425,14 +5451,15 @@ mod tests {
             return;
         };
         let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
-        for (house, pieces) in WALLS {
+        for house in HOUSES {
+            let pieces = art::walls(house).unwrap();
             for name in pieces {
                 assert!(
                     read_shape(&archive, name, &mut HashMap::new()).is_some(),
                     "{name}"
                 );
             }
-            let shape = read_shape(&archive, pieces[1], &mut HashMap::new()).unwrap();
+            let shape = read_shape(&archive, &pieces[1], &mut HashMap::new()).unwrap();
             let mut wall = Unit::for_test(1000.0, 1000.0, UnitKind::Building);
             (wall.role, wall.house) = (Role::Wall, house);
             // As made, an end joins towards its +x, where it reaches the square's edge.
@@ -6504,7 +5531,7 @@ mod tests {
         };
         // A Devastator's halo part is scaled 0.54 across its 106.7-wide square, whatever its
         // own length.
-        let [x0, z0, x1, z1] = original.shapes["Units\\HK_devastator_H0.xbf"].reach;
+        let [x0, z0, x1, z1] = original.shapes["units\\hk_devastator_h0.xbf"].reach;
         assert!(((x1 - x0) - (z1 - z0)).abs() < 0.01, "square");
         assert!(((x1 - x0) - 2.0 * 53.368 * 0.5419).abs() < 0.5);
     }
@@ -6592,8 +5619,9 @@ mod tests {
         let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
         // Its beams, a part 1300 tall each, are painted with eaglebeam.tga, whose alpha is
         // nothing anywhere: only added whole do they show.
-        for (name, least) in [(HAWK_STRIKE, 20), (HAWK_BEAM, 2), (HAWK_MARK, 1)] {
-            let shape = read_shape(&archive, name, &mut HashMap::new()).unwrap();
+        for (name, least) in [(HAWK_STRIKE, 20), (HAWK_BEAM, 2), (HAWK_MARKS[0], 1)] {
+            let shape =
+                read_shape(&archive, art::named(name).unwrap(), &mut HashMap::new()).unwrap();
             let added: Vec<&Part> = shape
                 .parts
                 .iter()
@@ -6635,7 +5663,7 @@ mod tests {
         trike.leech = Some(crate::units::Leech {
             owner: 1,
             color: crate::game::TeamColor::Red,
-            life: crate::units::LEECH_LIFE,
+            life: *crate::units::LEECH_LIFE,
             drained: false,
         });
         // Its `?~~2{LEECH}`: 14 faces of `Leeched_128.tga`, seen through.
@@ -6693,10 +5721,11 @@ mod tests {
             return;
         };
         let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
-        for (_, lit, grey) in SUPERWEAPON_ICONS {
-            for name in [lit, grey] {
+        for house in HOUSES {
+            for grey in [false, true] {
+                let name = art::superweapon_button(Superweapon::of(house), grey).unwrap();
                 assert!(
-                    archive.read(&format!("{TEXTURES}{name}.tga")).is_some(),
+                    archive.read(&format!("{TEXTURES}{name}")).is_some(),
                     "{name}"
                 );
             }
@@ -6704,28 +5733,17 @@ mod tests {
     }
 
     #[test]
-    fn each_kind_of_scenery_has_its_model_on_the_disc() {
-        let disc = Path::new("/Volumes/EMPEROR1");
-        let Some(original) = read_shapes(disc) else {
+    fn everything_the_maps_put_down_has_its_model_on_the_disc() {
+        let Some(original) = read_original() else {
             return;
         };
-        for &(rules_name, name) in SCENERY {
-            assert!(original.shapes.contains_key(name), "{rules_name}: {name}");
-        }
-    }
-
-    #[test]
-    fn each_extra_kind_has_its_model_on_the_disc_and_is_drawn_with_it() {
-        let disc = Path::new("/Volumes/EMPEROR1");
-        let Some(original) = read_shapes(disc) else {
-            return;
-        };
-        for &(rules_name, name) in EXTRAS {
-            assert!(original.shapes.contains_key(name), "{rules_name}: {name}");
-            let (role, _) = Role::named(rules_name).unwrap();
-            let mut unit = Unit::for_test(0.0, 0.0, role.kind());
-            unit.role = role;
-            assert_eq!(model_name(&unit), Some(name), "{rules_name}");
+        for role in crate::units::every_kind() {
+            if matches!(role, Role::Prop(_) | Role::Extra(_)) {
+                for house in HOUSES {
+                    let name = art::model(role, house).unwrap_or_else(|| panic!("{role:?}"));
+                    assert!(original.shapes.contains_key(name), "{role:?}: {name}");
+                }
+            }
         }
     }
 
@@ -7103,7 +6121,7 @@ mod tests {
         };
         let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
         let mut pictures = HashMap::new();
-        let shape = read_shape(&archive, BIG_WORM, &mut pictures).unwrap();
+        let shape = read_shape(&archive, art::named(BIG_WORM).unwrap(), &mut pictures).unwrap();
         let veils: Vec<Shows> = shape
             .parts
             .iter()
@@ -7130,7 +6148,7 @@ mod tests {
         };
         let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
         let mut pictures = HashMap::new();
-        let shape = read_shape(&archive, SURFACE_WORM, &mut pictures).unwrap();
+        let shape = read_shape(&archive, art::named(SURFACE_WORM).unwrap(), &mut pictures).unwrap();
         assert!(
             shape
                 .parts
@@ -7218,17 +6236,25 @@ mod tests {
             house: Faction::Harkonnen,
             weapon,
         };
-        let turret = gun_look(gun(Role::AtRocketTurret, WeaponKind::TowerRockets)).unwrap();
-        assert_eq!((turret.muzzle, turret.bullet), (MUZZLE3, MISSILE));
-        let rockets = gun_look(gun(Role::HkDevastator, WeaponKind::Rockets)).unwrap();
-        let plasma = gun_look(gun(Role::HkDevastator, WeaponKind::Plasma)).unwrap();
-        assert_eq!((rockets.bullet, plasma.bullet), (MISSILE, DEV_PLASMA));
-        let tank = gun_look(gun(Role::HkAssault, WeaponKind::Cannon)).unwrap();
-        assert_eq!(
-            (tank.muzzle, tank.bullet, tank.hit),
-            (MUZZLE2, None, SHELL_HIT)
-        );
-        assert!(gun_look(gun(Role::Harvester, WeaponKind::Unarmed)).is_none());
+        let look = |role, weapon| {
+            let turret = gun(role, weapon).turret()?;
+            Some([turret.flash, turret.shot, turret.hit].map(|name| art::named(name?)))
+        };
+        let [flash, shot, hit] = [
+            "explosion\\muzzle3.xbf",
+            "bullets\\missile.xbf",
+            "explosion\\missilehit.xbf",
+        ]
+        .map(Some);
+        let turret = look(Role::AtRocketTurret, WeaponKind::TowerRockets);
+        assert_eq!(turret, Some([flash, shot, hit]));
+        let [_, rockets, _] = look(Role::HkDevastator, WeaponKind::Rockets).unwrap();
+        let [_, plasma, _] = look(Role::HkDevastator, WeaponKind::Plasma).unwrap();
+        assert_eq!([rockets, plasma], [shot, Some("bullets\\devplasma.xbf")]);
+        let tank = look(Role::HkAssault, WeaponKind::Cannon);
+        let [flash, hit] = ["muzzle2", "shellhit"].map(art::named);
+        assert_eq!(tank, Some([flash, None, hit]), "its shell strikes at once");
+        assert_eq!(look(Role::Harvester, WeaponKind::Unarmed), None);
     }
 
     #[test]
@@ -7271,18 +6297,17 @@ mod tests {
             let shows = |part: &Part| !part.faces.is_empty() || !part.veils.is_empty();
             shape.parts.iter().any(shows)
         };
-        for name in GUN_LOOKS
-            .iter()
-            .flat_map(|look| [look.muzzle, look.bullet])
-            .flatten()
+        for name in guns()
+            .flat_map(|gun| [gun.flash, gun.shot])
+            .filter_map(|name| art::named(name?))
         {
             assert!(shows(name), "{name}");
         }
         // Most hits are only boxes marking where their sparks fly, which show nothing.
-        assert!(!shows(MG_HIT.unwrap()) && !shows(SHELL_HIT.unwrap()));
-        assert!(shows("Explosion\\inkvinesplat.xbf"));
+        let hits = ["mghit", "ShellHit", "InkVineExplosion"].map(|name| art::named(name).unwrap());
+        assert_eq!(hits.map(shows), [false, false, true]);
         // A rocket's flame glows behind it.
-        let missile = &original.shapes[MISSILE.unwrap()];
+        let missile = &original.shapes["bullets\\missile.xbf"];
         assert!(
             missile
                 .parts
@@ -7951,7 +6976,7 @@ mod tests {
             return;
         };
         for (explosion, name) in EXPLOSIONS {
-            let shape = original.shapes.get(name).expect(name);
+            let shape = &original.shapes[art::named(name).unwrap()];
             let ranges = &shape.sequences.first().expect(name).ranges;
             let frames: usize = ranges.iter().copied().map(length).sum();
             assert!(frames > 1, "{explosion:?}");

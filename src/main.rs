@@ -23,6 +23,7 @@ mod net;
 mod original_ai;
 mod platform;
 mod render;
+mod rules;
 mod save;
 #[cfg(target_os = "macos")]
 mod sounds;
@@ -347,7 +348,8 @@ fn try_campaign(house: &str, original_ai: bool) -> bool {
     all_won
 }
 
-/// Everything the game cannot go on without off the disc that installs it.
+/// Everything the game cannot go on without off the disc that installs it, which its own lists
+/// of what there is name: those must be read first.
 fn needed() -> Vec<needed::Needed> {
     let movies = [
         INTRO_MOVIE,
@@ -366,6 +368,16 @@ fn needed() -> Vec<needed::Needed> {
     #[cfg(target_os = "macos")]
     needed.extend(sounds::needed());
     needed
+}
+
+/// What the disc at `disc` lacks of what the game cannot go on without. Reads the rules and the
+/// art off it, or where it has none, those are what it lacks.
+fn missing(disc: &Path) -> Vec<String> {
+    if rules::load(disc) {
+        needed::missing(disc, &needed())
+    } else {
+        needed::missing(disc, &rules::needed())
+    }
 }
 
 /// Opens the game's window, with the system's monospace font taken for its console; ends the
@@ -450,7 +462,7 @@ fn import_discs(paths: &[std::path::PathBuf]) -> bool {
         eprintln!("{NO_DISC}");
         return false;
     };
-    let missing = needed::missing(&first, &needed());
+    let missing = missing(&first);
     if !missing.is_empty() {
         eprintln!("{}", lacking(&first, &missing));
         return false;
@@ -470,7 +482,10 @@ fn read_disc(disc: &Path, campaign_maps: bool) -> Result<(), String> {
         true => Ok(()),
         false => Err(lacking(disc, &missing)),
     };
-    lacks(needed::missing(disc, &needed()))?;
+    lacks(missing(disc))?;
+    if !rules::is_read() {
+        return Err(UNREADABLE.to_string());
+    }
     // Neither goes by the other, and each takes a while.
     let (maps, campaign) = std::thread::scope(|scope| {
         let maps = scope.spawn(|| maps::load(disc, campaign_maps));

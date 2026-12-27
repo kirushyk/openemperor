@@ -950,7 +950,7 @@ impl Terrain {
 
     /// Whether the ground right on a line can be gone over, whatever is beside it. The cells
     /// its ends are in are no matter.
-    fn line_is_open(&self, going: Going, from: (f32, f32), to: (f32, f32)) -> bool {
+    pub fn line_is_open(&self, going: Going, from: (f32, f32), to: (f32, f32)) -> bool {
         let (dx, dz) = (to.0 - from.0, to.1 - from.1);
         let steps = (dx.hypot(dz) / LINE_STEP).ceil().max(1.0) as usize;
         let ends = [from, to].map(|(x, z)| self.cell_at(x, z));

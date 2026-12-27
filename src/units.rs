@@ -7237,8 +7237,17 @@ fn separate(units: &mut [Unit], terrain: &Terrain) {
                     machine.pad.is_some_and(|used| used.id == pad.id)
                         || machine.harvest.dock().is_some_and(|d| d.refinery == pad.id)
                 };
+                // A soldier on his way moves none of his own side's who stand: he goes between
+                // them.
+                let between = |a: &Unit, b: &Unit| {
+                    a.kind == UnitKind::Infantry
+                        && b.kind == UnitKind::Infantry
+                        && a.owner == b.owner
+                        && a.is_moving() != b.is_moving()
+                };
                 if !units[a].alive
                     || !units[b].alive
+                    || between(&units[a], &units[b])
                     || held_by(&units[a], &units[b])
                     || held_by(&units[b], &units[a])
                     || hangs(&units[a])
@@ -7478,7 +7487,11 @@ fn plan_way(unit: &mut Unit, terrain: &Terrain, standing: &[Standing], may_searc
         let (x, z) = step.through;
         step.is_last && (x - here.0).hypot(z - here.1) < THROUGH
     });
-    if at_its_end && route.is_some_and(|step| !step.gets_there) {
+    // Within its own width of a point past the corner of what cannot be gone over, it would
+    // only push against that.
+    let wedged =
+        || unit.remaining() < unit.radius() && !terrain.line_is_open(unit.going(), here, to);
+    if at_its_end && (route.is_some_and(|step| !step.gets_there) || wedged()) {
         // This is as near as it can get.
         unit.stand_down();
         return true;
@@ -11614,7 +11627,7 @@ mod tests {
         let barracks = *units.iter().find(|u| u.role == Role::Barracks).unwrap();
         let door = door_square(&barracks).unwrap();
         let mut stood: Vec<(f32, f32)> = Vec::new();
-        for id in 0..6 {
+        for id in 0..9 {
             assert!(produce(
                 &mut units,
                 open_ground(),
@@ -11622,7 +11635,8 @@ mod tests {
                 0,
                 100 + id
             ));
-            for _ in 0..200 {
+            // One right after the other.
+            for _ in 0..24 {
                 advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
             }
             let stand: Vec<(f32, f32)> = units
@@ -11648,8 +11662,10 @@ mod tests {
                 (square(aside).abs() as i32, square(out) as i32)
             })
             .collect();
-        // By the door, a square to either side, one out, and one out on either side.
-        assert_eq!(squares, [(0, 0), (1, 0), (1, 0), (0, 1), (1, 1), (1, 1)]);
+        // By the door, a square to either side, one out, one out on either side, and so on.
+        let near = [(0, 0), (1, 0), (1, 0), (0, 1), (1, 1), (1, 1)];
+        assert_eq!(squares[..6], near);
+        assert_eq!(squares[6..], [(2, 0), (2, 0), (0, 2)]);
     }
 
     #[test]
@@ -14828,12 +14844,15 @@ mod tests {
     }
 
     #[test]
-    fn a_soldier_goes_round_a_boulder_a_square_wide_from_wherever_he_is() {
+    fn soldiers_and_machines_go_round_a_boulder_a_square_wide_from_wherever_they_are() {
         let boulder = (40, 40);
         let terrain = Terrain::blank(80, 80).with_ground(Ground::Cliff, boulder, (1, 1));
         let middle = grid_to_world(40.5, 40.5);
         let mut held_up = Vec::new();
-        for from in 0..48 {
+        for (kind, from) in [UnitKind::Infantry, UnitKind::Vehicle]
+            .into_iter()
+            .flat_map(|kind| (0..48).map(move |from| (kind, from)))
+        {
             for to in [0.8, 1.0, 1.1] {
                 for (near, far) in [(18.0, 200.0), (40.0, 200.0), (200.0, 200.0), (200.0, 30.0)] {
                     let at = |turn: f32, away: f32| {
@@ -14847,16 +14866,30 @@ mod tests {
                     {
                         continue;
                     }
-                    let mut soldier = unit_at(x, z, UnitKind::Infantry);
-                    soldier.destination = end;
-                    let most = (near + far + 80.0) / soldier.speed();
-                    let mut units = [soldier];
+                    let mut walker = unit_at(x, z, kind);
+                    walker.destination = end;
+                    // A machine stops to turn at each corner of its way.
+                    let most = 1.5 * (near + far + 80.0) / walker.speed()
+                        + 3.0 * PI / walker.role.turn_rate();
+                    let mut units = [walker];
                     for _ in 0..(most / 0.04) as usize {
                         advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.04);
                     }
                     let left = (units[0].x - end.0).hypot(units[0].z - end.1);
-                    if left > ARRIVED {
-                        held_up.push(((x - middle.0, z - middle.1), to, far, left));
+                    // A machine sent right up to it stands as near as it fits.
+                    let near_enough = match kind {
+                        UnitKind::Vehicle if far == 30.0 => units[0].radius(),
+                        _ => ARRIVED,
+                    };
+                    if left > near_enough || units[0].is_moving() {
+                        held_up.push((
+                            kind,
+                            (x - middle.0, z - middle.1),
+                            to,
+                            far,
+                            left,
+                            units[0].is_moving(),
+                        ));
                     }
                 }
             }

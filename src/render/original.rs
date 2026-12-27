@@ -4718,6 +4718,33 @@ mod tests {
     }
 
     #[test]
+    fn a_face_shows_from_the_side_its_corners_go_round_clockwise_on_whatever_its_normals_say() {
+        // On a model's top, clockwise from above in the disc's left-handed space.
+        let top = [[0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]].map(to_place);
+        let below = [top[0], top[2], top[1]];
+        let mut canvas = Canvas::default();
+        for heading in [0.0, 2.0, 4.0] {
+            for side in [1.0, -1.0] {
+                let level = Place::turned([5.0, 0.0, 5.0], heading);
+                let ways = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, side]];
+                // Mirrored or not, as some buildings' parts are.
+                let place = Place::oriented([5.0, 0.0, 5.0], ways.map(|way| level.way(way)));
+                for (high, seen) in [(100.0, true), (-100.0, false)] {
+                    canvas.watchers = Some(super::super::models::Watchers {
+                        eye: [0.0, high, 0.0],
+                        sun: [0.0, 1.0, 0.0],
+                        camera: true,
+                        mirrored: false,
+                    });
+                    let model = Model::new(&mut canvas, place);
+                    assert_eq!(model.sees_front(top), seen, "{heading} {side}");
+                    assert_eq!(model.sees_front(below), !seen, "{heading} {side}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pure_blue_on_a_house_picture_takes_the_house_color() {
         let image = Image {
             width: 2,

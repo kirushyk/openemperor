@@ -666,6 +666,18 @@ impl Terrain {
         )
     }
 
+    /// How much of its light the land lets out at a point: all of it but near the map's
+    /// edges, where it fades smoothly to none. The darkness lies on the ground: what stands
+    /// up from it is as light as the ground that much further in, which it is seen against,
+    /// so that no rock by an edge is a black shape over lit land.
+    pub fn edge_light(&self, [x, y, z]: [f32; 3]) -> f32 {
+        let (right, bottom) = self.extent();
+        let inside = x.min(right - x).min(z).min(bottom - z);
+        let above = (y - self.height_at(x, z)).max(0.0);
+        let t = ((inside + above) / EDGE_FADE).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
     /// Where the sides may start, as world points.
     pub fn starts(&self) -> &[(f32, f32)] {
         &self.starts
@@ -2059,14 +2071,6 @@ pub fn edge_direction(mouse: (f32, f32), width: f32, height: f32) -> (f32, f32) 
 /// guess, as the disc gives no figure.
 const EDGE_FADE: f32 = CELL_SIDE;
 
-/// How much of its light the land lets out at a place on a map reaching this far: all of it
-/// but near the edges, where it fades smoothly to none.
-pub fn edge_light((right, bottom): (f32, f32), x: f32, z: f32) -> f32 {
-    let inside = x.min(right - x).min(z).min(bottom - z);
-    let t = (inside / EDGE_FADE).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 /// How far into what is seen now and what was ever seen a place lies, for a corner of the
 /// ground to be shaded by: all clear with no fog.
 pub fn fog_at(fog: Option<&Fog>, x: f32, z: f32) -> [f32; 2] {
@@ -2108,8 +2112,8 @@ mod tests {
 
     #[test]
     fn the_land_fades_smoothly_to_black_at_the_maps_edges() {
-        let extent = (2048.0, 3584.0);
-        let light = |x, z| edge_light(extent, x, z);
+        let terrain = Terrain::blank(64, 112);
+        let light = |x, z| terrain.edge_light([x, terrain.height_at(x, z), z]);
         assert_eq!(light(1024.0, 1792.0), 1.0, "in the middle");
         assert_eq!(light(1024.0, EDGE_FADE), 1.0);
         for edge in [
@@ -2127,6 +2131,18 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[1] > pair[0] && pair[1] - pair[0] < 0.15)
         );
+    }
+
+    #[test]
+    fn a_rock_standing_by_the_maps_edge_is_as_light_as_the_ground_behind_it() {
+        let terrain = Terrain::blank(64, 112);
+        let (x, z) = (1024.0, 3584.0 - EDGE_FADE / 4.0);
+        let ground = terrain.height_at(x, z);
+        let light = |z, above| terrain.edge_light([x, ground + above, z]);
+        for above in [EDGE_FADE / 4.0, EDGE_FADE / 2.0, EDGE_FADE] {
+            assert_eq!(light(z, above), light(z - above, 0.0), "{above} up");
+        }
+        assert_eq!(light(z, -EDGE_FADE), light(z, 0.0), "under the ground");
     }
 
     const W: f32 = 2880.0;

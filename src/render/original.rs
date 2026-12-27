@@ -15,15 +15,15 @@ use crate::game::{CursorLook, Faction};
 use crate::needed::{Needed, Source};
 use crate::platform::{NO_PICTURE, Vertex, WorldVertex};
 use crate::units::{
-    CrateKind, DUMP_SECONDS, Debris, Deployment, EAT_SECONDS, Explosion, Flight, Frigate,
-    HARVESTER_LOAD, HOUSES, Harvest, Mark, PORTAL_IN_SECONDS, PORTAL_OUT_SECONDS, Point, Prop,
-    RisingWorm, Role, SurfaceWorm, Teleport, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
+    CrateKind, DUMP_SECONDS, Debris, Deployment, EAT_SECONDS, Flight, Frigate, HARVESTER_LOAD,
+    HOUSES, Harvest, PORTAL_IN_SECONDS, PORTAL_OUT_SECONDS, Point, Prop, RisingWorm, Role,
+    SurfaceWorm, Teleport, Unit, UnitKind, WallPiece, WormDoing, Wormsign, Wound,
 };
 use crate::vector::{cross, sub};
 use crate::weapons::{
-    BODY_SECONDS, BODY_SINK_SECONDS, Body, Burst, Cue, Cues, DEATH_HAND_SPLAT, Effect, Gun,
-    INK_VINE_SPLAT, Made, ModelParticles, Mote, Noise, Posing, REVEAL_SECONDS, Ruin, Show,
-    Spectacle, Splat, Stain, Superweapon, Tornado, guns,
+    BODY_SECONDS, BODY_SINK_SECONDS, Blast, Body, Bullet, Cue, Cues, Explosion, FiringRun, Made,
+    ModelParticles, Mote, Noise, Posing, Ruin, Shot, Show, Smoke, Spectacle, Splat, SplatRules,
+    Superweapon, Tornado, Trail, WeaponKind, second_gun_fired,
 };
 use crate::xbf::{self, Animation, Bending, Image, Object, Sequence, Slide};
 pub(super) use crate::xbf::{point, times};
@@ -57,9 +57,24 @@ const SPICE_CORNERS: [[f32; 2]; 3] = [[0.5, 0.0], [1.0, 1.0], [0.0, 1.0]];
 const TORNADO: &str = "StormUnit";
 /// The starport's frigate.
 const FRIGATE: &str = "Frigate";
-/// The picture of the ink an inkvine catapult's shell leaves on the ground: the patch of its
-/// `InkVineSplat`'s model, `InkVineHit.xbf`.
-const INK: &str = "@inkvine.tga";
+/// The pictures of what lies on the ground where it does harm, by the rules' names of it: the
+/// patch of the model of each, `InkVineHit.xbf` and `deathhandsplat.xbf`.
+const SPLATS: [(&str, &str); 2] = [
+    ("InkVineSplat", "@inkvine.tga"),
+    ("DeathHandSplat", "deathhandhit2.tga"),
+];
+/// The picture of what explosions leave of the ground, one of four in each quarter of it from
+/// the least scorched to the most, and how a square's lies: how far its sides are from its
+/// middle, how far that is from the square's at most, and how high over the ground.
+const CRATERS: &str = "@craters_64.tga";
+const CRATER_REACH: f32 = 28.0;
+const CRATER_SHIFT: f32 = 255.0 / 16.0;
+const CRATER_LIFT: f32 = 3.0;
+/// The picture of the trails of smoke, its kinds side by side, and how much of its width each
+/// takes and how much a texel does.
+const TRAILS: &str = "systemmissiletrail_32.tga";
+const TRAIL_WIDTH: f32 = 4.0 / 32.0;
+const TRAIL_TEXEL: f32 = 1.0 / 32.0;
 /// What the picture-in-picture is framed with, added over it (0x514a3d).
 const RETICULE: &str = "reticule_64.tga";
 /// The script that lays out the selection halo (0x602ff0, read at 0x4f8ac9).
@@ -70,28 +85,17 @@ const HALO_CLEARANCE: f32 = CELL_SIDE / 2.0;
 /// How much higher than they are wide a unit's chevrons hang over it, from their top
 /// (0x4c724f).
 const CHEVRONS_HANG: f32 = 1.5;
-/// How many pieces each way the ink is laid in, to lie over the ground's rises and dips, and
+/// How many pieces each way a splat is laid in, to lie over the ground's rises and dips, and
 /// how far above the ground.
-const INK_PIECES: usize = 3;
-const INK_LIFT: f32 = 0.5;
+const SPLAT_PIECES: usize = 3;
+const SPLAT_LIFT: f32 = 0.5;
 
 /// The palaces' superweapons, by the rules' names of what is seen of them: the Death Hand's
-/// missile, what it goes up in, and each other palace's sight as its own leaves and as it
-/// strikes.
+/// missile, and each other palace's sight as its own leaves.
 const DEATH_HAND: &str = "HKDeathHand";
-const DEATH_HAND_BLAST: &str = "DHBigExplosion";
 const HAWK_BEAM: &str = "ATPalaceBeam";
-const HAWK_STRIKE: &str = "ATHawk";
 const PALACE_LIGHTNING: &str = "ORPalaceLightning";
-const CHAOS_STRIKE: &str = "ORLightning";
-/// What things go up in, what is thrown from them, and the crates, by the rules' names.
-const EXPLOSIONS: [(Explosion, &str); 5] = [
-    (Explosion::Small, "SmExplosion"),
-    (Explosion::Normal, "Explosion"),
-    (Explosion::Mid, "MidExplosion"),
-    (Explosion::Big, "BigExplosion"),
-    (Explosion::Aerial, "AerialExplosion"),
-];
+/// What is thrown from things as they go up, and the crates, by the rules' names.
 const DEBRIS: [(Debris, &str); 3] = [
     (Debris::Large, "DebrisLarge"),
     (Debris::Medium, "DebrisMedium"),
@@ -104,13 +108,6 @@ const CRATES: [(CrateKind, &str); 5] = [
     (CrateKind::Infiltrator, "InfiltratorCrate"),
     (CrateKind::Leech, "LeechCrate"),
 ];
-/// The marks the superweapons put on what they strike, the rules' `HawkEffect` and
-/// `ChaosEffect`, from small to large.
-const HAWK_MARKS: [&str; 3] = ["SmallHawkFX", "MediumHawkFX", "LargeHawkFX"];
-const CHAOS_MARKS: [&str; 3] = ["SmallChaosFX", "MediumChaosFX", "LargeChaosFX"];
-/// The picture of the radiation the Death Hand leaves on the ground: the patch of its
-/// `DeathHandSplat`'s model, `deathhandsplat.xbf`.
-const STAIN: &str = "deathhandhit2.tga";
 /// The picture of the wall round a selected tower's range, which GAME.EXE paints it with
 /// (0x51d5c1).
 const RANGE_WALL: &str = "systemrange_32.tga";
@@ -256,6 +253,7 @@ const UNPAINTED: [f32; 3] = [0.5, 0.5, 0.5];
 const FRAMES_PER_SECOND: f32 = 25.0;
 /// The runs of a machine's model it plays firing its first gun, and going.
 const FIRE: &str = "Fire 0";
+const FIRE_SECOND: &str = "Fire 1";
 const MOVE: &str = "Move";
 /// How many frames apart one machine's loops are from the next one's, so that they do not all
 /// move together.
@@ -297,10 +295,10 @@ struct Original {
     /// Which of the pictures are the frames of the shimmer an invisible unit shows its own
     /// side, one after another.
     stealth: Vec<usize>,
-    /// Which of the pictures is the ink an inkvine catapult's shell leaves, if the disc has it.
-    ink: Option<usize>,
-    /// Which is the radiation the Death Hand leaves, if the disc has it.
-    stain: Option<usize>,
+    /// Which of the pictures each of `SPLATS`' is, that of the craters, and that of the trails.
+    splats: Vec<Option<usize>>,
+    craters: Option<usize>,
+    trails: Option<usize>,
     /// Which is the picture-in-picture's frame, if the disc has it.
     reticule: Option<usize>,
     /// The selection halo's pictures and pace, if the disc has its script.
@@ -398,9 +396,8 @@ impl Spice {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
-                    seen: battlefield::edge_light(terrain.extent(), x, z),
+                    seen: terrain.edge_light([x, y, z]),
                     level: 1.0,
-                    stain: [0.0; 3],
                     picture: [pu, pv, self.layer as f32],
                     team: [0.0; 3],
                     fog: battlefield::fog_at(fog, x, z),
@@ -462,8 +459,6 @@ struct Face {
     two_sided: bool,
     /// Its corners' vertices in its part, for a part that bends.
     corners: [usize; 3],
-    /// 1 if the way its corners go round says its front, -1 if it says its back.
-    winding: f32,
 }
 
 /// A model ready to draw: its parts, each after the one it sits in, the point its head turns
@@ -480,6 +475,8 @@ struct Shape {
     slides: Vec<Slide>,
     /// The sounds its animation plays, each at its frame, by its section in the sound tables.
     sounds: Vec<(usize, String)>,
+    /// The frames its animation lets a shot go at, each with the number of the weapon end.
+    shots: Vec<(usize, usize)>,
     /// Whether all its glowing faces show, as a shot's, a flash's or a hit's do, not only its
     /// lights'.
     glows: bool,
@@ -559,14 +556,6 @@ struct Part {
     shown_in: Option<Vec<(usize, usize)>>,
     /// Whether it is a searchlight's beam, whose far end lights the ground.
     beam: bool,
-    /// Where in it a light shines, for a box that only marks where, as the starports' landing
-    /// lights and the Atreides factory's lights.
-    glint: Option<[f32; 3]>,
-    /// For a light that marks where it shines and stays still, its name without its number,
-    /// and the number: those of one name glow one after another, by their numbers.
-    numbered_light: Option<(String, u32)>,
-    /// Which of its turn of lights it is, and how many glow in turn, for one that takes turns.
-    turn: Option<(usize, usize)>,
     /// Whether it is the leech a vehicle's model shows feeding on it, its `?~~2{LEECH}`, which
     /// shows only while one does.
     leech: bool,
@@ -942,7 +931,7 @@ fn gather_land(
 /// under which the color of its picture lies deep.
 fn lay(
     face: &LandFace,
-    (fog, extent): (Option<&Fog>, (f32, f32)),
+    (fog, terrain): (Option<&Fog>, &Terrain),
     ground: &mut Vec<WorldVertex>,
     water: &mut Vec<WorldVertex>,
 ) {
@@ -958,9 +947,8 @@ fn lay(
             r,
             g,
             b,
-            seen: battlefield::edge_light(extent, x, z),
+            seen: terrain.edge_light([x, y, z]),
             level: if face.sea { -SEA_DEPTH } else { y },
-            stain: [0.0; 3],
             picture: if face.sea {
                 NO_PICTURE
             } else {
@@ -988,7 +976,7 @@ pub(super) fn draw_land(
     let Some(land) = land(map) else {
         return false;
     };
-    let extent = battlefield::terrain(map).extent();
+    let terrain = battlefield::terrain(map);
     let seen = view.ground_seen(width, height);
     let shows = |&(x0, z0, x1, z1): &(f32, f32, f32, f32)| {
         seen.is_none_or(|(sx0, sz0, sx1, sz1)| {
@@ -997,7 +985,7 @@ pub(super) fn draw_land(
     };
     for piece in land.pieces.iter().filter(|piece| shows(&piece.covers)) {
         for face in &piece.faces {
-            lay(face, (fog, extent), ground, water);
+            lay(face, (fog, terrain), ground, water);
         }
     }
     true
@@ -1043,22 +1031,17 @@ fn model_names() -> Vec<&'static str> {
         SURFACE_WORM,
         BIG_WORM,
         DEATH_HAND,
-        DEATH_HAND_BLAST,
         HAWK_BEAM,
-        HAWK_STRIKE,
         PALACE_LIGHTNING,
-        CHAOS_STRIKE,
     ];
-    let guns = guns().flat_map(|gun| [gun.flash, gun.shot, gun.hit]);
     let named = sights
         .into_iter()
-        .chain(HAWK_MARKS)
-        .chain(CHAOS_MARKS)
         .chain(WORMSIGNS)
-        .chain(EXPLOSIONS.map(|(_, name)| name))
         .chain(DEBRIS.map(|(_, name)| name))
         .chain(CRATES.map(|(_, name)| name))
-        .chain(guns.flatten());
+        .chain(SPLATS.map(|(name, _)| name))
+        .chain(Explosion::all().map(|explosion| explosion.name))
+        .chain(Bullet::all().map(|bullet| bullet.name));
     let mut names = art::models();
     names.extend(named.filter_map(art::named));
     names.sort_unstable();
@@ -1082,7 +1065,8 @@ pub fn needed() -> Vec<Needed> {
         .map(|name| format!("{name}.tga"))
         .chain(art::buttons().into_iter().map(str::to_string))
         .chain((0..STEALTH_FRAMES).map(|frame| format!("hackedstealth{frame}.tga")))
-        .chain([SPICE, INK, RETICULE, STAIN, FONT_PICTURE].map(str::to_string))
+        .chain([SPICE, RETICULE, CRATERS, TRAILS, FONT_PICTURE].map(str::to_string))
+        .chain(SPLATS.map(|(_, name)| name.to_string()))
         .map(|name| format!("{TEXTURES}{name}"));
     let scenes = MENU_SCENES
         .iter()
@@ -1229,24 +1213,14 @@ fn read_shapes(disc: &Path) -> Option<Original> {
             Some(layers - 1)
         })
         .collect();
-    let ink = archive.read(&format!("{TEXTURES}{INK}"));
-    let ink = ink.and_then(|data| xbf::tga(&data)).map(|image| {
+    let mut seen_through = |name: &str| {
+        let image = xbf::tga(&archive.read(&format!("{TEXTURES}{name}"))?)?;
         pictures.extend(see_through(&image));
         layers += 1;
-        layers - 1
-    });
-    let reticule = archive.read(&format!("{TEXTURES}{RETICULE}"));
-    let reticule = reticule.and_then(|data| xbf::tga(&data)).map(|image| {
-        pictures.extend(see_through(&image));
-        layers += 1;
-        layers - 1
-    });
-    let stain = archive.read(&format!("{TEXTURES}{STAIN}"));
-    let stain = stain.and_then(|data| xbf::tga(&data)).map(|image| {
-        pictures.extend(see_through(&image));
-        layers += 1;
-        layers - 1
-    });
+        Some(layers - 1)
+    };
+    let splats = SPLATS.map(|(_, name)| seen_through(name)).to_vec();
+    let [craters, trails, reticule] = [CRATERS, TRAILS, RETICULE].map(seen_through);
     let halo = read_halo(&archive, &mut pictures, &mut layers);
     let range_wall = archive
         .read(&format!("{TEXTURES}{RANGE_WALL}"))
@@ -1349,7 +1323,8 @@ fn read_shapes(disc: &Path) -> Option<Original> {
     let whole = model_names().iter().all(|name| shapes.contains_key(name))
         && logos.len() == LOGOS.len()
         && stealth.len() == STEALTH_FRAMES
-        && [ink, stain, reticule].iter().all(Option::is_some)
+        && splats.iter().all(Option::is_some)
+        && [craters, trails, reticule].iter().all(Option::is_some)
         && spice.is_some()
         && halo.is_some()
         && lettering.is_some()
@@ -1367,8 +1342,9 @@ fn read_shapes(disc: &Path) -> Option<Original> {
         constructing,
         logos,
         stealth,
-        ink,
-        stain,
+        splats,
+        craters,
+        trails,
         reticule,
         halo,
         range_wall,
@@ -1767,6 +1743,7 @@ fn read_shape(
         sequences: std::mem::take(&mut model.sequences),
         slides: std::mem::take(&mut model.slides),
         sounds: std::mem::take(&mut model.sounds),
+        shots: std::mem::take(&mut model.shots),
         glows: is_effect(name),
         cued: model.cues.iter().map(|(_, part)| part.clone()).collect(),
         ..Shape::default()
@@ -1790,7 +1767,6 @@ fn read_shape(
         pictures,
         &mut shape.parts,
     );
-    take_turns(&mut shape.parts);
     let (footprint, top) = reach(&shape);
     let (square, height) = halo_square(&model.objects, &shape).unwrap_or((footprint, top));
     shape.reach = square;
@@ -2104,7 +2080,7 @@ fn repaint(
         .flat_map(|sequence| sequence.ranges.iter().copied())
         .collect();
     for (part, name) in parts.iter_mut().zip(&order) {
-        if !name.starts_with(LIGHT_FACE_MARK) {
+        if !name.starts_with(SHADOWLESS_MARK) {
             continue;
         }
         let shown: Vec<(usize, usize)> = model
@@ -2246,9 +2222,13 @@ fn is_light(name: &str) -> bool {
 }
 
 /// Whether an object is only there to mark something for the game: a place, a light, a shadow,
-/// a selection box or a muzzle, not a part to see. What is inside it can still be.
+/// a selection box or a muzzle, not a part to see, whatever `!` or `?` comes before its mark, as
+/// in the Emperor Worm's `!#neckcontroller01`. What is inside it can still be. A `?` alone hides
+/// nothing: GAME.EXE only has what it marks cast no shadow (0x4fb2ac), as the lids of an Ix
+/// research centre's pipes.
 fn is_marker(name: &str) -> bool {
-    name.starts_with(['?', '#', '>', '%', '{'])
+    let name = name.trim_start_matches(['!', SHADOWLESS_MARK]);
+    name.starts_with(['#', '>', '%', '{'])
         || name.starts_with("SLCT")
         || name.to_ascii_lowercase().starts_with("shadow")
 }
@@ -2273,10 +2253,15 @@ fn gather(
     // An effect's part that shows only when it is set off, painted with a picture not marked
     // to be seen through, is added whole, as the Hawk Strike's beams and hawk are.
     let added = shape.glows
-        && (object.name.starts_with(LIGHT_FACE_MARK) || shape.cued.contains(&object.name));
+        && (object.name.starts_with(SHADOWLESS_MARK) || shape.cued.contains(&object.name));
+    let flows = shape.slides.iter().any(|slide| slide.part == object.name);
+    // A light's own faces, shown unshaded among its veils.
+    let shines = object.name.starts_with(SHADOWLESS_MARK)
+        && object.bending.is_none()
+        && (is_light(&object.name) || flows || shape.glows);
     let mut faces = Vec::new();
     // A part that bends is a body's, as a worm's jaw is, however it is named.
-    if (!is_marker(&object.name) || object.bending.is_some()) && !added {
+    if (!is_marker(&object.name) || object.bending.is_some()) && !added && !shines {
         for face in &object.faces {
             let picture = face.texture.and_then(|n| pictures.get(n).copied());
             // Drawn among its veils, unshaded.
@@ -2289,12 +2274,6 @@ fn gather(
             let corner = |n: usize| object.vertices[face.corners[n]];
             let points: [[f32; 3]; 3] = std::array::from_fn(|n| corner(n).position);
             let normals: [[f32; 3]; 3] = std::array::from_fn(|n| corner(n).normal);
-            let said = (0..3).map(|i| normals.iter().map(|n| n[i]).sum::<f32>());
-            let front = winding_normal(&points)
-                .into_iter()
-                .zip(said)
-                .map(|(a, b)| a * b)
-                .sum::<f32>();
             let face = Face {
                 points,
                 normals,
@@ -2307,7 +2286,6 @@ fn gather(
                 uv: face.uv,
                 two_sided: matches!(picture, Some(Picture::Painted { holes: true, .. })),
                 corners: face.corners,
-                winding: if front < 0.0 { -1.0 } else { 1.0 },
             };
             if head {
                 for &position in &face.points {
@@ -2320,10 +2298,10 @@ fn gather(
     // A light's glows, and a glow whose picture slides over it, as a windtrap's wind does;
     // and what is seen through, unless it only shows when something has happened to the
     // unit, as the mark of a leech in it does.
-    let flows = shape.slides.iter().any(|slide| slide.part == object.name);
     // A mark that bends glows as its frames have it, as a NIAB tank's portal opening; a body
     // that bends, as a worm's, is lit as the rest of the model.
-    let bends = object.bending.is_some() && is_marker(&object.name);
+    let bends = object.bending.is_some()
+        && (is_marker(&object.name) || object.name.starts_with(SHADOWLESS_MARK));
     let shield = object.name.contains(SHIELD_MARK);
     let lit = is_light(&object.name) || flows || shape.glows || bends || shield;
     // A shot's, a flash's or a hit's box that only marks where an effect plays shows nothing.
@@ -2348,11 +2326,7 @@ fn gather(
                 // A light kept out of sight as a mark, painted with a picture not marked to
                 // glow, shows it unlit and covering what is behind, as a windtrap's front and
                 // back panels do; a box that only marks where a light is, `#`, shows nothing.
-                Some(Picture::Painted { layer, .. })
-                    if lit && shown && object.name.starts_with(LIGHT_FACE_MARK) =>
-                {
-                    (*layer, Shows::Unlit)
-                }
+                Some(Picture::Painted { layer, .. }) if shines && shown => (*layer, Shows::Unlit),
                 // An effect's, such as a shot's smoke, as it was before models were lit.
                 Some(Picture::SeeThrough { layer, .. }) if shown && shape.glows => {
                     (*layer, Shows::Unlit)
@@ -2393,21 +2367,6 @@ fn gather(
         lift: !shape.parts.iter().any(|part| part.lift) && object.name.contains("::1"),
         swivel: object.name == SWIVEL,
         beam: object.name.to_ascii_lowercase().contains(SEARCHLIGHT),
-        glint: glint_of(object),
-        numbered_light: glint_of(object)
-            .filter(|_| {
-                object
-                    .animation
-                    .as_ref()
-                    .is_none_or(|animation| animation.poses.len() <= 1)
-            })
-            .and_then(|_| {
-                let name = object.name.to_ascii_lowercase();
-                let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
-                let number = name[stem.len()..].parse().ok()?;
-                Some((stem.to_string(), number))
-            }),
-        turn: None,
         leech,
         shield,
         set_up: object
@@ -2443,54 +2402,12 @@ fn gather(
     }
 }
 
-/// What a light's mark that shows its faces is named with, as a windtrap's panels; a light's
-/// mark named with `GLINT_MARK` is only a box where it shines.
-const LIGHT_FACE_MARK: char = '?';
+/// What a part that casts no shadow is named with: a light's faces, shown unshaded, as a
+/// windtrap's panels, or a flat piece, as a pipe's lid. One named with `GLINT_MARK` too is only a
+/// box where a light shines.
+const SHADOWLESS_MARK: char = '?';
 const GLINT_MARK: char = '#';
 
-/// The middle of a box that marks where a light shines, as `#light01`, in the object's own
-/// space: none for anything else, or a mark with nothing to show where.
-fn glint_of(object: &Object) -> Option<[f32; 3]> {
-    if !object.name.starts_with(GLINT_MARK) || !is_light(&object.name) {
-        return None;
-    }
-    let count = object.vertices.len() as f32;
-    (count > 0.0).then(|| {
-        std::array::from_fn(|i| object.vertices.iter().map(|v| v.position[i]).sum::<f32>() / count)
-    })
-}
-
-/// Has the still lights of one name glow one after another by their numbers, as those round
-/// the top of the Atreides construction yard, where there are two or more.
-fn take_turns(parts: &mut [Part]) {
-    let lights: Vec<(usize, &(String, u32))> = parts
-        .iter()
-        .enumerate()
-        .filter_map(|(at, part)| Some((at, part.numbered_light.as_ref()?)))
-        .collect();
-    let turns: Vec<(usize, (usize, usize))> = lights
-        .iter()
-        .filter_map(|&(at, (stem, number))| {
-            let same = lights.iter().filter(|(_, (other, _))| other == stem);
-            let count = same.clone().count();
-            let before = same.filter(|(_, (_, other))| other < number).count();
-            (count > 1).then_some((at, (before, count)))
-        })
-        .collect();
-    for (at, turn) in turns {
-        parts[at].turn = Some(turn);
-    }
-}
-
-/// Whether a light that takes its turn with others glows at this time of the battle.
-fn has_turn((place, count): (usize, usize), time: f32) -> bool {
-    (time / LIGHT_TURN_SECONDS) as usize % count == place
-}
-
-/// How long each light of a turn of them glows.
-const LIGHT_TURN_SECONDS: f32 = 0.2;
-
-/// The way a triangle's front faces by the way its corners go round, as long as it is big.
 fn winding_normal([a, b, c]: &[[f32; 3]; 3]) -> [f32; 3] {
     cross(sub(*b, *a), sub(*c, *a))
 }
@@ -2506,9 +2423,10 @@ fn normal(world: &[[f32; 4]; 4], [x, y, z]: [f32; 3]) -> [f32; 3] {
     }
 }
 
-/// A point of the original's model as [along, up, across].
+/// A point of the original's model as [along, up, across]: its nose is along -z, and in the
+/// disc's left-handed space its x runs to its left.
 fn to_place([x, y, z]: [f32; 3]) -> [f32; 3] {
-    [-z, y, x]
+    [-z, y, -x]
 }
 
 /// A face's color and its share of house color, from points spread over its picture under
@@ -2631,6 +2549,72 @@ fn sounds_in(sounds: &[(usize, String)], ranges: &[(usize, usize)]) -> Vec<(f32,
     heard
 }
 
+/// What the disc's model of one of the rules' explosions plays as it goes off, each sound by
+/// its section in the sound tables and how many seconds after it plays.
+pub fn explosion_sounds(explosion: &Explosion) -> Vec<(f32, String)> {
+    shape_named(explosion.name).map_or_else(Vec::new, |shape| {
+        sounds_in(&shape.sounds, &whole_run(shape))
+    })
+}
+
+/// The run of its model a unit fires a gun with, its first or its second: from where it is
+/// deployed, or as the advanced Sardaukar his pistol close by, or crouching on infantry rock.
+fn fire_run<'a>(shape: &'a Shape, unit: &Unit, second: bool) -> Option<&'a xbf::Sequence> {
+    let has_pistol = unit.role == Role::ImAdvSardaukar && unit.weapon == WeaponKind::Pistol;
+    let names: &[&str] = if second {
+        &[FIRE_SECOND]
+    } else if unit.deployed || has_pistol {
+        &["Deployed Fire", FIRE_SECOND]
+    } else if crouches(unit) {
+        &["CrouchFire", FIRE]
+    } else if unit.is_suppressed() {
+        &["Lay Down Fire", FIRE]
+    } else {
+        &[FIRE]
+    };
+    names.iter().find_map(|&name| {
+        shape
+            .sequences
+            .iter()
+            .find(|sequence| sequence.name == name)
+    })
+}
+
+/// Whether a unit crouches: a soldier on infantry rock.
+fn crouches(unit: &Unit) -> bool {
+    unit.kind == UnitKind::Infantry && unit.on_inf_rock
+}
+
+/// The run a unit's model fires its first gun with, or its second, for its shots to go by: the
+/// frames of the run each goes at, and how many it plays.
+pub fn firing_run(unit: &Unit, second: bool) -> Option<FiringRun> {
+    let shape = shape_of(unit)?;
+    let run = fire_run(shape, unit, second)?;
+    let mut shots = Vec::new();
+    let mut frames = 0;
+    for &(first, last) in &run.ranges {
+        shots.extend(
+            shape
+                .shots
+                .iter()
+                .filter(|(frame, _)| (first..=last).contains(frame))
+                .map(|&(frame, end)| (frames + frame - first, end)),
+        );
+        frames += length((first, last));
+    }
+    Some(FiringRun {
+        shots,
+        frames,
+        on_the_move: run.slot != 0,
+    })
+}
+
+/// The frame a unit's model is at firing its first gun, while it plays that.
+fn firing_frame(shape: &Shape, unit: &Unit) -> Option<usize> {
+    let run = fire_run(shape, unit, false).filter(|_| unit.fired.is_finite())?;
+    once(&run.ranges, (unit.fired * FRAMES_PER_SECOND) as usize)
+}
+
 /// What the original's model of a unit plays as it is heard: the run it fires with, as
 /// `frame` picks it, or the run it dies with, a soldier's as it was wounded, and a building's
 /// or a tower's as its ruin goes up. Each sound, by its section in the sound tables, comes
@@ -2668,9 +2652,7 @@ pub fn noise_sounds(noise: &Noise) -> Vec<(f32, String)> {
         })
     };
     let run = match noise.made {
-        Made::Fired { .. } if unit.deployed => find(&["Deployed Fire", "Fire 1"]),
-        Made::Fired { second: true } => find(&["Fire 1", "Fire 0"]),
-        Made::Fired { second: false } => find(&["Fire 0"]),
+        Made::Fired { second } => fire_run(shape, unit, second).map(|run| run.ranges.as_slice()),
         Made::Died { wound, second } if unit.kind == UnitKind::Infantry => death_run(
             shape,
             &Body {
@@ -2714,7 +2696,8 @@ pub fn unit_sounds(unit: &Unit, before: f32, now: f32) -> Vec<(f32, String)> {
     let heard_elsewhere = |cue: usize| {
         shape.sequences.iter().any(|sequence| {
             let name = sequence.name.as_str();
-            let elsewhere = name.contains("Fire")
+            // A repair vehicle's `Fire 0` is its arms holding, which is heard as it plays.
+            let elsewhere = name.contains("Fire") && unit.role != Role::AtRepairUnit
                 || name == EXPLODE
                 || ["Shot", "Burnt", "Blow Up", "Gassed", "Run Over", "Death"]
                     .iter()
@@ -2744,6 +2727,12 @@ pub fn model_particles() -> ModelParticles {
         nozzle: particle_nozzle,
         system: |number| Some(&particles(number)?.system),
         plays_construction: plays_assembly,
+        explosion_seconds: |explosion| {
+            let frames = shape_named(explosion.name).map_or(0, |shape| {
+                whole_run(shape).into_iter().map(length).sum::<usize>()
+            });
+            frames as f32 / FRAMES_PER_SECOND
+        },
     }
 }
 
@@ -2752,7 +2741,7 @@ fn particles(number: u32) -> Option<&'static Particles> {
     ORIGINAL.get()?.particles.get(number as usize)
 }
 
-/// A unit's, a dead soldier's or a shot's model, and the frame it is at now.
+/// The model of what gives off particles, and the frame it is at now.
 fn frame_of(posing: Posing) -> Option<(&'static Shape, usize)> {
     match posing {
         Posing::Unit(unit, time) => {
@@ -2764,9 +2753,21 @@ fn frame_of(posing: Posing) -> Option<(&'static Shape, usize)> {
             Some((shape, body_frame(shape, body)))
         }
         Posing::Shot(shot) => {
-            let shape = shot_shape(shot.gun())?;
+            let shape = shape_named(shot.bullet().name)?;
             Some((shape, shot_frame(shape, shot.flown())))
         }
+        Posing::Effect(unit, effect, time) => {
+            let shape = shape_named(effect.name)?;
+            Some((shape, effect_frame(shape, unit, time)))
+        }
+        Posing::Blast(blast) => {
+            let shape = shape_named(blast.explosion.name)?;
+            let run = whole_run(shape);
+            let played = (blast.age * FRAMES_PER_SECOND) as usize;
+            Some((shape, once(&run, played).or(run.last().map(|run| run.1))?))
+        }
+        // Its fires start at its second frame, which it comes to once it burns.
+        Posing::Splat(splat) => Some((shape_named(splat.kind.name)?, usize::from(splat.lit))),
     }
 }
 
@@ -2817,7 +2818,7 @@ fn particle_cues(posing: Posing, before: Option<u32>) -> Cues {
     (cues, Some(now as u32))
 }
 
-/// Where a part of a unit's, a dead soldier's or a shot's model is on the battlefield now, and the way
+/// Where a part of the model of what gives off particles is on the battlefield now, and the way
 /// its particle systems give off their particles from it, as GAME.EXE has it (0x410510): out of
 /// its middle, along its -z. None if its model has no such system on that part.
 fn particle_nozzle(posing: Posing, system: u32, part: u32) -> Option<(Point, Point)> {
@@ -2829,7 +2830,20 @@ fn particle_nozzle(posing: Posing, system: u32, part: u32) -> Option<(Point, Poi
             (unit.tube_pitch, unit.gun_turn, places(shape, &unit))
         }
         Posing::Shot(shot) => {
-            let body = facing_along(shot.position, shot.direction);
+            let body = facing_along(shot.position(), shot.direction);
+            (0.0, 0.0, (body, body))
+        }
+        Posing::Effect(unit, ..) => {
+            let body = on_unit(unit);
+            (0.0, 0.0, (body, body))
+        }
+        Posing::Blast(blast) => {
+            let body = facing_along(blast.at, blast.direction);
+            (0.0, 0.0, (body, body))
+        }
+        Posing::Splat(splat) => {
+            let (x, y, z) = splat.at;
+            let body = Place::turned([x, y, z], 0.0);
             (0.0, 0.0, (body, body))
         }
     };
@@ -3028,15 +3042,7 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
     // back; those that rise out of the ground do so by themselves.
     if unit.kind == UnitKind::Tower {
         let rises = matches!(unit.role, Role::OrGasTurret | Role::OrPopUpTurret);
-        return find(FIRE)
-            .filter(|_| !rises && unit.revealed > 0.0)
-            .and_then(|ranges| {
-                once(
-                    ranges,
-                    ((REVEAL_SECONDS - unit.revealed) * FRAMES_PER_SECOND) as usize,
-                )
-            })
-            .unwrap_or(0);
+        return firing_frame(shape, unit).filter(|_| !rises).unwrap_or(0);
     }
     let played = (time * FRAMES_PER_SECOND) as usize;
     if let Some(frame) = palace_frame(shape, unit, played) {
@@ -3094,23 +3100,21 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
     {
         return first + ((last - first) as f32 * unit.popped.min(1.0)) as usize;
     }
-    // A soldier on infantry rock crouches there, and fires crouching.
-    let crouches = unit.kind == UnitKind::Infantry && unit.on_inf_rock;
-    let fire = if unit.deployed {
-        ["Deployed Fire", "Fire 1"]
-    } else if crouches {
-        ["CrouchFire", FIRE]
-    } else {
-        [FIRE, FIRE]
-    };
-    if unit.revealed > 0.0
-        && let Some(frame) = fire.iter().find_map(|&name| find(name)).and_then(|ranges| {
-            once(
-                ranges,
-                ((REVEAL_SECONDS - unit.revealed) * FRAMES_PER_SECOND) as usize,
-            )
-        })
-    {
+    // A repair vehicle's arms going out to what it mends, working on it, and coming in again.
+    if unit.role == Role::AtRepairUnit && unit.popped > 0.0 {
+        let (name, share) = match unit.mending {
+            true if unit.popped >= 1.0 => ("Repair Arms Hold", None),
+            true => ("Repair Arms Out", Some(unit.popped)),
+            false => ("Repair Arms In", Some(1.0 - unit.popped)),
+        };
+        if let Some(ranges @ &[(first, last), ..]) = find(name) {
+            return share.map_or_else(
+                || looped(ranges, played),
+                |share| first + ((last - first) as f32 * share) as usize,
+            );
+        }
+    }
+    if let Some(frame) = firing_frame(shape, unit) {
         return frame;
     }
     // A harvester eating a spot lowers its scoop, eats and raises it again over the time it
@@ -3161,7 +3165,8 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
     // A soldier standing about now and then shifts, one of his idles in turn.
     if unit.kind == UnitKind::Infantry
         && !unit.is_moving()
-        && !crouches
+        && !crouches(unit)
+        && !unit.is_suppressed()
         && !unit.deployed
         && !unit.cheering
         && let Some(frame) = idling(&find, played + unit.id as usize * FRAMES_APART)
@@ -3174,8 +3179,10 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
         _ if unit.kind == UnitKind::Aircraft && unit.altitude > 0.0 => &["Hover", "Stationary"],
         Harvest::Dumping(_) if unit.role == Role::Harvester => &["Harv Unload Hold"],
         _ if unit.deployed => &["Deployed Idle 0", "Deploy Gun Hold"],
+        _ if moving && unit.is_suppressed() => &["Crawl", MOVE],
         _ if moving => &[MOVE],
-        _ if crouches => &["Crouch", "Stationary"],
+        _ if crouches(unit) => &["Crouch", "Stationary"],
+        _ if unit.is_suppressed() => &["Lay Down", "Stationary"],
         _ if unit.cheering => &["Win", "Stationary"],
         _ => &["Stationary"],
     };
@@ -3273,13 +3280,13 @@ fn places(shape: &Shape, unit: &Unit) -> (Place, Place) {
     match unit.kind {
         UnitKind::Aircraft => {
             let body = Place::flying(unit);
-            (body, body.moved(pivot))
+            (body, body.moved(pivot).yawed(unit.gun_turn))
         }
-        // Turned so that its piece joins the walls beside it. As it is made, its +x lies
-        // along the world's +x turned a quarter back.
+        // Turned so that its piece joins the walls beside it. As it is made, its +x lies to
+        // its left, along the world's +x once it is turned a quarter on.
         UnitKind::Building if unit.role == Role::Wall => {
             let (_, turns) = WallPiece::of(unit.wall_joins);
-            let heading = (turns as f32 - 1.0) * FRAC_PI_2;
+            let heading = (turns as f32 + 1.0) * FRAC_PI_2;
             let body = Place::turned([unit.x, unit.y, unit.z], heading);
             (body, body.moved(pivot))
         }
@@ -3298,13 +3305,13 @@ fn places(shape: &Shape, unit: &Unit) -> (Place, Place) {
             (body, Place::turned(point, unit.heading))
         }
         // A machine whose weapon swings round on its own, as a Mongoose's launcher, has its
-        // head turned so.
+        // head turned so, but for a Kobra, which swings its cannon on its own pivot.
         UnitKind::Vehicle | UnitKind::Infantry => {
             let body = Place::level(unit);
             let head = body.moved(pivot);
-            match unit.role.turret_swing() {
-                Some(_) => (body, head.yawed(unit.gun_turn)),
-                None => (body, head),
+            match unit.role {
+                Role::OrKobra => (body, head),
+                _ => (body, head.yawed(unit.gun_turn)),
             }
         }
     }
@@ -3331,8 +3338,8 @@ fn pose_by(
         [0.0, -sin, cos, 0.0],
         [0.0, 0.0, 0.0, 1.0],
     ];
-    // Turned about the up the way the unit turns, which in the model's axes is the other way.
-    let (sin, cos) = (-swing).sin_cos();
+    // Turned about the up the way the unit turns.
+    let (sin, cos) = swing.sin_cos();
     let swung = [
         [cos, 0.0, -sin, 0.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -3356,19 +3363,10 @@ fn pose_by(
     worlds
 }
 
-/// How long into his model's run of firing, standing or crouching, a Fedaykin has his gun up,
-/// just before it kicks back: the middle of its tenth frame.
-const FEDAYKIN_RAISES_GUN: f32 = 9.5 / FRAMES_PER_SECOND;
-
 /// Where the ends of the weapons of the unit's model are on the battlefield, by their numbers,
 /// if it has a model with any.
 pub fn muzzles(unit: &Unit) -> Vec<(f32, f32, f32)> {
-    let mut unit = *unit;
-    // A Fedaykin fires with his gun still at his hip: his wave leaves where he raises it to.
-    if unit.role == Role::FrAdvFremen && unit.revealed > 0.0 {
-        unit.revealed = unit.revealed.min(REVEAL_SECONDS - FEDAYKIN_RAISES_GUN);
-    }
-    shape_of(&unit).map_or_else(Vec::new, |shape| ends_of(shape, &unit))
+    shape_of(unit).map_or_else(Vec::new, |shape| ends_of(shape, unit))
 }
 
 /// Where the ends of the weapons of this model are on the battlefield, drawn for the unit.
@@ -3381,7 +3379,7 @@ fn ends_of(shape: &Shape, unit: &Unit) -> Vec<(f32, f32, f32)> {
         unit.gun_turn,
         frame(shape, unit, 0.0),
     );
-    let mut ends: Vec<(usize, (f32, f32, f32))> = shape
+    let ends: HashMap<usize, (f32, f32, f32)> = shape
         .parts
         .iter()
         .zip(&worlds)
@@ -3395,48 +3393,11 @@ fn ends_of(shape: &Shape, unit: &Unit) -> Vec<(f32, f32, f32)> {
             Some((part.muzzle?, (x, y, z)))
         })
         .collect();
-    ends.sort_by_key(|&(n, _)| n);
-    ends.into_iter().map(|(_, end)| end).collect()
-}
-
-/// Where the lights its model marks with boxes shine on the battlefield, as the starports'
-/// landing lights and the Atreides factory's do, at this time of the battle.
-pub fn glints(unit: &Unit, time: f32) -> Vec<(f32, f32, f32)> {
-    let Some(shape) = shape_of(unit) else {
-        return Vec::new();
-    };
-    let (body, head) = places(shape, unit);
-    let pivot = shape.pivot.unwrap_or_default();
-    let worlds = pose(
-        shape,
-        unit.tube_pitch,
-        unit.gun_turn,
-        frame(shape, unit, time),
-    );
-    // A light its model's particle systems are given off at shows as they do instead.
-    let lit_by_particles = |at: usize| {
-        shape
-            .emissions
-            .iter()
-            .any(|emission| emission.part as usize == at)
-    };
-    shape
-        .parts
-        .iter()
-        .zip(&worlds)
-        .enumerate()
-        .filter(|&(at, _)| !lit_by_particles(at))
-        .map(|(_, posed)| posed)
-        .filter(|(part, _)| part.turn.is_none_or(|turn| has_turn(turn, time)))
-        .filter_map(|(part, world)| {
-            let place = to_place(point(world, part.glint?));
-            let [x, y, z] = if part.head {
-                head.point(std::array::from_fn(|i| place[i] - pivot[i]))
-            } else {
-                body.point(place)
-            };
-            Some((x, y, z))
-        })
+    // One the model does not mark is taken for the first it does.
+    let first = ends.keys().min().map(|first| ends[first]);
+    let count = ends.keys().max().map_or(0, |last| last + 1);
+    (0..count)
+        .filter_map(|n| ends.get(&n).copied().or(first))
         .collect()
 }
 
@@ -3536,14 +3497,26 @@ pub(super) fn draw(canvas: &mut Canvas, unit: &Unit, team: [f32; 3], time: f32) 
             .map(|sequence| sequence.ranges.as_slice())
     });
     let going = match fire_and_move {
-        [Some(fire), Some(going)] if unit.revealed > 0.0 && unit.is_moving() => {
+        [Some(fire), Some(going)] if unit.fired.is_finite() && unit.is_moving() => {
             let mut still = *unit;
-            still.revealed = 0.0;
+            still.fired = f32::INFINITY;
             Some((fire, going, self::frame(shape, &still, time)))
         }
         _ => None,
     };
+    // What only its second gun moves plays that one's firing, while it fires.
+    let second = second_gun_fired(unit).and_then(|since| {
+        let ranges = fire_run(shape, unit, true)?.ranges.as_slice();
+        Some((ranges, once(ranges, (since * FRAMES_PER_SECOND) as usize)?))
+    });
+    let first = fire_run(shape, unit, false).map_or(&[][..], |run| &run.ranges);
     let frame_for = |part: &Part| match going {
+        _ if let Some((ranges, at)) = second
+            && moves_within(part, ranges)
+            && !moves_within(part, first) =>
+        {
+            at
+        }
         Some((fire, moves, going)) if !(moves_within(part, fire) && !moves_within(part, moves)) => {
             going
         }
@@ -3719,25 +3692,22 @@ pub(super) fn draw_tornado(canvas: &mut Canvas, tornado: &Tornado, time: f32) ->
     true
 }
 
-/// Draws a gun's shot in flight with the disc's model of its bullet, this many seconds since
-/// it was fired, nose along the way it is going, if the disc has one for it.
-pub(super) fn draw_shot(
-    canvas: &mut Canvas,
-    (at, (dx, dy, dz)): (Point, Point),
-    gun: Gun,
-    flown: f32,
-) -> bool {
-    let Some(shape) = shot_shape(gun) else {
+/// Draws a bullet in flight with the disc's model of it, nose along the way it is going, if the
+/// disc has one for it.
+pub(super) fn draw_shot(canvas: &mut Canvas, shot: &Shot) -> bool {
+    let Some(shape) = shape_named(shot.bullet().name) else {
         return false;
     };
-    let frame = shot_frame(shape, flown);
-    draw_effect_shape(canvas, shape, at, (dx, dy, dz), frame, flown);
+    let frame = shot_frame(shape, shot.flown());
+    draw_effect_shape(
+        canvas,
+        shape,
+        shot.position(),
+        shot.direction,
+        frame,
+        shot.flown(),
+    );
     true
-}
-
-/// The disc's model of what a gun fires.
-fn shot_shape(gun: Gun) -> Option<&'static Shape> {
-    shape_named(gun.turret()?.shot?)
 }
 
 /// Which frame of its model's flight a shot is at, this many seconds in.
@@ -3745,53 +3715,17 @@ fn shot_frame(shape: &Shape, flown: f32) -> usize {
     played(shape, "Move", flown).unwrap_or(0)
 }
 
-/// Draws a gun's muzzle flash or its shot's hit with the disc's model of it, playing it once.
-/// False if the disc has none for it; true while it is over.
-pub(super) fn draw_effect(canvas: &mut Canvas, effect: &Effect) -> bool {
-    let Some(gun) = effect.gun.turret() else {
-        return false;
-    };
-    let name = if effect.hit { gun.hit } else { gun.flash };
-    let Some(shape) = name.and_then(shape_named) else {
-        return false;
-    };
-    let ranges = shape
-        .sequences
-        .first()
-        .map_or(&[][..], |s| s.ranges.as_slice());
-    if let Some(frame) = once(ranges, (effect.age * FRAMES_PER_SECOND) as usize) {
-        draw_effect_shape(
-            canvas,
-            shape,
-            effect.at,
-            effect.direction,
-            frame,
-            effect.age,
-        );
-    }
-    true
-}
-
 /// Draws one of the rules' explosions with the disc's model of it, playing it once. False if
 /// the disc has none for it.
-pub(super) fn draw_burst(canvas: &mut Canvas, burst: &Burst) -> bool {
-    let Some(shape) = burst_shape(burst.explosion) else {
+pub(super) fn draw_blast(canvas: &mut Canvas, blast: &Blast) -> bool {
+    let Some(shape) = shape_named(blast.explosion.name) else {
         return false;
     };
-    let ranges = shape
-        .sequences
-        .first()
-        .map_or(&[][..], |s| s.ranges.as_slice());
-    if let Some(frame) = once(ranges, (burst.age * FRAMES_PER_SECOND) as usize) {
-        draw_effect_shape(canvas, shape, burst.at, (1.0, 0.0, 0.0), frame, burst.age);
+    let played = (blast.age * FRAMES_PER_SECOND) as usize;
+    if let Some(frame) = once(&whole_run(shape), played) {
+        draw_effect_shape(canvas, shape, blast.at, blast.direction, frame, blast.age);
     }
     true
-}
-
-/// The disc's model of one of the rules' explosions.
-fn burst_shape(explosion: Explosion) -> Option<&'static Shape> {
-    let &(_, name) = EXPLOSIONS.iter().find(|&&(of, _)| of == explosion)?;
-    shape_named(name)
 }
 
 /// Which frame of its model's sequence of this name a shot is at, this many seconds in, going
@@ -3810,7 +3744,7 @@ fn facing_along((x, y, z): Point, (dx, dy, dz): Point) -> Place {
     Place::turned([x, y, z], dz.atan2(dx)).pitched([0.0; 3], rise)
 }
 
-/// Draws a shot's, a flash's or a hit's model at a point, its front along a way, at a frame.
+/// Draws a shot's or an explosion's model at a point, its front along a way, at a frame.
 fn draw_effect_shape(
     canvas: &mut Canvas,
     shape: &Shape,
@@ -3887,27 +3821,133 @@ fn frigate_frame(shape: &Shape, frigate: &Frigate, time: f32) -> usize {
     }
 }
 
-/// Lays the ink an inkvine catapult's shell left over the ground, as its `Size` of the rules
-/// has it, fading out at the end of its life. False without the disc's picture of it.
+/// Lays a splat over the ground, as its `Size` of the rules has it, fading in and out. False
+/// without the disc's picture of it.
 pub(super) fn draw_splat(
     decals: &mut Vec<WorldVertex>,
     terrain: &Terrain,
     fog: Option<&Fog>,
     splat: &Splat,
 ) -> bool {
-    let Some(layer) = ORIGINAL.get().and_then(|original| original.ink) else {
+    let SplatRules { name, size, .. } = *splat.kind;
+    let layer = ORIGINAL.get().zip(
+        SPLATS
+            .iter()
+            .position(|(of, _)| of.eq_ignore_ascii_case(name)),
+    );
+    let Some(layer) = layer.and_then(|(original, at)| original.splats[at]) else {
         return false;
     };
-    lay_patch(
-        decals,
-        terrain,
-        fog,
-        splat.at,
-        INK_VINE_SPLAT.size,
-        splat.shown(),
-        layer,
-    );
+    lay_patch(decals, terrain, fog, splat.at, size, splat.shown(), layer);
     true
+}
+
+/// Lays the crater of a square of the map scorched this much, by how far along it is and how
+/// far down, as GAME.EXE does: the quarter of its picture for as much as that is, a little off
+/// the square's middle.
+pub(super) fn draw_crater(
+    decals: &mut Vec<WorldVertex>,
+    terrain: &Terrain,
+    fog: Option<&Fog>,
+    (column, row): (i32, i32),
+    scorched: u8,
+) {
+    let Some(layer) = ORIGINAL.get().and_then(|original| original.craters) else {
+        return;
+    };
+    // Always the same way off for one square.
+    let mut random = (column as u32)
+        .wrapping_mul(0x9e37_79b1)
+        .wrapping_add(row as u32)
+        .wrapping_mul(0x85eb_ca6b)
+        | 1;
+    let mut shift = || {
+        let mut next = || battlefield::next_random(&mut random);
+        (next() - next()) * CRATER_SHIFT
+    };
+    let (x0, z0) = (
+        (column as f32 + 0.5) * CELL_SIDE + shift(),
+        (row as f32 + 0.5) * CELL_SIDE + shift(),
+    );
+    let quarter = scorched >> 6;
+    let (u0, v0) = (f32::from(quarter & 1) / 2.0, f32::from(quarter >> 1) / 2.0);
+    let corners =
+        [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(along, down): (f32, f32)| {
+            let x = x0 + (2.0 * along - 1.0) * CRATER_REACH;
+            let z = z0 + (2.0 * down - 1.0) * CRATER_REACH;
+            let y = terrain.height_at(x, z) + CRATER_LIFT;
+            let on_picture = [u0 + along / 2.0, v0 + down / 2.0, layer as f32];
+            decal((x, y, z), on_picture, 1.0, terrain, fog)
+        });
+    push_quad(decals, corners);
+}
+
+/// Lays a trail of smoke through its points, and on to where what leaves it is now, if that
+/// still flies: flat, as wide to each side as the rules have it, and thinning out along it as
+/// its picture does.
+pub(super) fn draw_trail(
+    decals: &mut Vec<WorldVertex>,
+    terrain: &Terrain,
+    fog: Option<&Fog>,
+    trail: &Trail,
+    leads_to: Option<Point>,
+) {
+    let Some(layer) = ORIGINAL.get().and_then(|original| original.trails) else {
+        return;
+    };
+    let Smoke {
+        kind, size, length, ..
+    } = trail.smoke;
+    // Not from its very edges, which would take in the kinds beside it.
+    let sides = [TRAIL_TEXEL / 2.0, TRAIL_WIDTH - TRAIL_TEXEL / 2.0];
+    let sides = sides.map(|side| kind * TRAIL_WIDTH + side);
+    let points: Vec<Point> = trail.points.iter().copied().chain(leads_to).collect();
+    let newest = points.len().saturating_sub(1);
+    let mut before: Option<[WorldVertex; 2]> = None;
+    for (n, &(x, y, z)) in points.iter().enumerate() {
+        let (from, to) = (points[n.saturating_sub(1)], points[(n + 1).min(newest)]);
+        let (dx, dz) = (to.0 - from.0, to.2 - from.2);
+        let flat = dx.hypot(dz).max(f32::EPSILON);
+        let (across_x, across_z) = (-dz / flat * size, dx / flat * size);
+        let down = (newest - n) as f32 / length.max(1) as f32;
+        let ends = [-1.0, 1.0].into_iter().zip(sides).map(|(side, u)| {
+            let at = (x + across_x * side, y, z + across_z * side);
+            decal(at, [u, down.min(1.0), layer as f32], 1.0, terrain, fog)
+        });
+        let ends: Vec<WorldVertex> = ends.collect();
+        if let Some([a, b]) = before {
+            push_quad(decals, [a, b, ends[1], ends[0]]);
+        }
+        before = Some([ends[0], ends[1]]);
+    }
+}
+
+/// A corner of something flat over the ground, showing this much of its picture.
+fn decal(
+    (x, y, z): Point,
+    picture: [f32; 3],
+    shown: f32,
+    terrain: &Terrain,
+    fog: Option<&Fog>,
+) -> WorldVertex {
+    WorldVertex {
+        x,
+        y,
+        z,
+        normal: [0.0, 1.0, 0.0],
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        seen: terrain.edge_light([x, y, z]),
+        level: shown,
+        picture,
+        team: [0.0; 3],
+        fog: battlefield::fog_at(fog, x, z),
+    }
+}
+
+fn push_quad(decals: &mut Vec<WorldVertex>, [a, b, c, d]: [WorldVertex; 4]) {
+    decals.extend([a, b, c, a, c, d]);
 }
 
 /// Lays a picture over the ground, a square of this many squares a side round a point, in
@@ -3922,31 +3962,18 @@ fn lay_patch(
     layer: usize,
 ) {
     let side = squares * CELL_SIDE;
-    let step = 1.0 / INK_PIECES as f32;
+    let step = 1.0 / SPLAT_PIECES as f32;
     let corner = |i: usize, j: usize| {
         let (u, v) = (i as f32 * step, j as f32 * step);
         let (x, z) = (x0 + (u - 0.5) * side, z0 + (v - 0.5) * side);
-        WorldVertex {
-            x,
-            y: terrain.height_at(x, z) + INK_LIFT,
-            z,
-            normal: [0.0, 1.0, 0.0],
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            seen: battlefield::edge_light(terrain.extent(), x, z),
-            level: shown,
-            stain: [0.0; 3],
-            picture: [u, v, layer as f32],
-            team: [0.0; 3],
-            fog: battlefield::fog_at(fog, x, z),
-        }
+        let y = terrain.height_at(x, z) + SPLAT_LIFT;
+        decal((x, y, z), [u, v, layer as f32], shown, terrain, fog)
     };
-    for i in 0..INK_PIECES {
-        for j in 0..INK_PIECES {
+    for i in 0..SPLAT_PIECES {
+        for j in 0..SPLAT_PIECES {
             let [a, b, c, d] =
                 [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(i, j)| corner(i, j));
-            decals.extend([a, b, c, a, c, d]);
+            push_quad(decals, [a, b, c, d]);
         }
     }
 }
@@ -4077,11 +4104,8 @@ fn whole_run(shape: &Shape) -> Vec<(usize, usize)> {
 fn spectacle_shape(show: Show) -> Option<&'static Shape> {
     let name = match show {
         Show::DeathHandAway => DEATH_HAND,
-        Show::DeathHandBlast => DEATH_HAND_BLAST,
         Show::HawkBeam => HAWK_BEAM,
-        Show::HawkStrike => HAWK_STRIKE,
         Show::PalaceLightning => PALACE_LIGHTNING,
-        Show::ChaosStrike => CHAOS_STRIKE,
     };
     shape_named(name)
 }
@@ -4122,24 +4146,30 @@ pub(super) fn draw_death_hand(canvas: &mut Canvas, at: Point, (dx, dy, dz): Poin
     draw_posed(canvas, shape, &posed(shape, body, frame, flown), [0.0; 3]);
 }
 
-/// Draws the mark a palace's superweapon has put on a unit while it lasts: the hawk's over
-/// what flees, the lightning's of its size over what has turned on its side.
-pub(super) fn draw_mark(canvas: &mut Canvas, unit: &Unit, time: f32) {
-    let sized = |marks: [&'static str; 3], mark: Mark| marks[mark as usize];
-    let name = if unit.fleeing > 0.0 {
-        unit.hawk_mark().map(|mark| sized(HAWK_MARKS, mark))
-    } else if unit.berserk > 0.0 {
-        unit.chaos_mark().map(|mark| sized(CHAOS_MARKS, mark))
-    } else {
-        None
-    };
-    let Some(shape) = name.and_then(shape_named) else {
-        return;
-    };
+/// Draws the rules' effects on a unit: the fire it is in once badly hurt, and the mark of the
+/// palace's superweapon that has it in its power.
+pub(super) fn draw_effects_on(canvas: &mut Canvas, unit: &Unit, time: f32) {
+    let effects = [unit.damage_effect(), unit.stricken_effect()];
+    for shape in effects
+        .into_iter()
+        .flatten()
+        .filter_map(|effect| shape_named(effect.name))
+    {
+        let frame = effect_frame(shape, unit, time);
+        let posed = posed(shape, on_unit(unit), frame, time);
+        draw_posed(canvas, shape, &posed, [0.0; 3]);
+    }
+}
+
+/// Which frame the model of an effect on a unit is at, going round and round.
+fn effect_frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
     let played = (time * FRAMES_PER_SECOND) as usize + unit.id as usize * FRAMES_APART;
-    let frame = looped(&whole_run(shape), played);
-    let body = Place::turned([unit.x, unit.y + unit.altitude, unit.z], unit.heading);
-    draw_posed(canvas, shape, &posed(shape, body, frame, time), [0.0; 3]);
+    looped(&whole_run(shape), played)
+}
+
+/// Where the model of an effect on a unit stands.
+fn on_unit(unit: &Unit) -> Place {
+    Place::turned([unit.x, unit.y + unit.altitude, unit.z], unit.heading)
 }
 
 /// Where a Harkonnen palace's model has the warhead it raises once it has raised it, at the
@@ -4181,29 +4211,6 @@ pub fn spectacle_sounds(show: Show) -> Vec<(f32, String)> {
         sounds.push((0.0, "ORBeamWeapon".to_string()));
     }
     sounds
-}
-
-/// Lays the radiation the Death Hand left over the ground, as its `DeathHandSplat`'s `Size`
-/// of the rules has it, fading out at the end of its life.
-pub(super) fn draw_stain(
-    decals: &mut Vec<WorldVertex>,
-    terrain: &Terrain,
-    fog: Option<&Fog>,
-    stain: &Stain,
-) -> bool {
-    let Some(layer) = ORIGINAL.get().and_then(|original| original.stain) else {
-        return false;
-    };
-    lay_patch(
-        decals,
-        terrain,
-        fog,
-        stain.at,
-        DEATH_HAND_SPLAT.size,
-        stain.shown(),
-        layer,
-    );
-    true
 }
 
 /// What a selected thing's halo shows, each a share from 0 to 1: its health, and for what
@@ -4542,7 +4549,7 @@ fn draw_posed(canvas: &mut Canvas, shape: &Shape, posed: &Posed, team: [f32; 3])
             // What is seen through shows only its front, as a tornado's funnel does; a glow
             // shows from both sides.
             let normals = normals.map(|n| to_place(normal(world, n)));
-            if !veil.shows.adds() && !model.sees_front(points, normals) {
+            if !veil.shows.adds() && !model.sees_front(points) {
                 continue;
             }
             veils.extend((0..3).map(|n| {
@@ -4705,9 +4712,9 @@ mod tests {
     }
 
     #[test]
-    fn the_nose_of_an_original_model_points_along_and_its_right_across() {
+    fn the_nose_of_an_original_model_points_along_and_its_x_to_its_left() {
         assert_eq!(to_place([0.0, 0.0, -1.0]), [1.0, 0.0, 0.0]);
-        assert_eq!(to_place([1.0, 2.0, 0.0]), [0.0, 2.0, 1.0]);
+        assert_eq!(to_place([1.0, 2.0, 0.0]), [0.0, 2.0, -1.0]);
     }
 
     #[test]
@@ -4852,10 +4859,12 @@ mod tests {
             sequences: vec![
                 Sequence {
                     name: "Stationary".into(),
+                    slot: 0,
                     ranges: vec![(0, 10)],
                 },
                 Sequence {
                     name: "Win".into(),
+                    slot: 0,
                     ranges: vec![(50, 80)],
                 },
             ],
@@ -4871,6 +4880,7 @@ mod tests {
     fn a_soldier_dies_by_the_run_for_its_wound_to_its_end_and_lies_so() {
         let sequence = |name: &str, first, last| Sequence {
             name: name.into(),
+            slot: 0,
             ranges: vec![(first, last)],
         };
         let shape = Shape {
@@ -4940,7 +4950,12 @@ mod tests {
         }
         let (mut ground, mut water) = (Vec::new(), Vec::new());
         for face in pieces.iter().flat_map(|piece| &piece.faces) {
-            lay(face, (None, (4608.0, 3072.0)), &mut ground, &mut water);
+            lay(
+                face,
+                (None, &Terrain::blank(144, 96)),
+                &mut ground,
+                &mut water,
+            );
         }
         assert_eq!((ground.len(), water.len()), (3, 3));
         assert!(
@@ -4960,6 +4975,7 @@ mod tests {
     fn a_tornado_surfaces_whirls_and_sinks_by_its_sequences() {
         let sequence = |name: &str, first, last| Sequence {
             name: name.into(),
+            slot: 0,
             ranges: vec![(first, last)],
         };
         let shape = Shape {
@@ -5005,6 +5021,7 @@ mod tests {
         let shape = Shape {
             sequences: vec![Sequence {
                 name: CONSTRUCT.into(),
+                slot: 0,
                 ranges: vec![(0, 70)],
             }],
             ..Shape::default()
@@ -5159,6 +5176,7 @@ mod tests {
     fn an_mcvs_yard_plays_construct_deploying_and_deconstruct_packing_as_far_as_it_has_got() {
         let sequence = |name: &str, first, last| Sequence {
             name: name.into(),
+            slot: 0,
             ranges: vec![(first, last)],
         };
         let shape = Shape {
@@ -5191,6 +5209,7 @@ mod tests {
     fn units_turn_idle_crouch_land_and_unload_by_their_sequences() {
         let sequence = |name: &str, first, last| Sequence {
             name: name.into(),
+            slot: 0,
             ranges: vec![(first, last)],
         };
         let shape = Shape {
@@ -5236,7 +5255,7 @@ mod tests {
         // On infantry rock he crouches, and fires crouching.
         soldier.on_inf_rock = true;
         assert!((400..405).contains(&frame(&shape, &soldier, 0.2)));
-        soldier.revealed = REVEAL_SECONDS - 0.2;
+        soldier.fired = 0.2;
         assert_eq!(frame(&shape, &soldier, 0.2), 415);
         // What lands comes down through its landing, and goes up through its takeoff.
         let mut orni = Unit::for_test(0.0, 0.0, UnitKind::Aircraft);
@@ -5268,6 +5287,7 @@ mod tests {
     fn a_machine_moves_fires_and_harvests_by_its_sequences() {
         let sequence = |name: &str, first, last| Sequence {
             name: name.into(),
+            slot: 0,
             ranges: vec![(first, last)],
         };
         let shape = Shape {
@@ -5287,9 +5307,9 @@ mod tests {
         assert_eq!(frame(&shape, &unit, 0.2), 105);
         unit.destination = (unit.x + 500.0, unit.z);
         assert_eq!(frame(&shape, &unit, 0.2), 25);
-        unit.revealed = REVEAL_SECONDS - 0.2;
+        unit.fired = 0.2;
         assert_eq!(frame(&shape, &unit, 0.2), 65);
-        unit.revealed = 0.0;
+        unit.fired = f32::INFINITY;
         unit.harvest = Harvest::Collecting;
         assert_eq!(frame(&shape, &unit, 0.2), 25, "on its way to a spot");
         unit.destination = (unit.x, unit.z);
@@ -5349,7 +5369,7 @@ mod tests {
     fn what_can_be_seen_through_shows_its_back_turned_to_the_camera() {
         use super::super::models::Watchers;
         // Facing down, away from the sun, with the camera above it.
-        let points = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+        let points = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
         let down = [[0.0, -1.0, 0.0]; 3];
         let drawn = |two_sided: bool| {
             let mut canvas = Canvas {
@@ -5379,8 +5399,9 @@ mod tests {
     #[test]
     fn a_part_inside_a_marker_still_shows_but_the_marker_does_not() {
         assert!(is_marker("#AT_trike_parent"));
+        assert!(is_marker("!#neckcontroller01"));
         assert!(is_marker("SLCTattrike"));
-        assert!(is_marker("?Spotlight"));
+        assert!(!is_marker("?Box01"), "it only casts no shadow");
         assert!(!is_marker("::0rot"));
         assert!(!is_marker("~~0Body"));
     }
@@ -5619,7 +5640,7 @@ mod tests {
         let archive = Archive::open(&index, &disc.join(DATA)).unwrap();
         // Its beams, a part 1300 tall each, are painted with eaglebeam.tga, whose alpha is
         // nothing anywhere: only added whole do they show.
-        for (name, least) in [(HAWK_STRIKE, 20), (HAWK_BEAM, 2), (HAWK_MARKS[0], 1)] {
+        for (name, least) in [("ATHawk", 20), (HAWK_BEAM, 2), ("LargeHawkFX", 1)] {
             let shape =
                 read_shape(&archive, art::named(name).unwrap(), &mut HashMap::new()).unwrap();
             let added: Vec<&Part> = shape
@@ -5892,7 +5913,6 @@ mod tests {
             uv: [[0.0; 2]; 3],
             two_sided: false,
             corners,
-            winding: 1.0,
         };
         let part = Part {
             faces: vec![
@@ -5925,13 +5945,12 @@ mod tests {
         (fedaykin.role, fedaykin.weapon) = (Role::FrAdvFremen, WeaponKind::Sonic);
         for (on_inf_rock, least) in [(false, 25.0), (true, 12.0)] {
             fedaykin.on_inf_rock = on_inf_rock;
-            fedaykin.revealed = REVEAL_SECONDS;
-            let fired_from = fedaykin.y + least;
-            let at_once = muzzles(&fedaykin)[0];
-            assert!(at_once.1 > fired_from, "{at_once:?}");
-            // Where his gun is drawn once it is up.
-            fedaykin.revealed = REVEAL_SECONDS - FEDAYKIN_RAISES_GUN;
-            assert_eq!(at_once, ends_of(shape_of(&fedaykin).unwrap(), &fedaykin)[0]);
+            let run = firing_run(&fedaykin, false).expect("he fires");
+            let (frame, _) = run.shots[0];
+            assert!(frame > 0, "once his gun is up");
+            fedaykin.fired = frame as f32 / FRAMES_PER_SECOND;
+            let end = muzzles(&fedaykin)[0];
+            assert!(end.1 > fedaykin.y + least, "{end:?}");
         }
     }
 
@@ -5957,7 +5976,7 @@ mod tests {
         // Firing, its tubes kick back as its model's run of firing has them.
         let shape = shape_of(&tower).unwrap();
         assert_eq!(frame(shape, &tower, 0.0), 0);
-        tower.revealed = REVEAL_SECONDS - 0.2;
+        tower.fired = 0.2;
         let fire = shape.sequences.iter().find(|s| s.name == FIRE).unwrap();
         assert_eq!(frame(shape, &tower, 0.0), fire.ranges[0].0 + 5);
     }
@@ -6230,34 +6249,6 @@ mod tests {
     }
 
     #[test]
-    fn a_guns_look_is_its_units_in_the_rules_and_for_two_guns_its_weapons() {
-        let gun = |role, weapon| Gun {
-            role,
-            house: Faction::Harkonnen,
-            weapon,
-        };
-        let look = |role, weapon| {
-            let turret = gun(role, weapon).turret()?;
-            Some([turret.flash, turret.shot, turret.hit].map(|name| art::named(name?)))
-        };
-        let [flash, shot, hit] = [
-            "explosion\\muzzle3.xbf",
-            "bullets\\missile.xbf",
-            "explosion\\missilehit.xbf",
-        ]
-        .map(Some);
-        let turret = look(Role::AtRocketTurret, WeaponKind::TowerRockets);
-        assert_eq!(turret, Some([flash, shot, hit]));
-        let [_, rockets, _] = look(Role::HkDevastator, WeaponKind::Rockets).unwrap();
-        let [_, plasma, _] = look(Role::HkDevastator, WeaponKind::Plasma).unwrap();
-        assert_eq!([rockets, plasma], [shot, Some("bullets\\devplasma.xbf")]);
-        let tank = look(Role::HkAssault, WeaponKind::Cannon);
-        let [flash, hit] = ["muzzle2", "shellhit"].map(art::named);
-        assert_eq!(tank, Some([flash, None, hit]), "its shell strikes at once");
-        assert_eq!(look(Role::Harvester, WeaponKind::Unarmed), None);
-    }
-
-    #[test]
     fn a_buzzsaw_firing_on_the_move_keeps_rolling_its_wheel() {
         let disc = Path::new("/Volumes/EMPEROR1");
         let Some(original) = read_shapes(disc) else {
@@ -6267,7 +6258,7 @@ mod tests {
         let mut saw = Unit::for_test(1000.0, 1000.0, UnitKind::Vehicle);
         (saw.role, saw.house) = (Role::HkBuzzsaw, Faction::Harkonnen);
         saw.destination = (2000.0, 1000.0);
-        saw.revealed = REVEAL_SECONDS;
+        saw.fired = 0.0;
         let drawn = |time: f32| {
             let mut canvas = Canvas::default();
             draw(&mut canvas, &saw, [1.0; 3], time);
@@ -6287,7 +6278,7 @@ mod tests {
     }
 
     #[test]
-    fn each_guns_flash_shot_and_hit_on_the_disc_has_something_to_show() {
+    fn each_bullets_model_on_the_disc_has_something_to_show() {
         let disc = Path::new("/Volumes/EMPEROR1");
         let Some(original) = read_shapes(disc) else {
             return;
@@ -6295,17 +6286,17 @@ mod tests {
         let shows = |name: &str| {
             let shape = original.shapes.get(name).expect(name);
             let shows = |part: &Part| !part.faces.is_empty() || !part.veils.is_empty();
-            shape.parts.iter().any(shows)
+            shape.parts.iter().any(shows) || !shape.emissions.is_empty()
         };
-        for name in guns()
-            .flat_map(|gun| [gun.flash, gun.shot])
-            .filter_map(|name| art::named(name?))
-        {
+        // `Conceptual`, what strikes at once, is a model of nothing.
+        let shot = Bullet::all().map(|bullet| bullet.name);
+        let shot = shot.filter(|name| art::named(name) != Some("bullets\\conceptual.xbf"));
+        for name in shot.filter_map(art::named) {
             assert!(shows(name), "{name}");
         }
-        // Most hits are only boxes marking where their sparks fly, which show nothing.
+        // Most hits are only boxes that give off their sparks.
         let hits = ["mghit", "ShellHit", "InkVineExplosion"].map(|name| art::named(name).unwrap());
-        assert_eq!(hits.map(shows), [false, false, true]);
+        assert_eq!(hits.map(shows), [true; 3]);
         // A rocket's flame glows behind it.
         let missile = &original.shapes["bullets\\missile.xbf"];
         assert!(
@@ -6634,8 +6625,7 @@ mod tests {
         starport.role = Role::Starport;
         for unit in [factory, starport] {
             let shape = shape_of(&unit).unwrap();
-            // Its lights are given off by its particle systems, on its marks of them, and
-            // show no glint of ours there.
+            // Its lights are given off by its particle systems, on its marks of them.
             let lit: Vec<u32> = cues_over((0..800).map(|n| Posing::Unit(&unit, n as f32 * 0.04)))
                 .into_iter()
                 .filter(|(starts, _, _)| *starts)
@@ -6653,16 +6643,6 @@ mod tests {
                 let ((x, _, z), _) =
                     particle_nozzle(Posing::Unit(&unit, 0.0), system, part).expect("on its model");
                 assert!((x - unit.x).hypot(z - unit.z) < 200.0, "on it");
-            }
-            let marks = shape.parts.iter().filter(|part| part.glint.is_some());
-            assert!(
-                marks
-                    .into_iter()
-                    .all(|part| part.faces.is_empty() && part.veils.is_empty())
-            );
-            for time in [0.0, 5.0, 20.0] {
-                let glints = glints(&unit, time);
-                assert!(glints.len() < shape.parts.iter().filter(|p| p.glint.is_some()).count());
             }
         }
         let mut windtrap = factory;
@@ -6717,12 +6697,12 @@ mod tests {
             let teams = crate::units::Relations::of_teams(&[0, 1]);
             for _ in 0..100 {
                 combat.advance(&mut units, &teams, &Terrain::open(), 0.01);
-                if !combat.missiles.is_empty() {
+                if !combat.shots.is_empty() {
                     break;
                 }
             }
-            let wave = combat.missiles.first().expect("a wave on its way");
-            let shape = shot_shape(wave.gun()).expect("lsonic");
+            let wave = combat.shots.first().expect("a wave on its way");
+            let shape = shape_named(wave.bullet().name).expect("lsonic");
             assert_eq!(shot_frame(shape, wave.flown()), 0, "{role:?}");
             let (cues, _) = particle_cues(Posing::Shot(wave), None);
             let given_off: Vec<&str> = cues
@@ -6735,7 +6715,7 @@ mod tests {
             for cue in &cues {
                 let ((x, _, z), _) = particle_nozzle(Posing::Shot(wave), cue.system, cue.part)
                     .expect("on its model");
-                let (wx, _, wz) = wave.position;
+                let (wx, _, wz) = wave.position();
                 assert!((x - wx).hypot(z - wz) < 40.0, "on the wave");
             }
         }
@@ -6780,6 +6760,58 @@ mod tests {
     }
 
     #[test]
+    fn the_discs_models_say_who_fires_on_the_move_who_lies_down_and_what_a_repair_vehicle_does() {
+        if read_original().is_none() {
+            return;
+        }
+        let of = |role: Role| {
+            let mut unit = Unit::for_test(1000.0, 1000.0, role.kind());
+            (unit.role, unit.weapon) = (role, role.weapon());
+            unit
+        };
+        let armed = |role: &Role| role.weapon().is_armed();
+        for role in crate::units::every_kind().filter(armed) {
+            let has_second = role.arms(Faction::Atreides).second_gun().is_some();
+            for second in [false, has_second] {
+                if let Some(run) = firing_run(&of(role), second) {
+                    let moving = crate::weapons::fires_on_the_move(role, second);
+                    assert_eq!(run.on_the_move, moving, "{role:?} {second}");
+                }
+            }
+        }
+        // Down, he lies, crawls and fires lying, each in its own run.
+        let mut soldier = of(Role::AtInfantry);
+        let shape = shape_of(&soldier).unwrap();
+        let at = |unit: &Unit| frame(shape, unit, 0.0);
+        let within = |name: &str, at: usize| {
+            let run = shape.sequences.iter().find(|s| s.name == name).unwrap();
+            run.ranges
+                .iter()
+                .any(|&(first, last)| (first..=last).contains(&at))
+        };
+        soldier.suppressed = 1.0;
+        assert!(within("Lay Down", at(&soldier)));
+        soldier.fired = 0.2;
+        assert!(within("Lay Down Fire", at(&soldier)));
+        soldier.fired = f32::INFINITY;
+        soldier.destination.0 += 500.0;
+        assert!(within("Crawl", at(&soldier)));
+        let mut fixer = of(Role::AtRepairUnit);
+        let shape = shape_of(&fixer).unwrap();
+        let played = |unit: &Unit, name: &str| {
+            let run = shape.sequences.iter().find(|s| s.name == name).unwrap();
+            let (first, last) = run.ranges[0];
+            (first..=last).contains(&frame(shape, unit, 0.0))
+        };
+        (fixer.popped, fixer.mending) = (0.5, true);
+        assert!(played(&fixer, "Repair Arms Out"));
+        fixer.popped = 1.0;
+        assert!(played(&fixer, "Repair Arms Hold"));
+        (fixer.popped, fixer.mending) = (0.5, false);
+        assert!(played(&fixer, "Repair Arms In"));
+    }
+
+    #[test]
     fn flame_infantry_flame_tanks_and_chemical_troopers_fire_with_their_models_particles() {
         if read_original().is_none() {
             return;
@@ -6796,7 +6828,7 @@ mod tests {
             let units: Vec<Unit> = (0..120)
                 .map(|n| {
                     let mut firing = unit;
-                    firing.revealed = REVEAL_SECONDS - (n % 40) as f32 * 0.04;
+                    firing.fired = (n % 40) as f32 * 0.04;
                     firing
                 })
                 .collect();
@@ -6816,7 +6848,7 @@ mod tests {
                 .find(|e| e.starts && shape.parts[e.part as usize].muzzle == Some(0))
                 .unwrap();
             let mut firing = unit;
-            firing.revealed = REVEAL_SECONDS - 0.4;
+            firing.fired = 0.4;
             let (at, way) =
                 particle_nozzle(Posing::Unit(&firing, 0.0), gun.system, gun.part).unwrap();
             assert!(way.0 > 0.9, "{role:?} ahead: {way:?}");
@@ -6970,21 +7002,17 @@ mod tests {
     }
 
     #[test]
-    fn every_explosion_the_rules_name_is_a_model_on_the_disc_that_plays_out_in_time() {
+    fn every_explosion_the_rules_name_plays_its_model_on_the_disc() {
         let disc = Path::new("/Volumes/EMPEROR1");
         let Some(original) = read_shapes(disc) else {
             return;
         };
-        for (explosion, name) in EXPLOSIONS {
-            let shape = &original.shapes[art::named(name).unwrap()];
-            let ranges = &shape.sequences.first().expect(name).ranges;
-            let frames: usize = ranges.iter().copied().map(length).sum();
-            assert!(frames > 1, "{explosion:?}");
-            let seconds = frames as f32 / FRAMES_PER_SECOND;
-            assert!(
-                seconds <= crate::weapons::BURST_SECONDS,
-                "{explosion:?}: {seconds}"
-            );
+        for explosion in Explosion::all() {
+            let Some(name) = art::named(explosion.name) else {
+                continue;
+            };
+            let frames = whole_run(&original.shapes[name]).into_iter().map(length);
+            assert!(frames.sum::<usize>() > 0, "{}", explosion.name);
         }
     }
 
@@ -7164,107 +7192,15 @@ mod tests {
             assert!(open.0 < 0.0 && open.1 > 1024.0, "{frame}: {open:?}");
         }
         assert_eq!(across(117), shut);
-    }
-}
-#[cfg(test)]
-mod scratch_measure {
-    use super::*;
-    fn walk(
-        o: &xbf::Object,
-        above: [[f32; 4]; 4],
-        out: &mut Vec<(String, [f32; 4])>,
-        depth: usize,
-    ) {
-        let fix = |t: &[[f32; 4]; 4]| {
-            let mut f = *t;
-            for (r, l) in f.iter_mut().enumerate() {
-                l[3] = if r == 3 { 1.0 } else { 0.0 };
-            }
-            f
-        };
-        let world = times(&fix(&o.transform), &above);
-        let placed = match &o.animation {
-            Some(a) if a.frames.len() > 1 => times(
-                &fix(a
-                    .at(std::env::var("F")
-                        .ok()
-                        .and_then(|f| f.parse().ok())
-                        .unwrap_or(a.frames.len() - 1))
-                    .unwrap()),
-                &above,
-            ),
-            _ => world,
-        };
-        let scale = 768.0 / 2.0 / (300.0 / 525.0);
-        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for v in &o.vertices {
-            let [x, y, z] = point(&placed, v.position);
-            let (sx, sy) = (x / z * scale / 768.0, 0.5 - y / z * scale / 768.0);
-            b = [b[0].min(sx), b[1].min(sy), b[2].max(sx), b[3].max(sy)];
-        }
-        if !o.vertices.is_empty() {
-            out.push((format!("{}{}", " ".repeat(depth), o.name), b));
-        }
-        for c in &o.children {
-            walk(c, placed, out, depth + 1);
-        }
-    }
-    #[test]
-    fn measure() {
-        let disc = Path::new("/Volumes/EMPEROR1");
-        let file = std::env::var("SCENE").unwrap_or("LOADSAVE".into());
-        let model = xbf::parse(
-            &Interface::open(disc)
-                .unwrap()
-                .read(&format!("FRONTEND\\{file}.XBF"))
-                .unwrap(),
-        )
-        .unwrap();
-        eprintln!(
-            "sequences {:?}",
-            model
-                .sequences
-                .iter()
-                .map(|s| (&s.name, &s.ranges))
-                .collect::<Vec<_>>()
-        );
-        fn anims(o: &xbf::Object) {
-            if let Some(a) = &o.animation
-                && a.frames.len() > 1
-                && !o.name.contains("star")
-            {
-                let sc = |m: &[[f32; 4]; 4]| {
-                    (m[0][0].powi(2) + m[0][1].powi(2) + m[0][2].powi(2)).sqrt()
-                };
-                let s: Vec<String> = (0..a.frames.len())
-                    .step_by(1)
-                    .map(|f| format!("{:.1}", sc(a.at(f).unwrap())))
-                    .collect();
-                eprintln!(
-                    "ANIM {} frames={} scale/10f={}",
-                    o.name,
-                    a.frames.len(),
-                    s.join(" ")
-                );
-            }
-            for c in &o.children {
-                anims(c);
-            }
-        }
-        for o in &model.objects {
-            anims(o);
-        }
-        let mut out = Vec::new();
-        for o in &model.objects {
-            walk(o, IDENTITY, &mut out, 0);
-        }
-        for (n, b) in out {
-            if !n.contains("star") {
-                eprintln!(
-                    "{n:24} [{:.3}, {:.3}, {:.3}, {:.3}]",
-                    b[0], b[1], b[2], b[3]
-                );
-            }
-        }
+        // The ring behind it shows on both sides, though its left half's picture has an alpha
+        // of nothing: what is painted with it is as opaque as the rest.
+        let half = xbf::tga(&archive.read("Textures\\!emprings1_128.tga").unwrap()).unwrap();
+        assert!(half.pixels.iter().all(|pixel| pixel[3] == 0));
+        let whole: Vec<u8> = half
+            .pixels
+            .iter()
+            .flat_map(|&[r, g, b, _]| [r, g, b, u8::MAX])
+            .collect();
+        assert!(pictures.chunks_exact(whole.len()).any(|tile| tile == whole));
     }
 }

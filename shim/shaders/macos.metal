@@ -38,11 +38,11 @@ vertex Out vs_effect(uint id [[vertex_id]], const device EffectIn *v [[buffer(0)
 fragment float4 fs_effect(Out in [[stage_in]]) { return in.color; }
 /* A tile's diagonal, in world units: the original game's coordinates, 32 to a tile's side. */
 constant float TILE_DIAGONAL = 45.254834;
-struct WorldIn { packed_float3 pos; packed_float3 normal; packed_float3 color; float seen; float level; packed_float3 stain;
+struct WorldIn { packed_float3 pos; packed_float3 normal; packed_float3 color; float seen; float level;
                  packed_float3 picture; packed_float3 team; packed_float2 fog; };
-struct WorldOut { float4 pos [[position]]; float3 world; float3 normal; float3 color; float seen; float level; float3 stain;
+struct WorldOut { float4 pos [[position]]; float3 world; float3 normal; float3 color; float seen; float level;
                   float3 picture; float3 team; float2 fog; };
-struct PointLight { packed_float3 place; float radius; packed_float3 color; float unused; };
+struct PointLight { packed_float3 place; float radius; packed_float3 color; float blast; };
 struct Sky { float4x4 view; float4x4 sun_view; float2 size; float time; int material;
              float3 camera; float3 sun; float3 air; float3 sunlight; int mirrored; int light_count;
              float2 wash; float sea; float tint[3]; PointLight lights[16]; };
@@ -50,7 +50,7 @@ vertex WorldOut vs_world(uint id [[vertex_id]], const device WorldIn *v [[buffer
                          constant Sky &sky [[buffer(1)]]) {
   WorldOut o; o.world = float3(v[id].pos); o.pos = sky.view * float4(o.world, 1.0);
   o.normal = float3(v[id].normal); o.color = float3(v[id].color);
-  o.seen = v[id].seen; o.level = v[id].level; o.stain = float3(v[id].stain);
+  o.seen = v[id].seen; o.level = v[id].level;
   o.picture = float3(v[id].picture); o.team = float3(v[id].team); o.fog = float2(v[id].fog);
   return o;
 }
@@ -142,15 +142,24 @@ static float sun_on(float3 world, float3 normal, constant Sky &sky, depth2d<floa
 }
 /* What the lights burning on the map give a point: searchlights, fires, explosions. */
 static float3 lights_on(float3 world, float3 normal, constant Sky &sky) {
-  float3 light = float3(0.0);
+  float3 light = float3(0.0), blasts = float3(0.0);
   for (int i = 0; i < sky.light_count; i++) {
     float3 to = float3(sky.lights[i].place) - world;
-    float reach = length(to) / sky.lights[i].radius;
+    float away = length(to), radius = sky.lights[i].radius;
+    if (sky.lights[i].blast > 0.0) {
+      /* An explosion's falls off as GAME.EXE has it (0x4acbc0): to a 33rd where it ends. */
+      float squared = (33.3333 - 0.001 * radius) / (radius * radius);
+      float strength = away < radius ? 1.0 / (0.00001 + 0.001 * away + squared * away * away) : 0.0;
+      blasts += float3(sky.lights[i].color) * strength * max(dot(normal, to / away), 0.0);
+      continue;
+    }
+    float reach = away / radius;
     float fall = max(1.0 - reach * reach, 0.0);
     float side = max(dot(normal, normalize(to)) * 0.75 + 0.25, 0.0);
     light += float3(sky.lights[i].color) * fall * fall * side;
   }
-  return light;
+  /* However many there are, they light it no brighter than it is, as Direct3D has them. */
+  return light + min(blasts, 1.0);
 }
 static float3 sun_light_on(float3 color, float3 normal, float in_sun, constant Sky &sky) {
   return color * (sky.air + sky.sunlight * max(dot(normal, sky.sun), 0.0) * in_sun);
@@ -211,15 +220,6 @@ static float4 world_pixel(WorldOut in, constant Sky &sky, texture2d<float> mirro
     if (texel.a < 0.25) discard_fragment();
     color = texel.rgb + saturate((1.0 - texel.a) * 2.0) * in.team;
   }
-  /* Black stains of what is damaged, spreading the worse it is, with soot around them. */
-  float clean = 1.0;
-  if (in.stain.z > 0.0) {
-    float blot = fbm(in.stain.xy * 3.4);
-    float edge = 0.7 - in.stain.z * 0.24;
-    clean = mix(1.0, 0.72, smoothstep(edge - 0.1, edge, blot));
-    clean *= mix(1.0, 0.1, smoothstep(edge, edge + 0.05, blot));
-    color *= clean;
-  }
   if (sky.material == 1 && in.level < 0.0) {
     color = water_pixel(color, p, -in.level / TILE_DIAGONAL, in_sun, in.pos.xy / sky.size, sky, mirror, smooth);
     return float4(color * in.seen, 1.0);
@@ -234,9 +234,9 @@ static float4 world_pixel(WorldOut in, constant Sky &sky, texture2d<float> mirro
     float4 over = wash.sample(smooth, in.world.xz / sky.wash);
     lit = light_on(mix(color, over.rgb, over.a), in.world, normal, in_sun, sky);
   }
-  /* Objects, drawn as material 8, say how much they shine in their level; soot takes it away. */
+  /* Objects, drawn as material 8, say how much they shine in their level. */
   if (sky.material == 8 && in.level > 0.0)
-    lit = shine_on(lit, color, in.world, normal, in_sun, in.level * clean, sky);
+    lit = shine_on(lit, color, in.world, normal, in_sun, in.level, sky);
   return float4(lit * in.seen, 1.0);
 }
 /* A pixel of the world, its color multiplied by the sky's tint: the picture-in-picture's green,

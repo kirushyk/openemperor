@@ -7,7 +7,7 @@ use crate::battlefield::{
 use crate::game::{Faction, TeamColor};
 use crate::original_ai::Category;
 use crate::rules::{NOTHING, Section, figure, general, rules};
-use crate::weapons::{Arms, WeaponKind, can_aim, gun_of};
+use crate::weapons::{Arms, Explosion, WeaponKind, can_aim, gun_of};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, SQRT_2, TAU};
@@ -183,9 +183,6 @@ pub static REPLICA_APPEARS_SECONDS: LazyLock<f32> =
 pub static REPLICA_FADES_SECONDS: LazyLock<f32> = LazyLock::new(|| seconds("ReplicaVanishTime"));
 pub static REPLICA_LIFESPAN_SECONDS: LazyLock<f32> =
     LazyLock::new(|| figure("IXProjector", "Lifespan") / UPDATES_PER_SECOND);
-/// What a replica's shots do, whatever it fires: GAME.EXE's own `ReplicaBulletDamage`, which the
-/// rules leave as it is.
-pub const REPLICA_BULLET_DAMAGE: f32 = 100.0;
 /// How far ahead of a deployed projector, along +z where it faces, its replicas come up: 3
 /// tiles, right before it (0x56fdb6). Once there they go on to where their nearest tile is 5
 /// ahead (0x56ff30).
@@ -221,15 +218,15 @@ const BY_THE_SAND: f32 = 2.0 * CELL_SIDE;
 const REFINERY_PADS: [(Faction, [(f32, f32); 3]); 3] = [
     (
         Faction::Atreides,
-        [(-121.65, 5.86), (-0.91, 45.43), (121.24, 7.26)],
+        [(-121.24, 7.26), (0.91, 45.43), (121.65, 5.86)],
     ),
     (
         Faction::Harkonnen,
-        [(-121.58, 5.81), (-0.91, 45.43), (119.7, 4.88)],
+        [(-119.7, 4.88), (0.91, 45.43), (121.58, 5.81)],
     ),
     (
         Faction::Ordos,
-        [(-121.68, 15.25), (-0.93, 54.31), (122.47, 16.12)],
+        [(-122.47, 16.12), (0.93, 54.31), (121.68, 15.25)],
     ),
 ];
 /// Where a harvester stands to unload on each of a refinery's pads, left, middle and right, as
@@ -238,34 +235,48 @@ const REFINERY_PADS: [(Faction, [(f32, f32); 3]); 3] = [
 const DOCKS: [(Faction, [(f32, f32); 3]); 3] = [
     (
         Faction::Atreides,
-        [(-134.8, 18.68), (0.43, 83.96), (135.5, 16.03)],
+        [(-135.5, 16.03), (-0.43, 83.96), (134.8, 18.68)],
     ),
     (
         Faction::Harkonnen,
-        [(-134.8, 18.68), (0.17, 81.9), (135.5, 16.03)],
+        [(-135.5, 16.03), (-0.17, 81.9), (134.8, 18.68)],
     ),
     (
         Faction::Ordos,
-        [(-134.8, 28.05), (0.52, 81.52), (135.5, 25.4)],
+        [(-135.5, 25.4), (-0.52, 81.52), (134.8, 28.05)],
     ),
 ];
 /// The Guild's refinery, an extra the rules make a refinery all the same (`Refinery = true`),
 /// as they do the Ix', whose model is the Atreides refinery without its pads.
 const GUILD_REFINERY: &str = "GURefinery";
 /// Where a harvester stands on the Guild refinery's one pad, as (across, ahead) like the docks:
-/// as far on from the pad's middle, its model's apron at (1.5, 44.6), as on the Atreides
+/// as far on from the pad's middle, its model's apron at (-1.5, 44.6), as on the Atreides
 /// refinery's middle pad, the model having no lights round it to say. The side pads its rules
 /// list lie off its squares, copied from the houses'.
-const GUILD_DOCK: (f32, f32) = (2.84, 83.1);
+const GUILD_DOCK: (f32, f32) = (-2.84, 83.1);
 /// How far each of a refinery's pads is turned from straight ahead: the side ones 54 degrees
 /// out, as the models have them.
 pub const REFINERY_PAD_TURNS: [f32; 3] = [-0.942_477_8, 0.0, 0.942_477_8];
 /// The order a refinery comes by its pads: the middle one it is built with, then those its
-/// model slides out as its first and its second upgrade, the right one and the left one.
-const REFINERY_PAD_ORDER: [usize; 3] = [1, 2, 0];
-/// Seconds one that goes invisible only standing still takes to, once it stops: the rules'
-/// `StealthDelay` of 30 updates.
+/// model slides out as its first and its second upgrade, the left one and the right one.
+const REFINERY_PAD_ORDER: [usize; 3] = [1, 0, 2];
+/// Seconds one that goes invisible only standing still takes to be seen once it moves, and to
+/// go again once it stops; and seconds an invisible one stays seen after each bullet it lets
+/// go: the rules' `StealthDelay` and `StealthDelayAfterFiring`.
 static STEALTH_DELAY: LazyLock<f32> = LazyLock::new(|| seconds("StealthDelay"));
+static STEALTH_DELAY_AFTER_FIRING: LazyLock<f32> =
+    LazyLock::new(|| seconds("StealthDelayAfterFiring"));
+/// The share of its health below which nothing stays invisible (0x55f150).
+const STEALTH_HEALTH: f32 = 0.33;
+/// How long a suppressed soldier keeps down, in seconds, by the rules' `SuppressionDelay` and
+/// GAME.EXE's own 40 updates by chance over it, and one in how many hits gets one down:
+/// `SuppressionProb` (0x563b00).
+static SUPPRESSION: LazyLock<f32> = LazyLock::new(|| seconds("SuppressionDelay"));
+const SUPPRESSION_SPREAD: f32 = 40.0 / UPDATES_PER_SECOND;
+static SUPPRESSION_ODDS: LazyLock<f32> = LazyLock::new(|| general("SuppressionProb"));
+/// Told again within this long to go where it is going, a suppressed soldier gets up and runs:
+/// 10 updates (0x55e271).
+const TOLD_AGAIN: f32 = 10.0 / UPDATES_PER_SECOND;
 /// Seconds a refinery's pad takes to slide out once its upgrade is done: the ten frames of
 /// its model's `Refinery Pad` sequences.
 const REFINERY_PAD_SLIDES: f32 = 0.4;
@@ -318,10 +329,6 @@ const PAD_AHEAD: f32 = 99.56;
 /// How far to the other side its MCV stands.
 #[cfg(test)]
 const MCV_ALONG: f32 = 362.0;
-/// How much of its health something must have lost to smoke, to show black stains, and to burn.
-pub const SMOKES_PAST: f32 = 0.25;
-pub const STAINS_PAST: f32 = 0.4;
-pub const BURNS_PAST: f32 = 0.7;
 /// How many units a building can have waiting behind the one it is making.
 const QUEUE_ROOM: usize = 30;
 /// How far beyond its side the door of a building is.
@@ -872,12 +879,6 @@ impl Prop {
             Prop::Scenery(scenery) => scenery.name(),
         }
     }
-
-    /// Whether it blows up when destroyed, as the original's barrels do with their
-    /// `BarrelBomb`.
-    pub fn blows_up(self) -> bool {
-        matches!(self, Prop::Barrel | Prop::Drum)
-    }
 }
 
 /// What a unit is, beyond how it moves: this names it and decides what it starts with.
@@ -1101,6 +1102,12 @@ impl Facing {
         ][number.rem_euclid(4) as usize]
     }
 
+    /// The one a map gives one of its objects by its number (0x4c33c0): as a script's, but
+    /// with its front out along -z for 0 and along +z for 2.
+    pub fn on_map(number: i32) -> Self {
+        Self::numbered(2 - number)
+    }
+
     /// The one a drag across the screen points to.
     pub fn of_drag(dx: f32, dy: f32) -> Self {
         match (dx < 0.0, dy < 0.0) {
@@ -1281,6 +1288,17 @@ impl Plot {
             (start as f32 - at).max(at - (start + size) as f32).max(0.0)
         };
         off(u, self.u, self.cols).hypot(off(v, self.v, self.rows)) * CELL_SIDE
+    }
+
+    /// How many squares out from its own the square a point in the world is on lies, counting
+    /// round it: 0 on them.
+    pub fn squares_from(self, (x, z): (f32, f32)) -> i32 {
+        let (u, v) = world_to_grid(x, z);
+        let off = |at: f32, start: i32, size: i32| {
+            let at = at.floor() as i32;
+            (start - at).max(at - (start + size - 1)).max(0)
+        };
+        off(u, self.u, self.cols).max(off(v, self.v, self.rows))
     }
 
     pub fn contains(self, (u, v): (i32, i32)) -> bool {
@@ -1710,14 +1728,6 @@ impl Role {
         self.figures(Faction::Atreides).crate_when_gone
     }
 
-    /// How fast, in radians a second, it swings its weapon round on its own while its body
-    /// goes its way, if it does: a Mongoose's launcher, all the way round.
-    pub fn turret_swing(self) -> Option<f32> {
-        let gun = self.arms(Faction::Atreides).gun();
-        gun.filter(|_| self == Role::AtMongoose)
-            .map(|gun| gun.swing)
-    }
-
     /// What the rules arm one of this house's with.
     pub fn arms(self, house: Faction) -> &'static Arms {
         &self.figures(house).arms
@@ -1876,7 +1886,18 @@ impl Role {
 
     /// Whether it lies sunk in the ground until it has something to fire at.
     pub fn pops_up(self) -> bool {
-        matches!(self, Role::OrGasTurret | Role::OrPopUpTurret)
+        self.pop_seconds().is_some()
+    }
+
+    /// How many seconds a turret that pops up takes to come out of the ground, and to go back:
+    /// its model's `Deploy Gun` and `Undeploy Gun`.
+    pub fn pop_seconds(self) -> Option<(f32, f32)> {
+        let frames = match self {
+            Role::OrGasTurret => (9.0, 11.0),
+            Role::OrPopUpTurret => (12.0, 16.0),
+            _ => return None,
+        };
+        Some((frames.0 / UPDATES_PER_SECOND, frames.1 / UPDATES_PER_SECOND))
     }
 
     /// The radius of the sphere it collides with, as it comes out.
@@ -1975,7 +1996,7 @@ impl Role {
     }
 
     /// The rules' explosion it goes up in, its house's own if the houses' differ.
-    pub fn explosion(self, house: Faction) -> Option<Explosion> {
+    pub fn explosion(self, house: Faction) -> Option<&'static Explosion> {
         self.figures(house).explosion
     }
 
@@ -2123,112 +2144,6 @@ impl Role {
         }
     }
 
-    /// How big its own model is as it is made, in world units, measured the same way as
-    /// `original_size`. Drawing tests keep these up to date with the models.
-    pub fn made_size(self) -> [f32; 3] {
-        match self {
-            Role::AtInfantry
-            | Role::FrFremen
-            | Role::FrAdvFremen
-            | Role::Civilian(_)
-            | Role::HkGeneral
-            | Role::ImSardaukar
-            | Role::ImAdvSardaukar
-            | Role::TlContaminator => [0.415, 0.664, 0.2685],
-            Role::Scout => [0.31, 0.7703, 0.2685],
-            Role::AtSniper => [0.645, 0.656, 0.2685],
-            Role::Engineer => [0.4359, 0.675, 0.3266],
-            Role::AtKindjal => [0.3509, 0.671, 0.2952],
-            Role::HkFlamer | Role::OrChemical | Role::OrAaTrooper => [0.545, 0.666, 0.2685],
-            Role::HkLightInf => [0.415, 0.671, 0.2685],
-            Role::HkTrooper => [0.6017, 0.671, 0.2842],
-            Role::OrSaboteur => [0.2787, 0.664, 0.3125],
-            Role::OrMortar => [0.4697, 0.6645, 0.2952],
-            Role::HkAssault => [1.1142, 0.66, 0.582],
-            Role::AtRepairUnit => [0.8637, 0.532, 0.52],
-            Role::Mcv => [3.844, 1.398, 1.64],
-            Role::Harvester => [1.6096, 0.88, 1.0271],
-            Role::AtTrike => [0.9226, 0.33, 0.4],
-            Role::HkBuzzsaw => [1.06, 1.07, 0.74],
-            Role::HkFlame => [0.9072, 0.5008, 0.6358],
-            Role::HkDevastator => [2.9914, 2.98, 3.0655],
-            Role::OrDustScout => [1.2179, 0.53, 0.7774],
-            Role::OrLaserTank => [0.946, 0.585, 0.6],
-            Role::OrKobra => [1.77, 0.5808, 0.8],
-            Role::OrApc => [1.058, 0.5366, 0.78],
-            Role::AtApc | Role::IxInfiltrator => [1.128, 0.5, 0.6],
-            Role::HkInkVine | Role::GuMaker => [0.9416, 0.46, 0.524],
-            Role::HkMissile => [0.886, 0.439, 0.53],
-            Role::AtMongoose => [0.776, 0.95, 0.4258],
-            Role::AtMinotaurus => [1.87, 1.3, 0.9511],
-            Role::AdvCarryall => [1.12, 0.2205, 1.006],
-            Role::Carryall => [1.226, 0.3213, 0.908],
-            Role::HkAdp => [0.9, 0.25, 0.73],
-            Role::AtAdp => [0.92, 0.273, 1.0],
-            Role::AtOrni => [0.79, 0.25, 1.0048],
-            Role::HkGunship => [1.14, 0.377, 1.6076],
-            Role::OrAdp => [0.74, 0.3, 0.6409],
-            Role::OrEits => [1.34, 0.53, 1.08],
-            Role::Barracks => [2.0, 0.69, 1.424],
-            Role::Factory => [2.1, 1.5, 1.724],
-            // The plain block drawn for a building with no model of its own.
-            Role::Hanger
-            | Role::TlFleshVat
-            | Role::IxResCentre
-            | Role::GuPalace
-            | Role::ImBarracks
-            | Role::FrCamp => [2.2, 0.86, 1.824],
-            Role::Refinery => [6.8307, 4.0, 5.7356],
-            Role::Outpost => [2.3, 1.95, 2.324],
-            Role::Palace(Faction::Atreides) => [2.4, 1.5, 2.0],
-            Role::Palace(Faction::Harkonnen) => [3.92, 4.7, 3.934],
-            Role::Palace(Faction::Ordos) => [2.6, 2.2, 1.424],
-            Role::Helipad => [1.36, 1.57, 2.0],
-            Role::AtRocketTurret | Role::HkGunTurret => [1.0, 1.52, 1.0],
-            Role::HkFlameTurret => [1.0, 1.4, 1.0],
-            Role::AtPillbox => [1.24, 1.4, 1.24],
-            // Risen, with its gun out.
-            Role::OrGasTurret => [1.0, 0.645, 1.0],
-            Role::OrPopUpTurret => [1.0, 0.63, 1.0],
-            Role::Wall
-            | Role::Prop(_)
-            | Role::Extra(_)
-            | Role::GuNiabTank
-            | Role::OrDeviator
-            | Role::IxProjector
-            | Role::AtSonicTank
-            | Role::TlLeech
-            | Role::WormRider
-            | Role::SurfaceWorm => [1.0, 1.0, 1.0],
-            Role::Windtrap => [1.0, 1.4, 1.0],
-            // The plain block drawn for a building with no model of its own.
-            Role::Starport | Role::LaWindtrap | Role::Smelter => [2.2, 0.86, 1.824],
-        }
-    }
-
-    /// How big an MCV's model is deployed, as it is made, as [along, up, across].
-    fn deployed_size(house: Faction) -> [f32; 3] {
-        let up = match house {
-            Faction::Atreides => 2.252,
-            Faction::Harkonnen => 2.122,
-            Faction::Ordos => 1.952,
-        };
-        [3.986, up, 2.2]
-    }
-
-    /// How many times its model is stretched along each of its own three axes, as given in
-    /// `original_size`, to be as big as the original's. Infantry are stretched along by as much
-    /// as across, so that what they hold out in front keeps its length.
-    pub fn stretch(self, house: Faction) -> [f32; 3] {
-        let (wanted, made) = (self.original_size(house), self.made_size());
-        let [along, up, across] = std::array::from_fn(|i| wanted[i] / made[i]);
-        if self.kind() == UnitKind::Infantry {
-            [across, up, across]
-        } else {
-            [along, up, across]
-        }
-    }
-
     /// The squares it would take up with its middle as near this place as the grid allows,
     /// looking the usual way.
     pub fn plot_at(self, house: Faction, at: (f32, f32)) -> Plot {
@@ -2250,6 +2165,24 @@ impl Role {
             v: (v - rows as f32 / 2.0).round() as i32,
             cols,
             rows,
+        }
+    }
+
+    /// The squares it would take up, looking this way, as an object of a map whose square is the
+    /// one this place is in: the first across and down of all its `Occupy` rows, those kept
+    /// clear in front of it among them (0x4e6680).
+    fn plot_on_map(self, house: Faction, (x, z): (f32, f32), facing: Facing) -> Plot {
+        let front = self.rows_kept_clear(house) as i32;
+        let (u, v) = world_to_grid(x, z);
+        let (du, dv) = match facing {
+            Facing::LeftTop => (front, 0),
+            Facing::RightTop => (0, front),
+            Facing::LeftBottom | Facing::RightBottom => (0, 0),
+        };
+        Plot {
+            u: u.floor() as i32 + du,
+            v: v.floor() as i32 + dv,
+            ..self.plot_facing(house, (x, z), facing)
         }
     }
 
@@ -2277,7 +2210,7 @@ impl Role {
                         .and_then(|line| line.as_bytes().get(col as usize))
                         .is_some_and(|mark| marks.contains(mark))
                 });
-                let across = col as f32 + 0.5 - cols as f32 / 2.0;
+                let across = cols as f32 / 2.0 - col as f32 - 0.5;
                 let ahead = rows as f32 / 2.0 - row as f32 - 0.5;
                 let (du, dv) = facing.turned((across, ahead));
                 solid.then(|| {
@@ -2315,7 +2248,7 @@ impl Role {
         (0..front).flat_map(move |row| {
             (0..cols).filter_map(move |col| {
                 let line = grid[row].as_bytes();
-                let across = col as f32 + 0.5 - cols as f32 / 2.0;
+                let across = cols as f32 / 2.0 - col as f32 - 0.5;
                 let ahead = rows as f32 / 2.0 + (front - row) as f32 - 0.5;
                 let (du, dv) = facing.turned((across, ahead));
                 (line.get(col as usize) == Some(&b's')).then(|| {
@@ -2330,15 +2263,16 @@ impl Role {
 
     /// The grid squares that must be free for a building of this house to go up on this plot,
     /// looking this way, as GAME.EXE checks them before placing it (`0x595f60`): those its
-    /// rules' `Occupy` marks as the building, `b`, `d` and `p`, and the room it keeps clear in
-    /// front, `s`. Open ground it marks `n` is not its.
+    /// rules' `Occupy` marks as the building, `b`, `d` and `p`, and the room it keeps clear, `s`,
+    /// in front of its plot or within it, as beside a starport's front. Open ground it marks
+    /// `n` is not its.
     pub fn plan_squares(
         self,
         house: Faction,
         plot: Plot,
         facing: Facing,
     ) -> impl Iterator<Item = (i32, i32)> {
-        self.squares_marked_on(house, plot, facing, b"bdp")
+        self.squares_marked_on(house, plot, facing, b"bdps")
             .chain(self.squares_kept_clear_on(house, plot, facing))
     }
 
@@ -2374,20 +2308,6 @@ impl Role {
                 (dx * out_x + dz * out_z).abs() <= half_along
                     && (dx * out_z - dz * out_x).abs() <= half_across
             })
-    }
-
-    /// Whether it runs on wheels or tracks, and so raises dust on sand.
-    pub fn rolls(self) -> bool {
-        self.kind() == UnitKind::Vehicle
-            && !matches!(
-                self,
-                Role::AtMongoose
-                    | Role::AtMinotaurus
-                    | Role::HkDevastator
-                    | Role::OrDustScout
-                    | Role::OrLaserTank
-                    | Role::OrApc
-            )
     }
 
     /// Whether it glides over the ground, going any way at once and turning its nose slowly.
@@ -2472,10 +2392,6 @@ const PARACHUTE_SPEED: f32 = 54.31;
 pub const APC_ROOM: usize = 5;
 /// How near a soldier has to come to the edge of an APC to get in.
 const BOARDING_REACH: f32 = 22.63;
-/// Where an Ordos APC's rockets leave its pods, and an Atreides APC's gunfire its guns, as
-/// (ahead, up, to either side) of its middle.
-pub const APC_ROCKET_TIP: [f32; 3] = [0.36, 0.47, 0.32];
-pub const APC_GUN_TIP: [f32; 3] = [0.62, 0.45, 0.04];
 /// How far a dust scout's legs step for each radian it turns on the spot.
 const LEGS_PER_TURN: f32 = 20.36;
 /// Which place for a base holds the player's second group in a battle set up for tests: off to
@@ -2492,41 +2408,6 @@ const PLAYER_TOWER_OFFSET: f32 = -153.9;
 /// leaves the land kept clear around the ring.
 #[cfg(test)]
 const OPPONENT_TOWER_OFFSET: f32 = 158.4;
-/// How high a tower's tubes are.
-pub const TUBE_HEIGHT: f32 = 1.26;
-/// How far ahead of a tower's middle its tubes end, and how far apart they stand from it.
-const TUBE_REACH: f32 = 0.7;
-/// How far ahead of a tower's middle its tubes are hinged, and how long they are from there.
-pub const TUBE_HINGE: f32 = 0.1;
-pub const TUBE_LENGTH: f32 = TUBE_REACH - TUBE_HINGE;
-pub const TUBE_SPREAD: f32 = 0.18;
-/// How far a pop-up turret's middle rises out of its base to fire.
-pub const TURRET_RISE: f32 = 0.32;
-/// How high a pop-up turret's gun is while it is sunk.
-const TURRET_MUZZLE_UP: f32 = 0.2;
-/// Where a Devastator's plasma guns end, as (ahead, up, to the side).
-pub const WALKER_PLASMA_TIP: (f32, f32, f32) = (1.45, 2.05, 0.82);
-/// Where its rocket tubes end, and how far to each side the three of them are.
-pub const WALKER_ROCKET_AHEAD: f32 = 0.05;
-pub const WALKER_ROCKET_UP: f32 = 2.82;
-pub const WALKER_ROCKET_SIDES: [f32; 3] = [-0.24, 0.0, 0.24];
-/// Where a missile tank's rockets lie from its middle, in the order they are fired: the left
-/// rack's three, then the right rack's.
-pub const ROCKET_SIDES: [f32; 6] = [-0.21, -0.14, -0.07, 0.07, 0.14, 0.21];
-/// How high a missile tank's rockets lie, and how far ahead of its middle they end.
-pub const ROCKET_HEIGHT: f32 = 0.35;
-const ROCKET_REACH: f32 = 0.3;
-/// Where a Heavy Strider's cannons lie from its middle, in the order they fire.
-pub const CANNON_SIDES: [f32; 4] = [-0.3, -0.14, 0.14, 0.3];
-/// How high its cannons are, and how far ahead of its middle they end.
-pub const CANNON_HEIGHT: f32 = 1.05;
-pub const CANNON_REACH: f32 = 1.45;
-/// What its gun platform tilts about to aim, as [along, up] from its middle; how far ahead
-/// its cannons are hinged on the platform; and how much of the aim the platform's tilt takes,
-/// the cannons elevating through the rest.
-pub const PLATFORM_PIVOT: [f32; 2] = [0.0, 0.92];
-pub const CANNON_HINGE: f32 = 0.43;
-pub const PLATFORM_SHARE_OF_PITCH: f32 = 0.4;
 /// The longest a building takes to go up once it has been put down: most buildings'
 /// construction models' Construct runs, 70 frames at 25 a second.
 #[cfg(test)]
@@ -2542,9 +2423,6 @@ pub const YARD_ASSEMBLES: f32 = 192.0 / 25.0;
 pub static BUILD_REACH: LazyLock<i32> =
     LazyLock::new(|| general("MaxBuildingPlacementTileDist") as i32 - 1);
 
-/// Where a Kobra's cannon tip is, as [along, up], on its tracks and raised when deployed.
-pub const OR_KOBRA_TIP: [f32; 2] = [1.05, 0.5];
-pub const OR_KOBRA_RAISED_TIP: [f32; 2] = [0.97, 2.1];
 /// How many seconds a Kobra takes to raise its cannon all the way, and to lower it again: the
 /// original's "Deploy Gun" and "Undeploy Gun", 50 and 40 frames at 25 a second.
 const OR_KOBRA_SETS_UP: (f32, f32) = (2.0, 1.6);
@@ -2554,38 +2432,6 @@ const AT_KINDJAL_SETS_UP: (f32, f32) = (2.48, 2.96);
 /// How many seconds a NIAB tank takes to open its portal, and to close it again: its
 /// "Deploy Gun" and "Undeploy Gun", 4 and 8 frames.
 const GU_NIAB_SETS_UP: (f32, f32) = (4.0 / UPDATES_PER_SECOND, 8.0 / UPDATES_PER_SECOND);
-
-/// How far ahead of a Kobra's middle the top of its leg is, which its raised cannon swings
-/// round on.
-pub const OR_KOBRA_SWIVEL: f32 = 0.1;
-
-/// Where a point given as (ahead, side) on a Kobra comes to once its cannon has swung this far
-/// round on the top of its leg.
-pub fn or_kobra_swung((ahead, side): (f32, f32), turn: f32) -> (f32, f32) {
-    let (sin, cos) = turn.sin_cos();
-    let ahead = ahead - OR_KOBRA_SWIVEL;
-    (
-        OR_KOBRA_SWIVEL + ahead * cos - side * sin,
-        ahead * sin + side * cos,
-    )
-}
-
-/// Where a Kobra's cannon tip is with the cannon raised this far, from 0 to 1.
-pub fn or_kobra_tip(raised: f32) -> [f32; 2] {
-    let ease = raised * raised * (3.0 - 2.0 * raised);
-    [0, 1].map(|i| OR_KOBRA_TIP[i] + (OR_KOBRA_RAISED_TIP[i] - OR_KOBRA_TIP[i]) * ease)
-}
-/// How high a Strider's missiles leave from.
-const STRIDER_MUZZLE_HEIGHT: f32 = 0.86;
-
-/// How big a mark a palace's superweapon puts on what it strikes, as the rules' `SmallHawkFX`,
-/// `MediumChaosFX` and so on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mark {
-    Small,
-    Medium,
-    Large,
-}
 
 /// What a unit was told to go after.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2610,37 +2456,6 @@ pub enum Debris {
     Small,
 }
 
-/// Which of the rules' `[ExplosionTypes]` a kind goes up in when it is destroyed, by its
-/// `ExplosionType`, followed through a bullet's where it names one (`BarrelBomb`,
-/// `SabotuerDeath`): each is a model of the disc's, as `ArtIni.txt` names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Explosion {
-    /// `SmExplosion`.
-    Small,
-    /// `Explosion`.
-    Normal,
-    /// `MidExplosion`.
-    Mid,
-    /// `BigExplosion`.
-    Big,
-    /// `AerialExplosion`.
-    Aerial,
-}
-
-impl Explosion {
-    /// The one of this name in the rules, or that what is of this name goes up in.
-    fn named(name: &str) -> Option<Self> {
-        Some(match name.to_lowercase().as_str() {
-            "smexplosion" => Explosion::Small,
-            "explosion" => Explosion::Normal,
-            "midexplosion" => Explosion::Mid,
-            "bigexplosion" => Explosion::Big,
-            "aerialexplosion" => Explosion::Aerial,
-            _ => return Explosion::named(rules().section(name)?.text("ExplosionType")?),
-        })
-    }
-}
-
 impl Debris {
     /// The one of this name in the rules.
     fn named(name: &str) -> Option<Self> {
@@ -2650,20 +2465,6 @@ impl Debris {
             "debrissmall" => Debris::Small,
             _ => return None,
         })
-    }
-}
-
-impl Mark {
-    /// The one of this name in the rules, such as `SmallHawkFX`.
-    fn named(name: &str) -> Option<Self> {
-        let name = name.to_lowercase();
-        [
-            ("small", Mark::Small),
-            ("medium", Mark::Medium),
-            ("large", Mark::Large),
-        ]
-        .into_iter()
-        .find_map(|(size, mark)| name.starts_with(size).then_some(mark))
     }
 }
 
@@ -2741,6 +2542,13 @@ struct Figures {
     build_seconds: Option<f32>,
     /// Its `Speed`, or for one that walks, its `MechSpeed`, per update.
     speed: f32,
+    /// How fast it goes suppressed, per update: the second figure of its `Speed`, or half the
+    /// first (0x5641a0).
+    crawl: f32,
+    can_be_suppressed: bool,
+    can_be_repaired: bool,
+    /// How many tiles off it finds what is invisible, if it does: its `UnstealthRange`.
+    unstealth: Option<f32>,
     /// Its `TurnRate`, in radians per update.
     turn: f32,
     /// The figures of its `ViewRange`, in tiles: how far it sees, and how far onto infantry
@@ -2767,14 +2575,21 @@ struct Figures {
     infantry_when_gone: usize,
     survivor: Option<Role>,
     crate_when_gone: Option<CrateKind>,
-    explosion: Option<Explosion>,
+    explosion: Option<&'static Explosion>,
+    /// What it is seen in once badly hurt: its `DamageEffect`.
+    damage_effect: Option<&'static Explosion>,
     debris: Option<Debris>,
-    hawk_mark: Option<Mark>,
-    chaos_mark: Option<Mark>,
+    hawk_mark: Option<&'static Explosion>,
+    chaos_mark: Option<&'static Explosion>,
+    /// How much slower it goes once hit, as a share of its speed, wearing off over so many
+    /// seconds: its `HitSlowDownAmount` and `HitSlowDownDuration`.
+    hit_slows: (f32, f32),
     /// Its `Occupy` rows, the front one first, each from the square at the least x when it
     /// faces +z. Only a `b` square keeps what is on the ground off it: `n` is open ground, `d`
     /// and `p` the decks and pads machines drive onto, and `s` room kept clear.
     occupy: Vec<&'static str>,
+    /// Whether its `Terrain` has it stand on sand too, not on rock alone.
+    on_sand: bool,
     roof: Option<f32>,
     power_made: i32,
     power_used: i32,
@@ -2887,6 +2702,12 @@ impl Figures {
             cost: whole(own, "Cost").unwrap_or(0),
             build_seconds: own.number("BuildTime").map(seconds),
             speed: own.number(speed).unwrap_or(0.0),
+            crawl: part(speed, 1)
+                .filter(|&crawl| crawl > 0.0)
+                .unwrap_or_else(|| own.number(speed).unwrap_or(0.0) / 2.0),
+            can_be_suppressed: own.is("CanBeSuppressed"),
+            can_be_repaired: own.flag("CanBeRepaired") != Some(false),
+            unstealth: own.number("UnstealthRange"),
             turn: own.number("TurnRate").unwrap_or(0.0),
             view: part("ViewRange", 0).unwrap_or(0.0),
             rock_view: part("ViewRange", 1).filter(|_| on_rock("ViewRange")),
@@ -2914,9 +2735,15 @@ impl Figures {
             crate_when_gone: own.text("ObjectTypeWhenGone").and_then(CrateKind::named),
             explosion: built.text("ExplosionType").and_then(Explosion::named),
             debris: built.text("Debris").and_then(Debris::named),
-            hawk_mark: own.text("HawkEffect").and_then(Mark::named),
-            chaos_mark: own.text("ChaosEffect").and_then(Mark::named),
+            damage_effect: own.text("DamageEffect").and_then(Explosion::named),
+            hawk_mark: own.text("HawkEffect").and_then(Explosion::named),
+            chaos_mark: own.text("ChaosEffect").and_then(Explosion::named),
+            hit_slows: (
+                own.number("HitSlowDownAmount").unwrap_or(0.0) / 100.0,
+                own.number("HitSlowDownDuration").unwrap_or(0.0) / UPDATES_PER_SECOND,
+            ),
             occupy: built.rows("Occupy").collect(),
+            on_sand: built.parts("Terrain").any(|ground| ground == "Sand"),
             roof: built.number("RoofHeight"),
             power_made: whole(own, "PowerGenerated").unwrap_or(0),
             power_used: whole(own, "PowerUsed").unwrap_or(0),
@@ -3037,10 +2864,7 @@ pub struct Unit {
     /// A heavy unit squashes enemy infantry it drives over. Every vehicle is heavy for now.
     pub heavy: bool,
     pub alive: bool,
-    /// Which of a tower's two tubes fires next.
-    pub second_tube: bool,
-    /// How far a rocket turret's tubes, or a Minotaurus's cannons, are raised, in radians:
-    /// below level if negative.
+    /// How far what it fires is raised, in radians: below level if negative.
     pub tube_pitch: f32,
     /// What a building is making and the seconds left: one thing at a time.
     pub making: Option<(Role, f32)>,
@@ -3048,10 +2872,6 @@ pub struct Unit {
     queue: [Option<Role>; QUEUE_ROOM],
     /// Where a building that makes units sends them, if the player has said.
     pub gathering: Option<(f32, f32)>,
-    /// How many shots of its salvo have gone: they stay gone until it has reloaded.
-    pub salvo_fired: usize,
-    /// How far back each of a Heavy Strider's cannons has recoiled, from 1 when it fires to 0.
-    pub recoil: [f32; 4],
     /// How far it has walked, which is what moves a strider's legs.
     pub stride: f32,
     /// How far it leans into a turn along its length, in radians: positive to its right.
@@ -3059,8 +2879,9 @@ pub struct Unit {
     /// How a machine on the ground lies along the slope under it, in radians: its nose up, and
     /// its right side down.
     pub lean: [f32; 2],
-    /// How it was last hurt.
+    /// How it was last hurt, and how many seconds it goes slower for it yet.
     pub wound: Wound,
+    slowed: f32,
     /// Whether what sits on the ground has an enemy near enough to go up and fire on.
     alerted: bool,
     /// Whether a carryall holds a vehicle.
@@ -3076,12 +2897,18 @@ pub struct Unit {
     pub rockets_fired: u8,
     /// The landing pad it is going to or sitting on.
     pad: Option<Pad>,
-    /// Seconds an invisible unit stays seen after it last fired.
-    pub revealed: f32,
+    /// Seconds since it last began to fire its first gun.
+    pub fired: f32,
+    /// Whether one that can go invisible has, and the seconds until it does, or for one that
+    /// moves, until it is seen (0x55f150).
+    hidden: bool,
+    seen: f32,
+    /// Seconds more a soldier keeps down under fire, and since he was last told to go
+    /// somewhere.
+    pub suppressed: f32,
+    ordered: f32,
     /// What last hurt it, until the battle has noted it for its script.
     pub attacked_by: Option<u32>,
-    /// Seconds one that goes invisible only standing still stays seen after it last moved.
-    seen_moving: f32,
     /// Seconds a harvester has been eating the spot it stands on.
     pub eating: f32,
     /// Whether it is a soldier standing on infantry rock, dug in there: harder to hurt, able
@@ -3102,8 +2929,14 @@ pub struct Unit {
     /// Kobra, how far its cannon is raised: 0 resting on its tracks, 1 high on its leg. For a
     /// refinery, how far the pad its last upgrade brought has slid out.
     pub popped: f32,
-    /// How far a deployed Kobra has swung its raised cannon round from its nose, in radians.
+    /// How far it has swung its gun round from its nose, in radians, for one whose gun swings on
+    /// its own.
     pub gun_turn: f32,
+    /// Looking about with nothing to fire at, which way it is turning its gun, from its nose or
+    /// for a tower as it faces, and for how many seconds more.
+    pub looks: (f32, f32),
+    /// Whether a repair vehicle has its arms out to somebody: `popped` is how far.
+    pub mending: bool,
     /// For a square of wall, which of its sides another of its owner's walls joins it on:
     /// towards +x, +z, -x and -z.
     pub wall_joins: [bool; 4],
@@ -3430,9 +3263,9 @@ impl Unit {
             .iter()
             .find(|&&(house, _)| house == self.house)
             .map_or(PAD_LANDING[0].1, |&(_, at)| at);
-        // The model's -z is along the deck, its x across it.
+        // The model's -z is along the deck, its x to its left.
         let (sin, cos) = self.deck_heading().sin_cos();
-        let (along, across) = (-z, x);
+        let (along, across) = (-z, -x);
         Pad {
             id: self.id,
             x: self.x + cos * along - sin * across,
@@ -3456,13 +3289,13 @@ impl Unit {
             (_, _, WeaponKind::MegaPlasma) => self.figures().view * CELL_SIDE,
             // Its bite reaches past its own half.
             (Some(gun), Role::WormRider, _) => {
-                gun.reach + self.figures().size.unwrap_or(0.0) / 2.0 * CELL_SIDE
+                gun.bullet.reach + self.figures().size.unwrap_or(0.0) / 2.0 * CELL_SIDE
             }
-            (Some(gun), ..) => gun.reach,
+            (Some(gun), ..) => gun.bullet.reach,
             (None, ..) => self.weapon.range(),
         };
         // What it lobs reaches only as far as its bullet's `MaxRange`, as GAME.EXE has it.
-        if gun.is_some_and(|gun| gun.lob.is_some()) {
+        if gun.is_some_and(|gun| gun.bullet.lobbed) {
             return range;
         }
         let extra = self.highest_level_set(|level| level.range).unwrap_or(0.0);
@@ -3669,16 +3502,41 @@ impl Unit {
         }
     }
 
-    /// How big a mark the Atreides' hawk puts on it, the rules' `HawkEffect`: none on what they
-    /// give none, which it does not frighten off.
-    pub fn hawk_mark(&self) -> Option<Mark> {
+    /// The mark the Atreides' hawk puts on it, the rules' `HawkEffect`: none on what they give
+    /// none, which it does not frighten off.
+    pub fn hawk_mark(&self) -> Option<&'static Explosion> {
         self.figures().hawk_mark
     }
 
-    /// How big a mark the Ordos' lightning puts on it, the rules' `ChaosEffect`: none on what
-    /// they give none, which it does not turn.
-    pub fn chaos_mark(&self) -> Option<Mark> {
+    /// The mark the Ordos' lightning puts on it, the rules' `ChaosEffect`: none on what they
+    /// give none, which it does not turn.
+    pub fn chaos_mark(&self) -> Option<&'static Explosion> {
         self.figures().chaos_mark
+    }
+
+    /// Which of those it shows, as a palace's superweapon has it in its power.
+    pub fn stricken_effect(&self) -> Option<&'static Explosion> {
+        if self.fleeing > 0.0 {
+            self.hawk_mark()
+        } else if self.berserk > 0.0 {
+            self.chaos_mark()
+        } else {
+            None
+        }
+    }
+
+    /// The fire it is in, or the blood it loses, once it has less than a third of its health
+    /// left: the rules' `DamageEffect`, which GAME.EXE (0x4f9f40) shows on all but replicas.
+    pub fn damage_effect(&self) -> Option<&'static Explosion> {
+        let badly_hurt = self.health < self.max_health() * 0.33;
+        self.figures()
+            .damage_effect
+            .filter(|_| badly_hurt && !self.is_replica())
+    }
+
+    /// Slows it down for having been hit, by its rules' `HitSlowDownAmount`, less and less.
+    pub fn slow_down(&mut self) {
+        self.slowed = self.figures().hit_slows.1;
     }
 
     /// What the rules say of its kind.
@@ -3801,19 +3659,59 @@ impl Unit {
         1.0 + self.highest_level_set(|level| level.damage).unwrap_or(0.0) / 100.0
     }
 
-    pub fn speed(&self) -> f32 {
-        let speed = self
-            .highest_level_set(|level| level.speed)
+    /// How fast it goes with nothing to slow it.
+    fn full_speed(&self) -> f32 {
+        self.highest_level_set(|level| level.speed)
             .map_or(self.role.speed(self.house), |per_update| {
                 per_update * UPDATES_PER_SECOND
-            });
-        self.pace.map_or(speed, |pace| speed.min(pace))
+            })
+    }
+
+    pub fn speed(&self) -> f32 {
+        let speed = if self.is_suppressed() {
+            self.figures().crawl * UPDATES_PER_SECOND
+        } else {
+            self.full_speed()
+        };
+        let speed = self.pace.map_or(speed, |pace| speed.min(pace));
+        speed * self.unslowed()
+    }
+
+    /// Whether it is a soldier keeping down under fire: he lies where he stands, fires lying and
+    /// crawls where he goes.
+    pub fn is_suppressed(&self) -> bool {
+        self.suppressed > 0.0
+    }
+
+    /// Has a hit get one down who can be, by `chance`'s chances, if he is not down already.
+    pub fn suppress(&mut self, mut chance: impl FnMut() -> f32) {
+        if self.figures().can_be_suppressed
+            && !self.is_suppressed()
+            && chance() * *SUPPRESSION_ODDS < 1.0
+        {
+            self.suppressed = *SUPPRESSION + chance() * SUPPRESSION_SPREAD;
+        }
+    }
+
+    /// The share of its speed being hit leaves it for now.
+    fn unslowed(&self) -> f32 {
+        let (slows, lasts) = self.figures().hit_slows;
+        if self.slowed > 0.0 {
+            1.0 - slows * self.slowed / lasts
+        } else {
+            1.0
+        }
     }
 
     /// Whether it is any use going after this one by itself: not if that one is faster, as it
-    /// would only be chased round the map. What stays put can always be caught.
+    /// would only be chased round the map. What stays put can always be caught, and being slowed
+    /// down for a while by a hit changes nothing.
     pub fn can_catch(&self, other: &Unit) -> bool {
-        other.speed() <= self.speed()
+        let speed = |unit: &Unit| {
+            let speed = unit.full_speed();
+            unit.pace.map_or(speed, |pace| speed.min(pace))
+        };
+        speed(other) <= speed(self)
     }
 
     /// Adds to its score. Reaching a new level keeps the share of its health it had.
@@ -3856,9 +3754,24 @@ impl Unit {
         true
     }
 
-    /// Whether a repair vehicle can work on it: a vehicle, or an aircraft while it is grounded.
+    /// Whether a repair vehicle can work on it: any unit but those of the rules'
+    /// `CanBeRepaired = FALSE`, on foot, while it is not in the air (0x5706f0).
     pub fn can_be_repaired(&self) -> bool {
-        self.kind == UnitKind::Vehicle || (self.kind.flies() && self.is_grounded())
+        self.figures().can_be_repaired
+            && !self.kind.is_building()
+            && (!self.kind.flies() || self.is_grounded())
+    }
+
+    /// Whether a repair vehicle is near enough another to work on it: within a square of those
+    /// it takes up (0x4c2c80), and the little our machines keep apart, as round as they are.
+    pub fn is_beside(&self, other: &Unit) -> bool {
+        let square = |along: f32| (along / CELL_SIDE).floor();
+        let reach = other.radius() + BUILDING_MARGIN;
+        [(self.x, other.x), (self.z, other.z)]
+            .into_iter()
+            .all(|(at, of)| {
+                (square(of - reach) - 1.0..=square(of + reach) + 1.0).contains(&square(at))
+            })
     }
 
     /// Whether it is down: on the ground, or for what lands, sitting on the deck of a pad.
@@ -4084,10 +3997,14 @@ impl Unit {
             || self.levels().iter().any(|level| level.stealthed)
     }
 
-    /// Whether it is invisible now: it shows for a while each time it opens fire, and one the
-    /// rules make `StealthedWhenStill` while it moves and for a while after.
+    /// Whether it is invisible now: see `hide_and_show`.
     pub fn is_cloaked(&self) -> bool {
-        self.alive && self.revealed <= 0.0 && self.seen_moving <= 0.0 && self.can_cloak()
+        self.alive && self.hidden && self.can_cloak()
+    }
+
+    /// Has it be seen for as long as firing gives it away.
+    pub fn show_itself(&mut self) {
+        (self.hidden, self.seen) = (false, *STEALTH_DELAY_AFTER_FIRING);
     }
 
     /// Whether this owner cannot see it at all: an invisible unit is hidden from its enemies,
@@ -4122,51 +4039,28 @@ impl Unit {
         })
     }
 
-    /// How much of its health it has lost, if it is the kind to show that: a vehicle, an
-    /// aircraft or a building. Otherwise 0.
-    pub fn wear(&self) -> f32 {
-        if self.kind == UnitKind::Infantry || !self.alive {
-            0.0
-        } else {
-            (1.0 - self.health / self.max_health()).clamp(0.0, 1.0)
-        }
-    }
-
-    /// How far past dead it was hit, as a share of all the health it can have.
-    pub fn overkill(&self) -> f32 {
-        (-self.health / self.max_health()).max(0.0)
-    }
-
     /// Whether it can be forced to fire on another unit, whoever that is.
     pub fn can_fire_on(&self, other: &Unit) -> bool {
         self.has_rockets()
             && self.alive
             && other.alive
             && self.id != other.id
-            && self.weapon.goes_for(other.kind)
-            && self.can_aim_at(other.height_as_target())
-    }
-
-    /// Whether anything it fires reaches this high: a Devastator's plasma stays on the
-    /// ground, but its rockets go up after aircraft too.
-    pub fn can_aim_at(&self, altitude: f32) -> bool {
-        can_aim(self, self.weapon, altitude)
-            || (self.role == Role::HkDevastator && can_aim(self, WeaponKind::Rockets, altitude))
+            && can_aim(self, other.height_as_target())
     }
 
     /// Whether it can be told to fire at a place on the ground.
     pub fn can_fire_at_ground(&self) -> bool {
-        self.alive && can_aim(self, self.weapon, 0.0)
+        self.alive && can_aim(self, 0.0)
     }
 
-    /// Whether it can look after another unit: a repair vehicle fixes friendly vehicles.
-    pub fn can_fix(&self, other: &Unit, teams: &Relations) -> bool {
+    /// Whether it can look after another unit: a repair vehicle fixes its own side's.
+    pub fn can_fix(&self, other: &Unit) -> bool {
         self.weapon == WeaponKind::Repair
             && self.alive
             && other.alive
             && self.id != other.id
             && other.can_be_repaired()
-            && are_friends(teams, self.owner, other.owner)
+            && self.owner == other.owner
     }
 
     /// Whether it could pick this vehicle up: a carryall with nothing in hand can take
@@ -4187,7 +4081,7 @@ impl Unit {
     pub fn can_tend(&self, other: &Unit, teams: &Relations) -> bool {
         !self.is_replica()
             && !other.is_replica()
-            && (self.can_fix(other, teams)
+            && (self.can_fix(other)
                 || self.can_lift(other, teams)
                 || self.can_steal(other, teams)
                 || self.can_bomb(other, teams)
@@ -4269,10 +4163,9 @@ impl Unit {
             && other.alive
             && other.caught.is_none()
             && (are_enemies(teams, self.owner, other.owner) || other.owner == NEUTRAL)
-            && self.weapon.goes_for(other.kind)
             && self.has_rockets()
             && !other.hidden_from(self.owner, teams)
-            && self.can_aim_at(other.height_as_target())
+            && can_aim(self, other.height_as_target())
     }
 
     /// Whether it opens fire on another unit in range unprompted: what it can attack, and an
@@ -4285,9 +4178,10 @@ impl Unit {
                 && self.can_fire_on(other))
     }
 
-    /// Whether it could be at this spot. Aircraft only have to stay on the map.
+    /// Whether it could be at this spot. Aircraft only have to stay on the map, and those that
+    /// circle not even that.
     fn can_enter(&self, terrain: &Terrain, x: f32, z: f32) -> bool {
-        terrain.can_go(self.going(), x, z)
+        self.circles() || terrain.can_go(self.going(), x, z)
     }
 
     /// Its collision sphere's center height.
@@ -4300,164 +4194,43 @@ impl Unit {
         (self.x, self.sphere_y(), self.z)
     }
 
-    /// Which of the ends of its weapons its model marks the next shot comes from, if it has
-    /// any: what deploys fires from its second deployed and from its first otherwise, a
-    /// Devastator's plasma from those past its rockets', and anyone else from each in turn.
-    fn marked_muzzle(&self) -> Option<Point> {
-        let ends = MUZZLES.get().map(|muzzles| muzzles(self))?;
-        let fired =
-            self.salvo_fired + usize::from(self.rockets_fired) + usize::from(self.second_tube);
-        let end = match self.role {
-            _ if ends.is_empty() => return None,
-            Role::OrKobra | Role::AtKindjal | Role::OrMortar if ends.len() > 1 => {
-                usize::from(self.deployed)
-            }
-            // One socket a rocket, from the last along to the first.
-            Role::HkMissile if ends.len() >= ROCKET_SIDES.len() => {
-                ROCKET_SIDES.len() - 1 - self.salvo_fired % ROCKET_SIDES.len()
-            }
-            Role::HkDevastator if ends.len() > WALKER_ROCKET_SIDES.len() => {
-                let rockets = WALKER_ROCKET_SIDES.len();
-                rockets + fired % (ends.len() - rockets)
-            }
-            _ => fired % ends.len(),
-        };
-        ends.get(end).copied()
+    /// Where one of the ends of its weapons is, by its number, as its model marks them; near its
+    /// top without such a model.
+    pub fn muzzle(&self, end: usize) -> Point {
+        let marked = MUZZLES.get().map(|muzzles| muzzles(self));
+        marked
+            .and_then(|ends| ends.get(end).or(ends.first()).copied())
+            .unwrap_or((self.x, self.y + self.altitude + HEIGHT * 0.8, self.z))
     }
 
-    /// Where an Atreides rocket turret's next two rockets leave together, if its model marks
-    /// its four tubes: the upper and the lower of one side, `>>0` and `>>2`, then of the other,
-    /// `>>1` and `>>3`, in turn.
-    pub fn twin_muzzles(&self) -> Option<[Point; 2]> {
-        if self.role != Role::AtRocketTurret {
-            return None;
-        }
-        let ends = MUZZLES.get().map(|muzzles| muzzles(self))?;
-        let side = self.salvo_fired % 2;
-        Some([*ends.get(side)?, *ends.get(side + 2)?])
-    }
-
-    /// Where its shots come from: where its model marks the ends of its weapons, or else a
-    /// tower takes turns with the ends of its two tubes or guns, and a missile tank goes along
-    /// its racks.
-    pub fn muzzle(&self) -> (f32, f32, f32) {
-        if let Some(end) = self.marked_muzzle() {
-            return end;
-        }
-        if self.role.pops_up() {
-            let up = TURRET_MUZZLE_UP + TURRET_RISE * self.popped;
-            return self.on_body((0.45, up, 0.0));
-        }
-        if self.role == Role::OrKobra {
-            let [ahead, up] = or_kobra_tip(self.popped);
-            let (ahead, side) = or_kobra_swung((ahead, 0.0), self.gun_turn);
-            return self.on_body((ahead, up, side));
-        }
-        if self.role == Role::OrLaserTank {
-            // The crystal on top of its dome.
-            return self.on_body((0.0, 0.54, 0.0));
-        }
-        if self.role == Role::AtMongoose {
-            return self.on_body((0.0, STRIDER_MUZZLE_HEIGHT, 0.0));
-        }
-        if self.role == Role::AtMinotaurus {
-            let side = CANNON_SIDES.get(self.salvo_fired).copied().unwrap_or(0.0);
-            let (ahead, up) = self.cannon_tip();
-            return self.on_body((ahead, up, side));
-        }
-        if self.role == Role::OrApc {
-            let [ahead, up, side] = APC_ROCKET_TIP;
-            return self.on_body((ahead, up, self.side_in_turn(side)));
-        }
-        if self.role == Role::HkMissile {
-            let side = ROCKET_SIDES.get(self.salvo_fired).copied().unwrap_or(0.0);
-            return self.on_body((ROCKET_REACH, ROCKET_HEIGHT, side));
-        }
-        if self.kind.is_building() {
-            let side = match self.role {
-                Role::HkFlameTurret | Role::AtPillbox | Role::OrGasTurret | Role::OrPopUpTurret => {
-                    0.0
-                }
-                _ => self.side_in_turn(TUBE_SPREAD),
+    /// Where what is fired at it from this point (x, z) goes for: where it is, or for a
+    /// building, the middle of the nearest of its squares.
+    pub fn stand(&self, (x, z): (f32, f32)) -> Point {
+        let nearest = self.plot().map(|plot| {
+            let (u, v) = world_to_grid(x, z);
+            let along = |at: f32, start: i32, size: i32| {
+                (at.floor() as i32).clamp(start, start + size - 1) as f32 + 0.5
             };
-            let (rise, out) = self.tube_pitch.sin_cos();
-            let reach = TUBE_HINGE + TUBE_LENGTH * out;
-            return self.on_body((reach, TUBE_HEIGHT + TUBE_LENGTH * rise, side));
+            grid_to_world(along(u, plot.u, plot.cols), along(v, plot.v, plot.rows))
+        });
+        let (x, z) = nearest.unwrap_or((self.x, self.z));
+        (x, self.y + self.altitude, z)
+    }
+
+    /// How high it reaches over where it stands: its rules' `RoofHeight`, or as much as
+    /// GAME.EXE gives one with none.
+    pub fn roof(&self) -> f32 {
+        self.figures().roof.unwrap_or(24.0)
+    }
+
+    /// How much nearer a burst is to it for its size: GAME.EXE's 12.8 for each square of its
+    /// `Size`, but nothing for a building, which is as big as its squares.
+    pub fn girth(&self) -> f32 {
+        if self.kind.is_building() {
+            0.0
+        } else {
+            12.8 * self.figures().size.unwrap_or(0.0)
         }
-        (self.x, self.y + self.altitude + HEIGHT * 0.8, self.z)
-    }
-
-    /// A point given as (ahead, up, to its right) of where it stands in its model as made,
-    /// stretched with its model and turned its way.
-    fn on_body(&self, (ahead, up, side): (f32, f32, f32)) -> (f32, f32, f32) {
-        let [stretch_ahead, stretch_up, stretch_side] = self.stretch();
-        let (ahead, up, side) = (ahead * stretch_ahead, up * stretch_up, side * stretch_side);
-        let (sin, cos) = self.heading.sin_cos();
-        (
-            self.x + cos * ahead - sin * side,
-            self.y + up,
-            self.z + sin * ahead + cos * side,
-        )
-    }
-
-    /// Which of two twin barrels this far to each side fires next: they take turns.
-    fn side_in_turn(&self, side: f32) -> f32 {
-        if self.second_tube { side } else { -side }
-    }
-
-    /// Where a Minotaurus's cannons end, as [along, up] from its middle: its platform tilted
-    /// about its pivot, and the cannons elevated on it about their hinge.
-    fn cannon_tip(&self) -> (f32, f32) {
-        let turn = |(a, u): (f32, f32), angle: f32| {
-            let (sin, cos) = angle.sin_cos();
-            (a * cos - u * sin, a * sin + u * cos)
-        };
-        let [pivot_a, pivot_u] = PLATFORM_PIVOT;
-        let tilt = self.tube_pitch * PLATFORM_SHARE_OF_PITCH;
-        let hinge = turn((CANNON_HINGE - pivot_a, CANNON_HEIGHT - pivot_u), tilt);
-        let barrel = turn((CANNON_REACH - CANNON_HINGE, 0.0), self.tube_pitch);
-        (pivot_a + hinge.0 + barrel.0, pivot_u + hinge.1 + barrel.1)
-    }
-
-    /// Where a sprayer's nozzle pointing this way from its nose is: a flame tank has one at
-    /// each front corner, and anyone else sprays from its muzzle.
-    pub fn nozzle(&self, way: f32) -> (f32, f32, f32) {
-        if self.role != Role::HkFlame {
-            return self.muzzle();
-        }
-        let (sin, cos) = way.sin_cos();
-        self.on_body((cos * 0.5, 0.3, sin * 0.5))
-    }
-
-    /// Where a Devastator's rockets leave its rack, one to each tube: the first ends its model
-    /// marks, if it has them.
-    pub fn walker_rocket_tubes(&self) -> [(f32, f32, f32); 3] {
-        let ends = MUZZLES
-            .get()
-            .map(|muzzles| muzzles(self))
-            .unwrap_or_default();
-        match ends.get(..WALKER_ROCKET_SIDES.len()) {
-            Some(&[a, b, c]) => [a, b, c],
-            _ => WALKER_ROCKET_SIDES
-                .map(|side| self.on_body((WALKER_ROCKET_AHEAD, WALKER_ROCKET_UP, side))),
-        }
-    }
-
-    /// How many times its model is stretched along its own three axes.
-    pub fn stretch(&self) -> [f32; 3] {
-        if self.role == Role::Mcv && self.deployed {
-            // Deployed, it fills the original construction yard's squares, its length from
-            // front to back.
-            let (cols, rows) = self.role.plot_size(self.house);
-            let wanted = [
-                rows as f32 * CELL_SIDE,
-                self.role.roof_height(self.house),
-                cols as f32 * CELL_SIDE,
-            ];
-            let made = Role::deployed_size(self.house);
-            return std::array::from_fn(|i| wanted[i] / made[i]);
-        }
-        self.role.stretch(self.house)
     }
 
     /// Where a harvester stands on each of a refinery's pads, amid the pad's lights.
@@ -4528,41 +4301,6 @@ impl Unit {
     /// Whether a harvester stands on the sand eating it, its scoop down.
     pub fn is_harvesting(&self) -> bool {
         self.alive && self.harvest == Harvest::Collecting && !self.is_moving() && self.eating > 0.0
-    }
-
-    /// Where gunfire comes out: at the end of the barrel, outside its body.
-    pub fn gun_tip(&self) -> (f32, f32, f32) {
-        if let Some(end) = self.marked_muzzle() {
-            return end;
-        }
-        if matches!(
-            self.role,
-            Role::HkGunTurret | Role::AtPillbox | Role::OrKobra
-        ) {
-            return self.muzzle();
-        }
-        // Twin guns side by side, firing in turn.
-        let twin = match self.role {
-            Role::HkBuzzsaw => Some((0.5, 0.36, 0.3)),
-            Role::AtApc => Some(APC_GUN_TIP.into()),
-            Role::HkDevastator => Some(WALKER_PLASMA_TIP),
-            _ => None,
-        };
-        if let Some((ahead, up, side)) = twin {
-            return self.on_body((ahead, up, self.side_in_turn(side)));
-        }
-        let (ahead, up) = match (self.role, self.deployed) {
-            (Role::AtKindjal, true) => (0.75, 0.18),
-            (Role::AtKindjal, false) => (0.2, 0.42),
-            (Role::AtSniper, _) => (0.56, 0.42),
-            (Role::AtTrike, _) => (0.5, 0.2),
-            (Role::HkAdp, _) => (0.5, 0.175),
-            _ if self.kind == UnitKind::Infantry => (0.33, 0.4),
-            _ if self.kind == UnitKind::Vehicle => (0.65, 0.375),
-            _ => (0.3, 0.4),
-        };
-        let (x, y, z) = self.on_body((ahead, up, 0.0));
-        (x, y + self.altitude, z)
     }
 
     /// The height on screen that a click aims at.
@@ -4641,13 +4379,11 @@ impl Unit {
             target: None,
             heavy: kind == UnitKind::Vehicle,
             alive: true,
-            second_tube: false,
             tube_pitch: 0.0,
             making: None,
             queue: [None; QUEUE_ROOM],
             gathering: None,
-            salvo_fired: 0,
-            recoil: [0.0; 4],
+            slowed: 0.0,
             stride: 0.0,
             bank: 0.0,
             lean: [0.0; 2],
@@ -4662,9 +4398,12 @@ impl Unit {
             pad: None,
             on_mission: false,
             pace: None,
-            revealed: 0.0,
+            fired: f32::INFINITY,
+            hidden: true,
+            seen: 0.0,
+            suppressed: 0.0,
+            ordered: f32::INFINITY,
             attacked_by: None,
-            seen_moving: 0.0,
             eating: 0.0,
             on_inf_rock: false,
             deviated: None,
@@ -4673,6 +4412,8 @@ impl Unit {
             cheering: false,
             popped: 0.0,
             gun_turn: 0.0,
+            looks: (0.0, 0.0),
+            mending: false,
             wall_joins: [false; 4],
             upgrades: 0,
             upgrading: None,
@@ -4907,13 +4648,11 @@ fn place_unit(
         target: None,
         heavy: kind == UnitKind::Vehicle,
         alive: true,
-        second_tube: false,
         tube_pitch: 0.0,
         making: None,
         queue: [None; QUEUE_ROOM],
         gathering: None,
-        salvo_fired: 0,
-        recoil: [0.0; 4],
+        slowed: 0.0,
         stride: 0.0,
         bank: 0.0,
         lean: [0.0; 2],
@@ -4928,9 +4667,12 @@ fn place_unit(
         pad: None,
         on_mission: false,
         pace: None,
-        revealed: 0.0,
+        fired: f32::INFINITY,
+        hidden: true,
+        seen: 0.0,
+        suppressed: 0.0,
+        ordered: f32::INFINITY,
         attacked_by: None,
-        seen_moving: 0.0,
         eating: 0.0,
         on_inf_rock: false,
         deviated: None,
@@ -4939,6 +4681,8 @@ fn place_unit(
         cheering: false,
         popped: 0.0,
         gun_turn: 0.0,
+        looks: (0.0, 0.0),
+        mending: false,
         wall_joins: [false; 4],
         upgrades: 0,
         upgrading: None,
@@ -5580,14 +5324,10 @@ fn make_way_at_door(units: &mut [Unit], maker: &Unit, square: (f32, f32)) -> Vec
     stepping
 }
 
-/// How many of a scripted construction yard's rows lie behind the point it is put at.
-const YARD_ROWS_BEHIND: f32 = 3.0;
-
 /// Puts a map's or a mission script's unit or building on the map for a side, and says its
-/// id: a building where it is put, dug in if it is a construction yard, an MCV dug in; a unit
-/// at the free spot nearest. A building's squares, as it faces, start at the point's across
-/// and down, as `anchor` has it, or a construction yard a script digs in has the middle of
-/// its fourth row from the back there; a unit looks the way it faces.
+/// id: a building where `anchor` has it, if there is room for it, dug in if it is a
+/// construction yard, an MCV dug in; a unit at the free spot nearest. A unit looks the way it
+/// faces.
 pub fn put(
     units: &mut Vec<Unit>,
     terrain: &Terrain,
@@ -5598,46 +5338,14 @@ pub fn put(
     id: u32,
 ) -> Option<u32> {
     let kind = role.kind();
-    let stands = kind.is_building() || dug_in;
-    let spot = if stands && anchor == Anchor::Yard {
-        // A construction yard a script digs in, an MCV, has the point in its middle across,
-        // and on its fourth row from the back, its depth running ahead from there.
-        let (cols, rows) = role.plot_size(house);
-        let across = (cols / 2) as f32 - (cols - 1) as f32 / 2.0;
-        let ahead = (rows - 1) as f32 / 2.0 - YARD_ROWS_BEHIND;
-        let (dx, dz) = facing
-            .unwrap_or_default()
-            .turned((across * CELL_SIDE, ahead * CELL_SIDE));
-        (at.0 + dx, at.1 + dz)
-    } else if stands && anchor == Anchor::Nearest {
+    let spot = if kind.is_building() || dug_in {
         let facing = facing.unwrap_or_default();
-        free_plot_near(units, terrain, (role, house), facing, at)
-            .unwrap_or_else(|| role.plot_facing(house, at, facing))
-            .center()
-    } else if stands {
-        // Its squares as it faces, from the one the point is in across and down, or round it;
-        // a building that would reach past the map's edge stands in from it.
-        let plot = role.plot_facing(house, (0.0, 0.0), facing.unwrap_or_default());
-        let (u, v) = world_to_grid(at.0, at.1);
-        let (u, v) = match anchor {
-            Anchor::Middle => (
-                u.floor() - (plot.cols / 2) as f32,
-                v.floor() - (plot.rows / 2) as f32,
-            ),
-            _ => (u.floor(), v.floor()),
-        };
-        let (cells_u, cells_v) = terrain.cells();
-        let within = |at: f32, size: i32, cells: usize| {
-            if matches!(role, Role::Prop(_)) {
-                at
-            } else {
-                at.min(cells as f32 - size as f32).max(0.0)
-            }
-        };
-        grid_to_world(
-            within(u, plot.cols, cells_u) + plot.cols as f32 / 2.0,
-            within(v, plot.rows, cells_v) + plot.rows as f32 / 2.0,
-        )
+        match anchor {
+            Anchor::Corner => role.plot_on_map(house, at, facing),
+            Anchor::Middle => plot_round(units, terrain, (role, house), facing, at)?,
+            Anchor::Apart => free_plot_near(units, terrain, (role, house), facing, at)?,
+        }
+        .center()
     } else {
         let taken = spots_taken(units, kind.flies());
         *find_slots(terrain, units, at, 1, &taken, kind.going_on_the_ground()).first()?
@@ -5656,18 +5364,60 @@ pub fn put(
     Some(id)
 }
 
-/// Which of a building's squares the point it is put at is: as maps give them, the first
-/// across and down of its squares as it faces; as scripts put them, the middle one, the next
-/// past the middle where it has two, as the walls they put round them have it (a camp's gate
-/// in the gap of its wall); or for a construction yard a script digs in, the middle of its
-/// back row.
+/// How the point a building is put at goes with its squares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Anchor {
+    /// The first square across and down of all its rules' `Occupy` rows, as it faces: as maps
+    /// give their objects, which all fit where they are.
     Corner,
+    /// The middle of its squares, or as near it as they fit: as scripts put things.
     Middle,
-    Yard,
-    /// The free squares nearest the point, for what a script brings in rather than puts.
-    Nearest,
+    /// As near it as leaves room to pass between it and the buildings around it.
+    Apart,
+}
+
+/// The squares across and down from a point that GAME.EXE tries in turn for room (0x4e5eb0),
+/// as many rings out as asked: each ring begins beside its corner at the greatest x and z, and
+/// runs along the greatest z first.
+fn rings_round(rings: i32) -> impl Iterator<Item = (i32, i32)> {
+    (1..=rings).flat_map(|r| {
+        let towards_least = (-r..r).rev();
+        let towards_greatest = 1 - r..=r;
+        (towards_least.clone().map(move |du| (du, r)))
+            .chain(towards_least.map(move |dv| (-r, dv)))
+            .chain(towards_greatest.clone().map(move |du| (du, -r)))
+            .chain(towards_greatest.map(move |dv| (r, dv)))
+    })
+}
+
+/// The squares a building facing this way takes with its middle at a point, or else round the
+/// first square its plan fits on, ring by ring over all the map, as GAME.EXE has what a script
+/// or itself puts down stand (0x5951b0). None if it fits nowhere.
+fn plot_round(
+    units: &[Unit],
+    terrain: &Terrain,
+    (role, house): (Role, Faction),
+    facing: Facing,
+    (x, z): (f32, f32),
+) -> Option<Plot> {
+    let Plot { cols, rows, .. } = role.plot_facing(house, (x, z), facing);
+    let (u, v) = world_to_grid(x, z);
+    let first = Plot {
+        u: (u - cols as f32 / 2.0).floor() as i32,
+        v: (v - rows as f32 / 2.0).floor() as i32,
+        cols,
+        rows,
+    };
+    let (cells_u, cells_v) = terrain.cells();
+    let round = rings_round(cells_u.max(cells_v) as i32).map(|(du, dv)| Plot {
+        u: u.floor() as i32 + du - cols / 2,
+        v: v.floor() as i32 + dv - rows / 2,
+        cols,
+        rows,
+    });
+    std::iter::once(first)
+        .chain(round)
+        .find(|&plot| can_place_building(units, terrain, role, house, plot, facing))
 }
 
 /// How many squares out from a point a building is looked for room for, ring by ring, and
@@ -5892,30 +5642,38 @@ pub fn deploy_spot_near(
 }
 
 /// Whether a building could stand on this grid square: on rock, clear of other buildings'
-/// squares and the room they keep clear in front, and of everyone on the ground.
+/// squares and the room they keep clear, and of everyone on the ground. The open ground of
+/// their plots, which their `Occupy` marks `n`, is free, as GAME.EXE leaves it (0x485e1e).
 pub fn cell_is_free(units: &[Unit], terrain: &Terrain, (u, v): (i32, i32)) -> bool {
     let (x, z) = grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
-    let on_land = terrain.can_walk(x, z) && terrain.is_rock(x, z);
-    on_land
-        && units
-            .iter()
-            .filter(|unit| unit.alive && unit.altitude <= 0.0)
-            .all(|unit| match unit.plot() {
-                // What a building keeps clear lies in front of it, no more rows out than its
-                // `Occupy` has.
-                Some(plot) => {
-                    let cell = Plot {
-                        u,
-                        v,
-                        cols: 1,
-                        rows: 1,
-                    };
-                    !plot.contains((u, v))
-                        && (plot.gap_to(cell) >= *MOST_ROWS_KEPT_CLEAR
-                            || !unit.squares_kept_clear().any(|cell| cell == (u, v)))
+    terrain.is_rock(x, z) && is_unoccupied(units, (u, v))
+}
+
+/// Whether nothing on the ground stands on this square, nor is it kept clear.
+fn is_unoccupied(units: &[Unit], (u, v): (i32, i32)) -> bool {
+    let (x, z) = grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
+    units
+        .iter()
+        .filter(|unit| unit.alive && unit.altitude <= 0.0)
+        .all(|unit| match unit.plot() {
+            // What a building keeps clear lies in front of it, no more rows out than its
+            // `Occupy` has.
+            Some(plot) => {
+                let cell = Plot {
+                    u,
+                    v,
+                    cols: 1,
+                    rows: 1,
+                };
+                if plot.contains((u, v)) {
+                    !unit.squares_marked(b"bdps").any(|cell| cell == (u, v))
+                } else {
+                    plot.gap_to(cell) >= *MOST_ROWS_KEPT_CLEAR
+                        || !unit.squares_kept_clear().any(|cell| cell == (u, v))
                 }
-                None => (unit.x - x).hypot(unit.z - z) > unit.radius() + CELL_SIDE / 2.0,
-            })
+            }
+            None => (unit.x - x).hypot(unit.z - z) > unit.radius() + CELL_SIDE / 2.0,
+        })
 }
 
 /// Whether a new building of this house could go up on this plot, looking this way: all the
@@ -5928,8 +5686,13 @@ pub fn can_place_building(
     plot: Plot,
     facing: Facing,
 ) -> bool {
-    role.plan_squares(house, plot, facing)
-        .all(|cell| cell_is_free(units, terrain, cell))
+    let on_sand = role.figures(house).on_sand;
+    role.plan_squares(house, plot, facing).all(|(u, v)| {
+        let (x, z) = grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
+        let ground = terrain.ground_at(x, z);
+        (ground == Ground::Rock || on_sand && ground == Ground::Sand)
+            && is_unoccupied(units, (u, v))
+    })
 }
 
 /// Whether these squares are close enough to one of this owner's buildings to build on.
@@ -5961,14 +5724,14 @@ pub enum WallPiece {
 impl WallPiece {
     /// The piece for a square joined on these sides, towards +x, +z, -x and -z, and how many
     /// quarter turns from +x towards +z the piece is turned: as it is made, an end joins
-    /// towards +x, a middle towards ±x, a corner towards +x and +z, and a T towards ±x and +z.
+    /// towards +x, a middle towards ±x, a corner towards +x and -z, and a T towards ±x and -z.
     pub fn of(joins: [bool; 4]) -> (WallPiece, usize) {
         const MADE: [(WallPiece, [bool; 4]); 6] = [
             (WallPiece::Single, [false; 4]),
             (WallPiece::End, [true, false, false, false]),
             (WallPiece::Middle, [true, false, true, false]),
-            (WallPiece::Corner, [true, true, false, false]),
-            (WallPiece::TJoin, [true, true, true, false]),
+            (WallPiece::Corner, [true, false, false, true]),
+            (WallPiece::TJoin, [true, false, true, true]),
             (WallPiece::Cross, [true; 4]),
         ];
         MADE.iter()
@@ -6626,7 +6389,13 @@ fn order_layer(
             distance(&units[i], slots[a]).total_cmp(&distance(&units[i], slots[b]))
         });
         let Some(nearest) = nearest else { return };
-        units[i].destination = slots.swap_remove(nearest);
+        let spot = slots.swap_remove(nearest);
+        let square = |(x, z): (f32, f32)| ((x / CELL_SIDE).floor(), (z / CELL_SIDE).floor());
+        if units[i].ordered <= TOLD_AGAIN && square(spot) == square(units[i].destination) {
+            units[i].suppressed = 0.0;
+        }
+        units[i].ordered = 0.0;
+        units[i].destination = spot;
         units[i].target = None;
         units[i].pace = None;
         units[i].boarding = None;
@@ -6671,7 +6440,7 @@ pub fn order_march(units: &mut [Unit], target: (f32, f32), terrain: &Terrain, te
     });
     let pace = marching
         .iter()
-        .map(|&i| units[i].speed())
+        .map(|&i| units[i].full_speed())
         .fold(f32::INFINITY, f32::min);
     let mut taken: Vec<Taken> = units
         .iter()
@@ -7076,7 +6845,7 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
             Target::Unit(id) | Target::Forced(id) | Target::Rescue(id) | Target::RunOver(id) => {
                 let fit = |u: &Unit| match target {
                     Target::Forced(_) => units[i].can_fire_on(u),
-                    Target::Rescue(_) => units[i].can_fix(u, teams) && u.health < u.max_health(),
+                    Target::Rescue(_) => units[i].can_fix(u) && u.health < u.max_health(),
                     Target::RunOver(_) => can_run_over(&units[i], u, teams),
                     _ => {
                         units[i].can_attack_when_told(u, teams)
@@ -7120,8 +6889,12 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
         if units[i].deployed || units[i].kind.is_building() {
             continue;
         }
-        let away = distance(goal, units[i].center());
-        let in_reach = away <= units[i].range() * ATTACK_REACH;
+        let in_reach = match target {
+            Target::Unit(id) | Target::Rescue(id) if units[i].weapon == WeaponKind::Repair => {
+                units.iter().any(|u| u.id == id && units[i].is_beside(u))
+            }
+            _ => distance(goal, units[i].center()) <= units[i].range() * ATTACK_REACH,
+        };
         // What never stops circles its target, firing as it goes.
         units[i].destination = if in_reach && !units[i].circles() {
             (x, z)
@@ -7177,7 +6950,7 @@ fn run_down_the_near(units: &mut [Unit], teams: &Relations) {
 }
 
 /// Sends repair vehicles with nothing to do to the nearest hurt friend close by.
-fn rush_to_the_hurt(units: &mut [Unit], teams: &Relations) {
+fn rush_to_the_hurt(units: &mut [Unit]) {
     /// How far off a repair vehicle notices a friend that is hurt: the rules'
     /// `RepairTileRange`, as GAME.EXE's looks for the nearest within it (0x5706f0).
     static NOTICES: LazyLock<f32> = LazyLock::new(|| general("RepairTileRange") * CELL_SIDE);
@@ -7193,7 +6966,7 @@ fn rush_to_the_hurt(units: &mut [Unit], teams: &Relations) {
         let away = |u: &Unit| (u.x - unit.x).hypot(u.z - unit.z);
         let hurt = units
             .iter()
-            .filter(|u| unit.can_fix(u, teams) && u.health < u.max_health() && away(u) <= *NOTICES)
+            .filter(|u| unit.can_fix(u) && u.health < u.max_health() && away(u) <= *NOTICES)
             .min_by(|a, b| away(a).total_cmp(&away(b)));
         if let Some(friend) = hurt {
             units[i].target = Some(Target::Rescue(friend.id));
@@ -7905,7 +7678,7 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
         }
         if units[i].circles() {
             let dodge = dodge_fliers(units, i);
-            fly_on(&mut units[i], terrain, dodge, dt);
+            fly_on(&mut units[i], dodge, dt);
             continue;
         }
         if units[i].role == Role::Carryall {
@@ -8047,8 +7820,9 @@ fn dodge_fliers(units: &[Unit], index: usize) -> f32 {
 }
 
 /// Flies on along its nose, turning to come to where it was sent and then to circle it, and
-/// leaning into the turn, bearing off this much to its right for others in its way.
-fn fly_on(unit: &mut Unit, terrain: &Terrain, dodge: f32, dt: f32) {
+/// leaning into the turn, bearing off this much to its right for others in its way. Its circle
+/// may take it over the map's edge and back.
+fn fly_on(unit: &mut Unit, dodge: f32, dt: f32) {
     let (to_x, to_z) = (unit.destination.0 - unit.x, unit.destination.1 - unit.z);
     let away = to_x.hypot(to_z);
     // Straight at it from far away, along the circle on it, and outward from inside it.
@@ -8058,38 +7832,10 @@ fn fly_on(unit: &mut Unit, terrain: &Terrain, dodge: f32, dt: f32) {
     } else {
         FRAC_PI_2 * (2.0 - away / circle)
     };
-    let most = unit.role.turn_rate() * dt;
-    let turned = bank_into_turn(unit, to_z.atan2(to_x) + off_its_way + dodge, dt);
+    bank_into_turn(unit, to_z.atan2(to_x) + off_its_way + dodge, dt);
     let step = unit.speed() * dt;
-    let ahead = (unit.heading.cos(), unit.heading.sin());
-    // At the map's edge it glides along it at full speed, the way its nose is nearer to, or
-    // the way it is turning if it meets the edge head on. The edges run along the grid.
-    let left = (-ahead.1, ahead.0);
-    let turning = if turned >= 0.0 { 1.0 } else { -1.0 };
-    let mut glides = [(1.0, 0.0), (0.0, 1.0)].map(|(ex, ez): (f32, f32)| {
-        let along = ahead.0 * ex + ahead.1 * ez;
-        let side = left.0 * ex + left.1 * ez;
-        let sign = (along + 0.1 * turning * side).signum();
-        (along.abs(), (ex * sign, ez * sign))
-    });
-    glides.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // In a corner it can only glide back out along one of the edges.
-    let back = glides.map(|(_, (wx, wz))| (-wx, -wz));
-    let ways = std::iter::once(ahead)
-        .chain(glides.map(|(_, way)| way))
-        .chain(back);
-    let free = ways
-        .map(|(wx, wz)| (wx * step, wz * step))
-        .enumerate()
-        .find(|(_, (tx, tz))| unit.can_enter(terrain, unit.x + tx, unit.z + tz));
-    if let Some((way, (tx, tz))) = free {
-        unit.x += tx;
-        unit.z += tz;
-        if way > 0 {
-            // Its nose comes round to the way it glides.
-            unit.heading += turn_between(unit.heading, tz.atan2(tx)).clamp(-most, most);
-        }
-    }
+    unit.x += unit.heading.cos() * step;
+    unit.z += unit.heading.sin() * step;
 }
 
 /// Turns its nose as far as it can towards a way, leaning into the turn. Returns how far it
@@ -9722,23 +9468,22 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32
         unit.mend_shield(dt);
         unit.come_back(dt);
         unit.wear_off(dt);
+        unit.slowed = (unit.slowed - dt).max(0.0);
         unit.on_inf_rock = unit.kind == UnitKind::Infantry
             && unit.altitude <= 0.0
             && terrain.ground_at(unit.x, unit.z) == Ground::InfRock;
-        unit.seen_moving = if unit.role.stealthed_when_still() && unit.is_moving() {
-            *STEALTH_DELAY
-        } else {
-            (unit.seen_moving - dt).max(0.0)
-        };
+        unit.suppressed = (unit.suppressed - dt).max(0.0);
+        unit.ordered += dt;
         if unit.role == Role::Refinery {
             unit.popped = (unit.popped + dt / REFINERY_PAD_SLIDES).min(1.0);
         }
     }
+    hide_and_show(units, teams, dt);
     go_through_portals(units, terrain, dt);
     // What lands looks out for enemies first, so as not to set off for a pad with one by it.
     alert_landers(units, teams);
     tend_pads(units, terrain, dt);
-    rush_to_the_hurt(units, teams);
+    rush_to_the_hurt(units);
     run_down_the_near(units, teams);
     keep_guard(units, teams);
     drive_the_stricken(units, terrain, teams);
@@ -9754,6 +9499,51 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32
     for _ in 0..steps {
         step(units, terrain, teams, step_seconds);
         chase_targets(units, terrain, teams);
+    }
+}
+
+/// Has what can go invisible do so, and be seen, as GAME.EXE has it (0x55f150): it is seen
+/// badly hurt, with an enemy within its own `Size`, and once found by an enemy within its
+/// `UnstealthRange`. One `StealthedWhenStill` is seen only once it has been moving for the
+/// rules' `StealthDelay`, and is gone again once it has stood as long.
+fn hide_and_show(units: &mut [Unit], teams: &Relations, dt: f32) {
+    for i in 0..units.len() {
+        let unit = units[i];
+        if !unit.alive || !unit.can_cloak() {
+            continue;
+        }
+        let near = |tiles: f32| {
+            move |enemy: &&Unit| (enemy.x - unit.x).hypot(enemy.z - unit.z) <= tiles * CELL_SIDE
+        };
+        let enemies = || {
+            let hostile = |u: &&Unit| u.alive && are_enemies(teams, unit.owner, u.owner);
+            units.iter().filter(hostile)
+        };
+        let found = enemies().any(|u| {
+            let range = u.figures().unstealth;
+            range.is_some_and(|tiles| !u.is_under_construction() && near(tiles)(&u))
+        });
+        let size = unit.figures().size.unwrap_or(1.0);
+        let bumped = enemies()
+            .filter(|u| !u.kind.is_building())
+            .any(|u| near(size)(&u));
+        let hurt = unit.health < STEALTH_HEALTH * unit.max_health();
+        let unit = &mut units[i];
+        if found {
+            unit.show_itself();
+        } else if bumped || hurt || unit.deployed {
+            unit.hidden = false;
+        } else if unit.role.stealthed_when_still() && unit.is_moving() {
+            unit.seen = (unit.seen + dt).min(*STEALTH_DELAY);
+            if unit.seen >= *STEALTH_DELAY {
+                unit.hidden = false;
+            }
+        } else {
+            unit.seen = (unit.seen - dt).max(0.0);
+            if unit.seen <= 0.0 {
+                unit.hidden = true;
+            }
+        }
     }
 }
 
@@ -10717,12 +10507,12 @@ impl Worms {
             let Some(bite) = Role::SurfaceWorm.arms(Faction::Atreides).gun() else {
                 return;
             };
-            let reach = *SURFACE_WORM_SIZE / 2.0 * CELL_SIDE + bite.reach + unit.radius();
+            let reach = *SURFACE_WORM_SIZE / 2.0 * CELL_SIDE + bite.bullet.reach + unit.radius();
             worm.goal = Some((unit.x, unit.z));
             if (unit.x - worm.x).hypot(unit.z - worm.z) <= reach && worm.reload == 0 {
                 worm.doing = WormDoing::Biting;
                 worm.since = 0.0;
-                worm.reload = (bite.bullet.reload * UPDATES_PER_SECOND).round() as u32;
+                worm.reload = (bite.reload * UPDATES_PER_SECOND).round() as u32;
                 worm.heading = (unit.z - worm.z).atan2(unit.x - worm.x);
                 unit.health -= bite.bullet.damage_to(unit.armour()) * unit.harm_taken();
                 unit.wound = Wound::Shot;
@@ -10905,7 +10695,7 @@ crate::save::saved! {
     enum Projection { Appearing(a), Steady, Fading(a) }
     enum Target { Unit(a), Forced(a), Place(a, b), Rescue(a), RunOver(a) }
     enum Wound { Shot, BlownUp, Burnt, Gassed, RunOver, Eaten }
-    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, second_tube, tube_pitch, making, queue, gathering, salvo_fired, recoil, stride, bank, lean, wound, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, revealed, attacked_by, seen_moving, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
+    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, tube_pitch, making, queue, gathering, stride, bank, lean, wound, slowed, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, fired, hidden, seen, suppressed, ordered, attacked_by, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, looks, mending, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
     struct Passenger { role, id, health, experience, house }
     enum Lift { Fetch { harvester, to }, Deliver { then_leaves }, Leave }
     enum Harvest { Idle, Seeking, Collecting, Returning, ToPad(a), Turning(a), Backing(a), Dumping(a) }
@@ -10927,7 +10717,6 @@ crate::save::saved! {
     struct Wormsign { sign, at, age }
     struct Worms { surface, rising, signs, heard, repelling, updates, owed, random }
     enum Debris { Large, Medium, Small }
-    enum Explosion { Small, Normal, Mid, Big, Aerial }
 }
 
 #[cfg(test)]
@@ -11765,18 +11554,6 @@ mod tests {
         assert_ne!(units[0].destination, (MAP_MIDDLE_X, 2715.0));
     }
 
-    #[test]
-    fn a_towers_two_tubes_stand_side_by_side_ahead_of_it_where_it_is_aimed() {
-        let mut tower = unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Tower);
-        tower.heading = 0.0;
-        let first = tower.muzzle();
-        tower.second_tube = true;
-        let second = tower.muzzle();
-        assert!(first.0 > 0.0 && second.0 > 0.0, "ahead of it, to the east");
-        assert_eq!(first.0, second.0);
-        assert!((first.2 - second.2).abs() > 9.051, "side by side");
-    }
-
     fn produced(role: Role) -> Unit {
         let mut units = Vec::new();
         let side = (0, TeamColor::Blue);
@@ -12275,8 +12052,7 @@ mod tests {
         for _ in 0..400 {
             advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
         }
-        let away = units[1].x - units[0].x;
-        assert!(away <= WeaponKind::Repair.range(), "within reach: {away}");
+        assert!(units[0].is_beside(&units[1]), "up to it: {}", units[0].x);
         assert!(!units[0].is_moving());
 
         units[1].alive = false;
@@ -12295,26 +12071,16 @@ mod tests {
             unit.id = 9;
             unit
         };
-        assert!(fixer.can_fix(
-            &id(unit_at(MAP_MIDDLE_X + 226.3, 2715.0, UnitKind::Vehicle)),
-            &Relations::of_teams(&[0])
-        ));
-        assert!(
-            fixer.can_fix(&id(ally), &Relations::of_teams(&[0, 0])),
-            "an ally"
-        );
-        assert!(
-            !fixer.can_fix(&id(ally), &Relations::of_teams(&TWO_SIDES)),
-            "an enemy"
-        );
-        assert!(
-            !fixer.can_fix(
-                &id(unit_at(MAP_MIDDLE_X + 226.3, 2715.0, UnitKind::Infantry)),
-                &Relations::of_teams(&[0])
-            ),
-            "infantry"
-        );
-        assert!(!fixer.can_fix(&fixer, &Relations::of_teams(&[0])), "itself");
+        assert!(fixer.can_fix(&id(unit_at(
+            MAP_MIDDLE_X + 226.3,
+            2715.0,
+            UnitKind::Vehicle
+        ))));
+        assert!(!fixer.can_fix(&id(ally)), "another side's, an ally's too");
+        let mut soldier = unit_at(MAP_MIDDLE_X + 226.3, 2715.0, UnitKind::Infantry);
+        soldier.role = Role::AtInfantry;
+        assert!(!fixer.can_fix(&id(soldier)), "infantry");
+        assert!(!fixer.can_fix(&fixer), "itself");
     }
 
     #[test]
@@ -12322,15 +12088,9 @@ mod tests {
         let fixer = fixer_at(MAP_MIDDLE_X, 2715.0);
         let mut plane = unit_at(MAP_MIDDLE_X + 226.3, 2715.0, UnitKind::Aircraft);
         plane.id = 9;
-        assert!(
-            !fixer.can_fix(&plane, &Relations::of_teams(&[0])),
-            "in the air"
-        );
+        assert!(!fixer.can_fix(&plane), "in the air");
         plane.altitude = 0.0;
-        assert!(
-            fixer.can_fix(&plane, &Relations::of_teams(&[0])),
-            "on the ground"
-        );
+        assert!(fixer.can_fix(&plane), "on the ground");
     }
 
     #[test]
@@ -12570,7 +12330,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drone_sent_to_the_edge_or_a_corner_of_the_map_glides_along_the_edge_and_never_sticks() {
+    fn drones_sent_to_the_edge_or_a_corner_of_the_map_circle_past_it_and_back() {
         let terrain = crate::battlefield::terrain(0);
         let last = terrain.cells().0 as f32;
         for (u, v) in [
@@ -12579,20 +12339,47 @@ mod tests {
             (last - 0.5, last - 0.5),
         ] {
             let edge = crate::battlefield::grid_to_world(u, v);
-            let mut units = [drone_at(MAP_MIDDLE_X, MAP_MIDDLE_Z)];
-            units[0].destination = edge;
-            for _ in 0..800 {
-                let before = (units[0].x, units[0].z);
+            let mut units = [0.0, 90.0, 180.0, 270.0].map(|apart| {
+                let mut drone = drone_at(MAP_MIDDLE_X + apart, MAP_MIDDLE_Z);
+                (drone.id, drone.destination) = (apart as u32, edge);
+                drone
+            });
+            let (mut off, mut on, mut bunched) = (0, 0, 0);
+            for update in 0..1600 {
+                let before = units.map(|drone| (drone.x, drone.z));
                 advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
-                let moved = (units[0].x - before.0).hypot(units[0].z - before.1);
-                assert!(moved > 13.58, "stuck at {before:?} going to {edge:?}");
-                assert!(terrain.on_map(units[0].x, units[0].z));
+                for (drone, before) in units.iter().zip(before) {
+                    let moved = (drone.x - before.0).hypot(drone.z - before.1);
+                    assert!(
+                        moved > 9.0,
+                        "stuck at {before:?} going to {edge:?}: {moved}"
+                    );
+                }
+                if update < 800 {
+                    continue;
+                }
+                for (i, drone) in units.iter().enumerate() {
+                    let away = (drone.x - edge.0).hypot(drone.z - edge.1);
+                    assert!(away < drone.circle_radius() * 3.5, "strayed: {away}");
+                    if terrain.on_map(drone.x, drone.z) {
+                        on += 1;
+                    } else {
+                        off += 1;
+                    }
+                    let touching = |other: &Unit| {
+                        (drone.x - other.x).hypot(drone.z - other.z) < drone.radius()
+                    };
+                    bunched += units[i + 1..]
+                        .iter()
+                        .filter(|other| touching(other))
+                        .count();
+                }
             }
-            let away = (units[0].x - edge.0).hypot(units[0].z - edge.1);
             assert!(
-                away < units[0].circle_radius() * 2.5,
-                "still about where it was sent: {away}"
+                off > 0 && on > 0,
+                "past the edge and back: {off} off, {on} on"
             );
+            assert!(bunched < 40, "in a heap: {bunched}");
         }
     }
 
@@ -13706,6 +13493,33 @@ mod tests {
                 .iter()
                 .all(|square| !plot.contains(*square) && plan.contains(square))
         );
+        // `ATStarport` also keeps clear the squares beside its front, within its plot: only the
+        // nine its back leaves are open ground.
+        let plot = Role::Starport.plot_at(house, (MAP_MIDDLE_X, 2715.0));
+        let starport = Role::Starport.plan_squares(house, plot, Facing::default());
+        assert_eq!(starport.count(), 10 * 9 - 9);
+    }
+
+    #[test]
+    fn a_windtrap_fits_into_the_open_ground_beside_a_construction_yards_front() {
+        let house = Faction::Atreides;
+        let mut yard = unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Building);
+        (yard.role, yard.house) = (Role::Mcv, house);
+        let plot = yard.plot().unwrap();
+        let around = (plot.u as usize - 2, plot.v as usize - 2);
+        let rock = &Terrain::open().with_ground(Ground::Rock, around, (12, 16));
+        let fits = |u: i32, v: i32| {
+            let (cols, rows) = Role::Windtrap.plot_size(house);
+            let at = Plot { u, v, cols, rows };
+            let facing = Facing::default();
+            can_place_building(&[yard], rock, Role::Windtrap, house, at, facing)
+        };
+        // `ATConYard`: its front two rows are open at both ends, one square wide.
+        let front = plot.v + plot.rows - 2;
+        assert!(fits(plot.u - 1, front), "in its open squares");
+        assert!(!fits(plot.u, front), "on its solid ones");
+        assert!(!fits(plot.u - 1, front - 1), "on the solid row behind them");
+        assert!(!fits(plot.u - 1, front + 1), "on the room it keeps clear");
     }
 
     #[test]
@@ -13974,11 +13788,11 @@ mod tests {
         assert!(!tower.is_stricken());
         tower.strike_with_chaos();
         assert!(tower.berserk > 0.0);
-        assert_eq!(tower.chaos_mark(), Some(Mark::Large));
-        assert_eq!(
-            Unit::for_test(0.0, 0.0, UnitKind::Infantry).chaos_mark(),
-            Some(Mark::Small)
-        );
+        let mark = |unit: &Unit| unit.stricken_effect().map(|effect| effect.name);
+        assert_eq!(mark(&tower), Some("LargeChaosFX"));
+        let mut soldier = Unit::for_test(0.0, 0.0, UnitKind::Infantry);
+        soldier.strike_with_chaos();
+        assert_eq!(mark(&soldier), Some("SmallChaosFX"));
     }
 
     #[test]
@@ -14075,30 +13889,63 @@ mod tests {
     }
 
     #[test]
-    fn a_scout_shows_while_it_moves_and_goes_invisible_once_it_has_stood_still_a_while() {
-        let terrain = open_ground();
+    fn a_scout_shows_once_it_has_moved_a_while_and_goes_invisible_once_it_has_stood_as_long() {
         let mut scout = Unit::for_test(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry);
         scout.role = Role::Scout;
+        scout.health = scout.max_health();
         scout.destination = (MAP_MIDDLE_X + 600.0, 2715.0);
         let mut units = vec![scout];
+        let pass = |units: &mut Vec<Unit>, updates: usize| {
+            for _ in 0..updates {
+                advance(units, open_ground(), &Relations::of_teams(&TWO_SIDES), 0.04);
+            }
+        };
         assert!(units[0].is_cloaked(), "standing");
-        advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.1);
-        assert!(
-            units[0].is_moving() && !units[0].is_cloaked(),
-            "on the move"
-        );
+        pass(&mut units, 28);
+        assert!(units[0].is_moving() && units[0].is_cloaked(), "not at once");
+        pass(&mut units, 4);
+        assert!(!units[0].is_cloaked(), "moving for 30 updates");
         units[0].destination = (units[0].x, units[0].z);
-        for _ in 0..10 {
-            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.1);
-        }
-        assert!(
-            !units[0].is_moving() && !units[0].is_cloaked(),
-            "just stopped"
-        );
-        for _ in 0..3 {
-            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.1);
-        }
+        pass(&mut units, 28);
+        assert!(!units[0].is_moving() && !units[0].is_cloaked());
+        pass(&mut units, 4);
         assert!(units[0].is_cloaked(), "still for 30 updates");
+        // Badly hurt, or with an enemy right by it, it is seen.
+        units[0].health = 0.3 * units[0].max_health();
+        pass(&mut units, 1);
+        assert!(!units[0].is_cloaked(), "badly hurt");
+        units[0].health = units[0].max_health();
+        pass(&mut units, 1);
+        assert!(units[0].is_cloaked());
+        units.push(enemy_at(units[0].x + 20.0, 2715.0, UnitKind::Infantry));
+        pass(&mut units, 1);
+        assert!(!units[0].is_cloaked(), "bumped into");
+    }
+
+    #[test]
+    fn a_soldier_under_fire_goes_to_ground_crawls_and_runs_told_again() {
+        let mut soldier = unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Infantry);
+        soldier.role = Role::AtInfantry;
+        soldier.selected = true;
+        let runs = soldier.speed();
+        soldier.suppress(|| 0.9);
+        assert!(!soldier.is_suppressed(), "one hit in five");
+        soldier.suppress(|| 0.1);
+        assert!((soldier.suppressed - 204.0 / UPDATES_PER_SECOND).abs() < 1e-3);
+        assert_eq!(soldier.speed(), runs / 2.0);
+        let teams = Relations::of_teams(&[0]);
+        let mut units = vec![soldier];
+        let there = (MAP_MIDDLE_X + 400.0, 2715.0);
+        order_move(&mut units, there, open_ground(), &teams);
+        assert!(units[0].is_suppressed(), "he crawls there");
+        advance(&mut units, open_ground(), &teams, 0.2);
+        order_move(&mut units, there, open_ground(), &teams);
+        assert!(!units[0].is_suppressed(), "told again, he runs");
+        // Who the rules give no `CanBeSuppressed` never is.
+        let mut kindjal = units[0];
+        kindjal.role = Role::AtKindjal;
+        kindjal.suppress(|| 0.0);
+        assert!(!kindjal.is_suppressed());
     }
 
     #[test]
@@ -14114,7 +13961,7 @@ mod tests {
         assert!(!can_board(&enemy, &units[0]));
         assert!(!can_board(&units[0], &units[0]), "only soldiers get in");
         let mut stealth = units[0];
-        stealth.revealed = 0.0;
+        stealth.hidden = true;
         assert!(stealth.is_cloaked());
     }
 
@@ -14131,7 +13978,6 @@ mod tests {
         let released = release_eyes(&mut units, open_ground(), &mut next_id);
         assert_eq!(released.len(), 1);
         assert!(!units[0].alive);
-        assert!(units[0].overkill() > 0.3, "it goes up in pieces");
         let jumper = units[1];
         assert_eq!(
             (jumper.role, jumper.id, next_id),
@@ -15325,8 +15171,6 @@ mod tests {
         let partway = units[0].popped;
         assert!(partway > 0.0 && partway < 1.0, "{partway}");
         assert!(units[0].is_setting_up_or_packing());
-        let tip = or_kobra_tip(partway);
-        assert!(tip[1] > OR_KOBRA_TIP[1] && tip[1] < OR_KOBRA_RAISED_TIP[1]);
         for _ in 0..40 {
             advance(&mut units, &open_map(), &Relations::of_teams(&[0]), 0.1);
         }
@@ -15464,14 +15308,28 @@ mod tests {
     }
 
     #[test]
-    fn only_what_is_not_infantry_shows_wear_and_it_grows_with_what_it_lost() {
-        let mut tank = unit_at(MAP_MIDDLE_X, 2263.0, UnitKind::Vehicle);
-        assert_eq!(tank.wear(), 0.0);
-        tank.health = tank.max_health() * 0.25;
-        assert!((tank.wear() - 0.75).abs() < 0.04525);
-        let mut soldier = unit_at(MAP_MIDDLE_X, 2263.0, UnitKind::Infantry);
-        soldier.health = 1.0;
-        assert_eq!(soldier.wear(), 0.0);
+    fn what_has_under_a_third_of_its_health_left_shows_its_rules_damage_but_no_replica() {
+        let of = |kind, share: f32| {
+            let mut unit = unit_at(MAP_MIDDLE_X, 2263.0, kind);
+            unit.health = unit.max_health() * share;
+            unit
+        };
+        let shown = |unit: &Unit| unit.damage_effect().map(|effect| effect.name);
+        assert_eq!(shown(&of(UnitKind::Vehicle, 0.34)), None);
+        let mut tank = of(UnitKind::Vehicle, 0.32);
+        assert!(shown(&tank).unwrap().ends_with("DamageFX"));
+        let mut leech = of(UnitKind::Vehicle, 0.32);
+        leech.role = Role::TlLeech;
+        leech.health = leech.max_health() * 0.32;
+        assert_eq!(shown(&leech), Some("BloodFX"));
+        tank.replica = Some(Replica {
+            projector: 1,
+            looks: TeamColor::Blue,
+            phase: Projection::Appearing(0.0),
+            left: 1.0,
+            fresh: false,
+        });
+        assert_eq!(shown(&tank), None);
     }
 
     #[test]
@@ -15850,13 +15708,14 @@ mod tests {
         let plot = palace.plot().unwrap();
         let solid: Vec<_> = palace.blocking_squares().collect();
         assert_eq!(solid.len(), 43, "as many as its rules' Occupy has b");
-        // Its front row, out along +z, is solid only in its third and fourth squares.
+        // Its front row, out along +z, is solid only in its third and fourth squares from
+        // its left, the greatest u.
         let front = plot.v + plot.rows - 1;
         assert_eq!(
             (plot.u..plot.u + plot.cols)
                 .filter(|&u| solid.contains(&(u, front)))
                 .collect::<Vec<_>>(),
-            [plot.u + 2, plot.u + 3]
+            [plot.u + plot.cols - 4, plot.u + plot.cols - 3]
         );
         // Turned about, its squares are the same turned about its middle.
         let mut turned = palace;
@@ -15881,9 +15740,9 @@ mod tests {
             let (x, z) = grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
             unit_at(x, z, UnitKind::Infantry)
         };
-        let open = (plot.u + plot.cols - 1, front);
+        let open = (plot.u, front);
         assert!(!solid.contains(&open));
-        let mut units = vec![palace, on(open), on((plot.u + 2, front))];
+        let mut units = vec![palace, on(open), on((plot.u + plot.cols - 3, front))];
         units[2].id = 2;
         separate(&mut units, open_ground());
         let (open_x, open_z) = grid_to_world(open.0 as f32 + 0.5, open.1 as f32 + 0.5);
@@ -16858,11 +16717,11 @@ mod tests {
         assert_eq!(WallPiece::of(joins(&[n])), (WallPiece::End, 3));
         assert_eq!(WallPiece::of(joins(&[e, w])), (WallPiece::Middle, 0));
         assert_eq!(WallPiece::of(joins(&[s, n])), (WallPiece::Middle, 1));
-        assert_eq!(WallPiece::of(joins(&[e, s])), (WallPiece::Corner, 0));
-        assert_eq!(WallPiece::of(joins(&[w, n])), (WallPiece::Corner, 2));
-        assert_eq!(WallPiece::of(joins(&[n, e])), (WallPiece::Corner, 3));
-        assert_eq!(WallPiece::of(joins(&[e, s, w])), (WallPiece::TJoin, 0));
-        assert_eq!(WallPiece::of(joins(&[s, w, n])), (WallPiece::TJoin, 1));
+        assert_eq!(WallPiece::of(joins(&[e, s])), (WallPiece::Corner, 1));
+        assert_eq!(WallPiece::of(joins(&[w, n])), (WallPiece::Corner, 3));
+        assert_eq!(WallPiece::of(joins(&[n, e])), (WallPiece::Corner, 0));
+        assert_eq!(WallPiece::of(joins(&[e, s, w])), (WallPiece::TJoin, 2));
+        assert_eq!(WallPiece::of(joins(&[s, w, n])), (WallPiece::TJoin, 3));
         assert_eq!(WallPiece::of(joins(&[e, s, w, n])), (WallPiece::Cross, 0));
 
         // Walls in a plus, and one of another owner's beside it that does not join.
@@ -16901,7 +16760,6 @@ mod tests {
             Role::named("HKFactoryFrigate"),
             Some((Role::Prop(Prop::FactoryFrigate), Faction::Harkonnen))
         );
-        assert!(Prop::Barrel.blows_up() && !Prop::BuggyWreck.blows_up());
         assert!(
             !Role::Prop(Prop::FactoryFrigate).is_incidental(),
             "its house's"
@@ -16978,10 +16836,11 @@ mod tests {
     #[test]
     fn each_kind_throws_the_debris_its_houses_rules_give() {
         use Faction::*;
-        assert_eq!(Role::AtTrike.explosion(Atreides), Some(Explosion::Small));
-        assert_eq!(Role::OrDustScout.explosion(Ordos), Some(Explosion::Small));
-        assert_eq!(Role::Factory.explosion(Harkonnen), Some(Explosion::Big));
-        assert_eq!(Role::AtOrni.explosion(Atreides), Some(Explosion::Aerial));
+        let goes_up = |role: Role, house| role.explosion(house).unwrap().name;
+        assert_eq!(goes_up(Role::AtTrike, Atreides), "SmExplosion");
+        assert_eq!(goes_up(Role::OrDustScout, Ordos), "SmExplosion");
+        assert_eq!(goes_up(Role::Factory, Harkonnen), "BigExplosion");
+        assert_eq!(goes_up(Role::AtOrni, Atreides), "AerialExplosion");
         assert_eq!(Role::AtTrike.debris(Atreides), Some(Debris::Small));
         assert_eq!(Role::Windtrap.debris(Atreides), Some(Debris::Small));
         assert_eq!(Role::Windtrap.debris(Harkonnen), Some(Debris::Small));
@@ -16999,8 +16858,7 @@ mod tests {
     fn a_scripts_building_stands_round_its_point_in_the_gap_its_walls_leave() {
         // Alazor Steppe's camp: walls to square -3 and from 3, the lightning gate, five squares
         // across, at 0 between them, and the hall, five by four, likewise.
-        let terrain = Terrain::blank(64, 64);
-        let mut units = Vec::new();
+        let terrain = Terrain::open_rock();
         let side = (NEUTRAL, TeamColor::Yellow);
         for (name, facing, plot) in [
             ("HLINLighGate", 0, (28, 20, 5, 1)),
@@ -17008,6 +16866,7 @@ mod tests {
         ] {
             let thing = Role::named(name).unwrap();
             let facing = (false, Some(Facing::numbered(facing)), Anchor::Middle);
+            let mut units = Vec::new();
             put(
                 &mut units,
                 &terrain,
@@ -17024,18 +16883,49 @@ mod tests {
     }
 
     #[test]
-    fn a_maps_building_that_would_reach_past_the_maps_edge_stands_in_from_it() {
-        // A refinery, 11 squares across from square 55 on a map 64 squares wide, stands on the
-        // last 11 instead.
-        let terrain = Terrain::blank(64, 112);
-        let mut units = Vec::new();
+    fn a_scripts_building_with_no_room_at_its_point_stands_on_the_first_ring_round_it_that_fits() {
+        let rings: Vec<_> = rings_round(1).collect();
+        let round = [
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+            (1, 0),
+            (1, 1),
+        ];
+        assert_eq!(rings, round, "from beside its corner, along the greatest z");
+        // Rock to one side of its point: it stands on it, its middle as near as that lets it.
+        let terrain = Terrain::blank(128, 128).with_ground(Ground::Rock, (66, 40), (20, 40));
         let side = (0, TeamColor::Blue);
-        let refinery = (Role::Refinery, Faction::Atreides);
-        let facing = (false, Some(Facing::numbered(2)), Anchor::Corner);
-        let at = grid_to_world(55.4, 100.5);
-        put(&mut units, &terrain, at, refinery, side, facing, 0).unwrap();
+        let windtrap = (Role::Windtrap, Faction::Atreides);
+        let how = (false, Some(Facing::numbered(0)), Anchor::Middle);
+        let at = grid_to_world(62.5, 62.5);
+        let mut units = Vec::new();
+        put(&mut units, &terrain, at, windtrap, side, how, 0).unwrap();
         let plot = units[0].plot().unwrap();
-        assert_eq!((plot.u, plot.v, plot.cols, plot.rows), (53, 100, 11, 7));
+        assert_eq!(plot.u, 66);
+        // No rock at all: it is not made.
+        let sand = Terrain::blank(64, 64).with_ground(Ground::Sand, (0, 0), (64, 64));
+        assert_eq!(
+            put(
+                &mut units,
+                &sand,
+                grid_to_world(30.5, 30.5),
+                windtrap,
+                side,
+                how,
+                1
+            ),
+            None,
+            "nowhere"
+        );
+        // What the rules let stand on sand stands where it is put.
+        let refinery = Role::named("GURefinery").unwrap();
+        let at = grid_to_world(20.5, 20.5);
+        put(&mut units, &sand, at, refinery, side, how, 1).unwrap();
+        assert_eq!((units[1].x, units[1].z), at);
     }
 
     #[test]
@@ -17119,10 +17009,10 @@ mod tests {
     }
 
     #[test]
-    fn a_scripted_building_stands_from_its_point_as_the_original_and_faces_its_way() {
-        // The Atreides' first construction yard: at its base's point, facing the way out along
-        // +x, its fourth row from the back on the point, as the original's stands.
-        let terrain = Terrain::open();
+    fn a_scripted_building_stands_round_its_point_and_a_maps_from_it_facing_their_way() {
+        // The Atreides' first construction yard: round its base's point, facing the way out
+        // along +x.
+        let terrain = Terrain::open_rock();
         let at = grid_to_world(40.5, 40.5);
         let mut units = Vec::new();
         let side = (0, TeamColor::Blue);
@@ -17133,7 +17023,7 @@ mod tests {
             at,
             yard,
             side,
-            (true, Some(Facing::numbered(1)), Anchor::Yard),
+            (true, Some(Facing::numbered(1)), Anchor::Middle),
             0,
         )
         .unwrap();
@@ -17142,31 +17032,30 @@ mod tests {
         assert_eq!(
             (plot.u, plot.v, plot.cols, plot.rows),
             (37, 38, 7, 5),
-            "three rows behind its point, four ahead"
+            "its middle square on its point"
         );
         let (x, z) = Facing::RightBottom.way_out();
         assert!(
             (x - 1.0).abs() < 1e-6 && z.abs() < 1e-6,
             "its pad towards the walls' far side"
         );
-        // The factory frigate of its map's compound, at square 87 by 7 facing out along -z, runs
-        // along the compound to square 104 and ahead from there.
-        let at = grid_to_world(87.5, 7.5);
+        // A map's factory frigate stands from its square on, the two rows kept clear in front of
+        // it among those counted, whichever way its map's number has it face: 0 along -z, 1
+        // along +x, 2 along +z and 3 along -x.
         let frigate = (Role::Prop(Prop::FactoryFrigate), Faction::Harkonnen);
-        let facing = (false, Some(Facing::numbered(2)), Anchor::Corner);
-        put(&mut units, &terrain, at, frigate, side, facing, 1).unwrap();
-        let plot = units[1].plot().unwrap();
-        assert_eq!((plot.u, plot.v, plot.cols, plot.rows), (87, 7, 18, 6));
-        // Facing any other way, a map's object still starts at its square: the Heighliner's
-        // frigate at 5 by 66 facing 0 fills its bay from there, not from 12 squares off the map.
-        for (number, cols, rows) in [(0, 18, 6), (1, 6, 18), (3, 6, 18)] {
-            let at = grid_to_world(5.5, 66.5);
-            let facing = (false, Some(Facing::numbered(number)), Anchor::Corner);
-            put(&mut units, &terrain, at, frigate, side, facing, 2).unwrap();
+        for (number, at, size) in [
+            (0, (5, 68), (18, 6)),
+            (1, (5, 66), (6, 18)),
+            (2, (5, 66), (18, 6)),
+            (3, (7, 66), (6, 18)),
+        ] {
+            let square = grid_to_world(5.5, 66.5);
+            let facing = (false, Some(Facing::on_map(number)), Anchor::Corner);
+            put(&mut units, &terrain, square, frigate, side, facing, 2).unwrap();
             let plot = units.last().unwrap().plot().unwrap();
             assert_eq!(
-                (plot.u, plot.v, plot.cols, plot.rows),
-                (5, 66, cols, rows),
+                ((plot.u, plot.v), (plot.cols, plot.rows)),
+                (at, size),
                 "facing {number}"
             );
         }

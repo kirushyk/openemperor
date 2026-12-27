@@ -22,8 +22,7 @@ use crate::save::{self, Saved};
 use crate::strategy::Strategy;
 use crate::tok::Token;
 use crate::units::{self, Facing, Role, Unit, UnitKind};
-use crate::weapons::OVERKILL_BLOWS_APART;
-use crate::weapons::{Combat, Made, Noise, Show, Superweapon};
+use crate::weapons::{Combat, Explosion, Made, Noise, Show, Superweapon};
 
 pub const INTRO_SECONDS: f32 = 3.0;
 pub const LOADING_SECONDS: f32 = 2.0;
@@ -2150,13 +2149,14 @@ impl mission::Battle for Game {
     }
 
     fn detonate(&mut self, thing: Option<u32>) {
-        let Some(unit) = self.living(thing) else {
-            return;
-        };
-        let (at, radius) = (unit.center(), unit.radius() * 2.0);
-        let explosion = crate::weapons::explosion_of(unit);
+        // Most go up in their explosions as they die, but not all soldiers.
+        if let Some(&unit) = self.living(thing)
+            && unit.kind == UnitKind::Infantry
+            && unit.role.explosion(unit.house).is_none()
+        {
+            self.combat.blow_up(&unit);
+        }
         self.set_health(thing, 0);
-        self.combat.blow_up(at, radius, explosion);
     }
 
     fn raise_rank(&mut self, thing: Option<u32>) -> bool {
@@ -2452,7 +2452,7 @@ impl Game {
         self.script_side_of.retain(|&(of, _)| of != id);
         let terrain = battlefield::terrain(self.battle_map);
         let new = self.next_unit_id;
-        let anchor = (false, None, units::Anchor::Nearest);
+        let anchor = (false, None, units::Anchor::Middle);
         units::put(
             &mut self.units,
             terrain,
@@ -4018,7 +4018,7 @@ impl Game {
             .map_or(TeamColor::Yellow, |row| row.color);
         let Reinforcements { house, tech, .. } = self.reinforcements[owner];
         for thing in units::starting_units(house, tech, worth, &mut self.opponent_random) {
-            let anchor = (false, None, units::Anchor::Nearest);
+            let anchor = (false, None, units::Anchor::Middle);
             let id = self.next_unit_id;
             if units::put(
                 &mut self.units,
@@ -4959,7 +4959,7 @@ impl Game {
                 CursorLook::Capture
             } else if selected.iter().any(armed) {
                 CursorLook::Attack
-            } else if selected.iter().any(|s| s.can_fix(u, &self.teams)) {
+            } else if selected.iter().any(|s| s.can_fix(u)) {
                 CursorLook::Heal
             } else {
                 CursorLook::Carry
@@ -5709,6 +5709,7 @@ impl Game {
         // below by itself.
         self.units
             .retain(|u| u.alive || !(u.is_replica() || u.role == Role::SurfaceWorm));
+        self.combat.set_off_the_dying(&mut self.units, &self.teams);
         let mut lost_names = Vec::new();
         let mut lost_speeches = Vec::new();
         // What leaves a crate behind leaves it where it stood, to lie there until found.
@@ -5729,31 +5730,14 @@ impl Game {
             .collect();
         self.crates.extend(left_behind);
         for unit in self.units.iter().filter(|u| !u.alive) {
-            // Up in the air and not hit hard, it comes down in one piece. Otherwise it goes up
-            // here, the harder it was hit past dead the more so.
-            let overkill = unit.overkill();
+            // What a worm swallowed is gone whole, as the original takes it off the map.
             if unit.wound != units::Wound::Eaten {
                 self.combat.throw_debris(unit);
-            }
-            if unit.wound == units::Wound::Eaten {
-                // What a worm swallowed is gone whole, as the original takes it off the map.
-            } else if unit.kind == UnitKind::Infantry {
-                self.combat.drop_body(unit);
-            } else if unit.kind == UnitKind::Vehicle {
-                self.combat.blow_up_vehicle(unit);
-            } else if unit.kind.flies() && !unit.is_grounded() && overkill < OVERKILL_BLOWS_APART {
-                self.combat.shoot_down(unit);
-            } else {
-                if unit.kind.is_building() {
-                    self.combat.fall(unit);
+                if unit.kind == UnitKind::Infantry {
+                    self.combat.drop_body(unit);
                 } else {
-                    self.combat.explode_destroyed(unit, unit.radius() * 2.0);
+                    self.combat.fall_apart(unit);
                 }
-                let made = Made::Died {
-                    wound: unit.wound,
-                    second: false,
-                };
-                self.combat.hear(unit, made);
             }
             // Whoever it has on board dies with it.
             let aboard = unit.passengers.iter().flatten().count() as i32;
@@ -5804,7 +5788,7 @@ impl Game {
                     (building.x, building.z),
                     (role, building.house),
                     (building.owner, building.color),
-                    (false, None, units::Anchor::Nearest),
+                    (false, None, units::Anchor::Middle),
                     id,
                 );
                 if let Some(placed) = placed {
@@ -6052,7 +6036,7 @@ impl Game {
             let color = self.colour_of(thing, color);
             // A construction yard is an MCV dug in.
             let dug_in = kept.role == Role::Mcv;
-            let anchor = (dug_in, Some(kept.facing), units::Anchor::Nearest);
+            let anchor = (dug_in, Some(kept.facing), units::Anchor::Middle);
             let id = self.next_unit_id;
             if units::put(
                 &mut self.units,
@@ -6265,7 +6249,7 @@ impl Game {
                     at,
                     thing,
                     (owner, color),
-                    (dug_in, None, units::Anchor::Nearest),
+                    (dug_in, None, units::Anchor::Middle),
                     id,
                 )
             };
@@ -6376,7 +6360,7 @@ impl Game {
                 at,
                 thing,
                 (owner, color),
-                (false, None, units::Anchor::Nearest),
+                (false, None, units::Anchor::Middle),
                 self.next_unit_id,
             );
             if placed.is_some() {
@@ -6419,7 +6403,7 @@ impl Game {
                 None => continue,
             };
             let dug_in = object.name.ends_with(CONSTRUCTION_YARD);
-            let facing = Some(Facing::numbered(object.facing));
+            let facing = Some(Facing::on_map(object.facing));
             let id = self.next_unit_id;
             let placed = units::put(
                 &mut self.units,
@@ -6513,13 +6497,15 @@ impl Game {
         } else {
             self.colour_of(thing, color)
         };
-        // A construction yard is one dug in, put down or brought; only one put down stands
-        // about its back row.
+        // A construction yard is one dug in.
         let dug_in = name.ends_with(CONSTRUCTION_YARD);
-        let anchor = match facing {
-            Some(_) if dug_in => units::Anchor::Yard,
-            Some(_) => units::Anchor::Middle,
-            None => units::Anchor::Nearest,
+        // What faces a way it is given has its middle in that of the square it is put on.
+        let at = match facing {
+            Some(_) => {
+                let (u, v) = battlefield::world_to_grid(at.0, at.1);
+                battlefield::grid_to_world(u.floor() + 0.5, v.floor() + 0.5)
+            }
+            None => at,
         };
         let terrain = battlefield::terrain(self.battle_map);
         let id = self.next_unit_id;
@@ -6529,7 +6515,7 @@ impl Game {
             at,
             thing,
             (owner, color),
-            (dug_in, facing, anchor),
+            (dug_in, facing, units::Anchor::Middle),
             id,
         )?;
         self.next_unit_id += 1;
@@ -6612,7 +6598,7 @@ impl Game {
                         start,
                         (role, mcv.house),
                         side,
-                        (false, Some(Facing::default()), units::Anchor::Nearest),
+                        (false, Some(Facing::default()), units::Anchor::Apart),
                         id,
                     );
                     if placed.is_some() {
@@ -6630,7 +6616,7 @@ impl Game {
                     at,
                     (role, house),
                     side,
-                    (false, None, units::Anchor::Nearest),
+                    (false, None, units::Anchor::Middle),
                     id,
                 );
                 if placed.is_some() {
@@ -7324,7 +7310,7 @@ impl Game {
             at,
             (role, house),
             (owner, color),
-            (dug_in, None, units::Anchor::Nearest),
+            (dug_in, None, units::Anchor::Middle),
             self.next_unit_id,
         );
         if placed.is_some() {
@@ -8590,32 +8576,36 @@ impl Game {
     /// sees on the screen: units firing and dying.
     pub fn take_noises(&mut self) -> Vec<Noise> {
         let noises = std::mem::take(&mut self.combat.noises);
-        let view = self.view();
         noises
             .into_iter()
-            .filter(|noise| {
-                let (x, y, z) = noise.unit.center();
-                self.sight_at(x, z) == Sight::Visible
-                    && view.project(x, y, z).is_some_and(|(px, py)| {
-                        (0.0..=self.width).contains(&px) && (0.0..=self.height).contains(&py)
-                    })
+            .filter(|noise| self.is_seen_at(noise.unit.center()))
+            .collect()
+    }
+
+    /// Whether the player sees a point of the battlefield, on the screen.
+    fn is_seen_at(&self, (x, y, z): units::Point) -> bool {
+        self.sight_at(x, z) == Sight::Visible
+            && self.view().project(x, y, z).is_some_and(|(px, py)| {
+                (0.0..=self.width).contains(&px) && (0.0..=self.height).contains(&py)
             })
+    }
+
+    /// The explosions gone off since this was last asked, of those the player sees on the
+    /// screen, to be heard.
+    pub fn take_blasts_heard(&mut self) -> Vec<&'static Explosion> {
+        let begun = self.combat.take_blasts_heard();
+        begun
+            .into_iter()
+            .filter(|blast| self.is_seen_at(blast.at))
+            .map(|blast| blast.explosion)
             .collect()
     }
 
     /// The units the player hears: those on the screen that they can see.
     pub fn heard_units(&self) -> Vec<&Unit> {
-        let view = self.view();
         self.units
             .iter()
-            .filter(|unit| {
-                let (x, y, z) = unit.center();
-                unit.alive
-                    && self.sight_at(x, z) == Sight::Visible
-                    && view.project(x, y, z).is_some_and(|(px, py)| {
-                        (0.0..=self.width).contains(&px) && (0.0..=self.height).contains(&py)
-                    })
-            })
+            .filter(|unit| unit.alive && self.is_seen_at(unit.center()))
             .collect()
     }
 
@@ -10851,9 +10841,11 @@ mod tests {
         let mut game = in_battle();
         game.script = Some(Script::new(&[]));
         let side = game.new_side();
-        let (x, z) = game.home;
-        let building = game.place(side, 3, (x + 400.0, z + 400.0), 0);
-        let soldier = game.bring(side, 6, (x + 700.0, z + 400.0));
+        // On the rock of a base, cleared.
+        game.units.clear();
+        let (x, z) = battlefield::terrain(game.battle_map).starts()[0];
+        let building = game.place(side, 3, (x, z), 0);
+        let soldier = game.bring(side, 6, (x + 300.0, z));
         assert!(building.is_some() && soldier.is_some());
         game.enter_building(side, building);
         assert_eq!(game.left(side), 1, "on its way");
@@ -11473,6 +11465,7 @@ mod tests {
         let blasts = game.combat.blasts.len();
         game.detonate(thing);
         assert!(game.destroyed(thing));
+        game.update(0.01);
         assert!(game.combat.blasts.len() > blasts);
     }
 
@@ -11535,8 +11528,9 @@ mod tests {
         let mut game = in_battle();
         let side = game.new_side();
         at_war(&mut game, side, 0);
-        let (x, z) = game.home;
-        let at = (x + 600.0, z + 600.0);
+        // On the rock of a base, cleared.
+        game.units.clear();
+        let at = battlefield::terrain(game.battle_map).starts()[0];
         let brought: Vec<_> = [3, 4, 3, 4]
             .into_iter()
             .filter_map(|kind| game.bring(side, kind, at))
@@ -11983,7 +11977,9 @@ mod tests {
     fn a_territorys_sides_start_where_the_battle_places_them_and_the_script_sees_it() {
         let mut game = Game::new(1280.0, 800.0);
         assert!(game.play_mission("ORP3D30TL"));
-        let (player, enemy) = ((900.0, 3000.0), (3000.0, 900.0));
+        // The enemy's on rock, for its yard to stand on.
+        let player = (900.0, 3000.0);
+        let enemy = battlefield::terrain(game.battle_map).starts()[0];
         game.side_starts = [Some(player), Some(enemy), None];
         game.units.clear();
         let sides = [(0, Faction::Ordos), (1, Faction::Harkonnen)];
@@ -12188,7 +12184,7 @@ mod tests {
             game.next_unit_id += 1;
             let terrain = battlefield::terrain(game.battle_map);
             let side = (owner, TeamColor::Yellow);
-            let how = (false, Some(Facing::default()), units::Anchor::Nearest);
+            let how = (false, Some(Facing::default()), units::Anchor::Middle);
             units::put(
                 &mut game.units,
                 terrain,
@@ -12736,7 +12732,7 @@ mod tests {
             game.home,
             (Role::Harvester, Faction::Atreides),
             (0, color),
-            (false, None, units::Anchor::Nearest),
+            (false, None, units::Anchor::Middle),
             id,
         )
         .unwrap();
@@ -13167,9 +13163,9 @@ mod tests {
         game.update(0.01);
         assert!(
             game.combat
-                .bursts
+                .blasts
                 .iter()
-                .any(|b| b.explosion == explosion && (b.at.0, b.at.2) == (x, z))
+                .any(|b| Some(b.explosion) == explosion && (b.at.0, b.at.2) == (x, z))
         );
     }
 
@@ -13746,10 +13742,7 @@ mod tests {
             let weapon = Superweapon::of(house);
             game.combat.launch_superweapon(weapon, &palace, (x, 0.0, z));
         }
-        game.combat.stains.push(crate::weapons::Stain {
-            at: (x, 0.0, z),
-            age: 0.0,
-        });
+        game.combat.show_splat(&palace, (x, 0.0, z));
         for i in 0..game.units.len().min(4) {
             game.units[i].strike_with_hawk();
         }
@@ -13765,29 +13758,7 @@ mod tests {
             );
             assert!(!crate::render::build(&game).is_empty());
         }
-        game.combat.blasts.push(crate::weapons::Blast {
-            at: (x, 0.0, z),
-            radius: 90.51,
-            life: 0.5,
-        });
-        game.combat.beams.push(crate::weapons::Beam {
-            from: (x, 45.25, z),
-            to: (x + 135.8, 45.25, z),
-            life: 0.5,
-            repair: false,
-        });
-        game.combat.beams.push(crate::weapons::Beam {
-            from: (x, 45.25, z),
-            to: (x + 135.8, 45.25, z),
-            life: 0.5,
-            repair: true,
-        });
-        game.combat.flares.push(crate::weapons::Flare {
-            at: (x, 45.25, z),
-            direction: (1.0, 0.0, 0.0),
-            size: 7.0,
-            life: 0.5,
-        });
+        game.combat.show_explosion("Explosion", (x, 45.25, z));
         game.units[0].health = 10.0;
         assert!(!crate::render::build(&game).is_empty());
         pick_superweapon(&mut game);
@@ -14412,13 +14383,16 @@ mod tests {
         let mut game = in_battle();
         assert!(burning_lights(&crate::render::build_frame(&game)).is_empty());
         let (x, y, z) = game.units[0].center();
-        game.combat.explode((x, y, z), 45.25);
+        game.combat.show_explosion("Explosion", (x, y, z));
+        assert!(burning_lights(&crate::render::build_frame(&game)).is_empty());
+        game.combat.blasts[0].age = 0.1;
         let frame = crate::render::build_frame(&game);
         assert_eq!(burning_lights(&frame).len(), 1);
         assert_eq!(burning_lights(&frame)[0].place[0], x);
         for _ in 0..crate::platform::MAX_LIGHTS * 2 {
-            game.combat.explode((x, y, z), 45.25);
+            game.combat.show_explosion("Explosion", (x, y, z));
         }
+        game.combat.blasts.iter_mut().for_each(|b| b.age = 0.1);
         let many = burning_lights(&crate::render::build_frame(&game)).len();
         assert_eq!(many, crate::platform::MAX_LIGHTS);
     }
@@ -14493,28 +14467,6 @@ mod tests {
         game.units[pad].selected = true;
         units::set_gathering(&mut game.units, (0.0, 1810.0));
         assert_eq!(game.units[pad].gathering, None, "it makes nothing to send");
-    }
-
-    #[test]
-    fn what_is_badly_damaged_burns_with_a_light_and_flames() {
-        let mut game = in_battle();
-        game.fog = None;
-        let before = crate::render::build_frame(&game);
-        assert!(burning_lights(&before).is_empty());
-        let tank = game
-            .units
-            .iter()
-            .position(|u| u.owner == 0 && u.kind == UnitKind::Vehicle)
-            .unwrap();
-        game.units[tank].health = game.units[tank].max_health() * 0.5;
-        assert!(
-            burning_lights(&crate::render::build_frame(&game)).is_empty(),
-            "not burning yet"
-        );
-        game.units[tank].health = game.units[tank].max_health() * 0.2;
-        let burning = crate::render::build_frame(&game);
-        assert_eq!(burning_lights(&burning).len(), 1);
-        assert!(burning.effects.len() > before.effects.len(), "flames");
     }
 
     #[test]
@@ -14614,12 +14566,8 @@ mod tests {
         game.fog = None;
         let (x, y, z) = game.units[0].center();
         let before = crate::render::build_frame(&game);
-        game.combat.flares.push(crate::weapons::Flare {
-            at: (x, y, z),
-            direction: (1.0, 0.0, 0.0),
-            size: 16.0,
-            life: 1.0,
-        });
+        game.combat.show_explosion("Muzzle1", (x, y, z));
+        game.combat.blasts[0].age = 0.1;
         let after = crate::render::build_frame(&game);
         assert_eq!(after.lights.len(), before.lights.len() + 1);
     }
@@ -14689,30 +14637,21 @@ mod tests {
     }
 
     #[test]
-    fn an_aircraft_barely_killed_falls_and_one_killed_hard_blows_apart_in_the_air() {
-        let plane = |game: &Game| {
-            game.units
+    fn an_aircraft_destroyed_blows_apart_in_the_air_however_hard_it_was_hit() {
+        for left in [-1.0, -1000.0] {
+            let mut game = in_battle();
+            let plane = game
+                .units
                 .iter()
                 .position(|u| u.owner == 0 && u.kind == UnitKind::Aircraft && u.altitude > 0.0)
-                .unwrap()
-        };
-        let mut game = in_battle();
-        let barely = plane(&game);
-        game.units[barely].health = -1.0;
-        game.units[barely].alive = false;
-        game.update(0.01);
-        assert_eq!(game.combat.wrecks.len(), 1, "it falls");
-        assert!(game.combat.blasts.is_empty(), "with no blast yet");
-        assert_eq!(game.lost.aircraft, 1, "and is lost already");
-
-        let mut game = in_battle();
-        let hard = plane(&game);
-        game.units[hard].health = -game.units[hard].max_health();
-        game.units[hard].alive = false;
-        game.update(0.01);
-        assert!(game.combat.wrecks.is_empty());
-        assert_eq!(game.combat.bursts.len(), 1, "it blows apart");
-        assert_eq!(game.combat.bursts[0].explosion, units::Explosion::Aerial);
+                .unwrap();
+            let (y, altitude) = (game.units[plane].y, game.units[plane].altitude);
+            (game.units[plane].health, game.units[plane].alive) = (left, false);
+            game.update(0.01);
+            assert_eq!(game.combat.ruins.len(), 1, "its model falls apart");
+            assert!(game.combat.blasts[0].at.1 > y + altitude * 0.9, "up there");
+            assert_eq!(game.lost.aircraft, 1);
+        }
     }
 
     /// A Kindjal infantry of the player's on open ground, as yet unselected, and the cursor over it.
@@ -15191,7 +15130,7 @@ mod tests {
         let (enemy, (x, y)) = enemy_beside_first_group(&mut game);
         select_first_group(&mut game);
         click_at(&mut game, x, y);
-        game.units[enemy].health = 100_000.0;
+        game.units[enemy].health = 1_000_000.0;
         for _ in 0..1200 {
             game.update(0.05);
         }
@@ -15967,7 +15906,7 @@ mod tests {
     }
 
     #[test]
-    fn striders_draw_at_rest_on_the_move_and_with_their_cannons_recoiling() {
+    fn striders_draw_at_rest_on_the_move_and_firing() {
         let mut game = in_battle();
         click_hud(&mut game, Action::BuildTab(BuildTab::Vehicles));
         click_role(&mut game, BuildTab::Vehicles, Role::AtMongoose);
@@ -15975,7 +15914,7 @@ mod tests {
         assert!(!crate::render::build(&game).is_empty());
         let strider = game.units.last_mut().unwrap();
         assert_eq!(strider.role, Role::AtMinotaurus);
-        strider.recoil = [1.0, 0.5, 0.0, 0.0];
+        strider.fired = 0.1;
         strider.stride = 58.83;
         strider.destination.0 += 226.3;
         strider.selected = true;
@@ -15992,7 +15931,7 @@ mod tests {
             .unwrap();
         game.units[on_ground].alive = false;
         game.update(0.01);
-        assert!(!game.combat.bursts.is_empty());
+        assert!(!game.combat.blasts.is_empty());
     }
 
     #[test]
@@ -18322,21 +18261,9 @@ mod tests {
         let mut game = in_fog_battle();
         let (x, z) = (game.camera.x, game.camera.z);
         for (x, z) in [(x, z), (0.0, 226.3)] {
-            game.combat.stains.push(crate::weapons::Stain {
-                at: (x, 0.0, z),
-                age: 0.0,
-            });
-            game.combat.blasts.push(crate::weapons::Blast {
-                at: (x, 0.0, z),
-                radius: 90.51,
-                life: 0.5,
-            });
-            game.combat.flares.push(crate::weapons::Flare {
-                at: (x, 45.25, z),
-                direction: (1.0, 0.0, 0.0),
-                size: 7.0,
-                life: 0.5,
-            });
+            let unit = game.units[0];
+            game.combat.show_splat(&unit, (x, 0.0, z));
+            game.combat.show_explosion("Explosion", (x, 0.0, z));
         }
         assert!(!crate::render::build(&game).is_empty());
     }
@@ -19994,7 +19921,7 @@ mod tests {
         let mut game = cursor_on_open_ground();
         let before = crate::render::build_frame(&game).effects.len();
         let at = (game.camera.x, 22.63, game.camera.z);
-        game.combat.explode(at, 45.25);
+        game.combat.show_explosion("Explosion", at);
         assert_eq!(crate::render::build_frame(&game).effects.len(), before);
     }
 
@@ -21566,7 +21493,7 @@ mod tests {
             game.update(0.5);
             assert_eq!(game.units[at].popped, 1.0, "and out");
         }
-        assert_eq!(game.units[at].working_pads().collect::<Vec<_>>(), [1, 2, 0]);
+        assert_eq!(game.units[at].working_pads().collect::<Vec<_>>(), [1, 0, 2]);
         assert_eq!(game.player_money(), money - 2 * 1200);
         assert_eq!(
             harvesters(&game),
@@ -22899,6 +22826,7 @@ mod tests {
         assert!(crate::render::load_original_models(disc));
         units::fire_from(crate::render::original_muzzles);
         crate::weapons::launch_from(crate::render::original_launch_point);
+        crate::weapons::fire_with(crate::render::original_firing_run);
         crate::weapons::give_off_particles_with(crate::render::original_model_particles());
 
         let mut games = games_joined("Disc Skirmish", 1);

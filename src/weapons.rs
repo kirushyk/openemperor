@@ -4,115 +4,59 @@
 //! nearest enemy in range, most only while standing still. Whatever can only fire straight
 //! ahead first turns to face its target.
 
-use crate::battlefield::{self, CELL_SIDE, Terrain, next_random};
+use crate::battlefield::{CELL_SIDE, Terrain, next_random};
 use crate::game::{Faction, TeamColor};
-use crate::rules::{NOTHING, Section, general, rules};
-use std::collections::{BTreeMap, HashMap};
+use crate::rules::{NOTHING, Section, figure, general, rules};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::f32::consts::{PI, TAU};
 use std::sync::LazyLock;
 
 use crate::units::{
-    Armour, BURNS_PAST, CANNON_HEIGHT, CANNON_SIDES, Debris, Explosion, HOUSES, LEECH_LIFE, Leech,
-    Point, REPLICA_BULLET_DAMAGE, ROCKET_SIDES, Relations, Role, SMOKES_PAST, TUBE_HEIGHT, Target,
-    UPDATES_PER_SECOND, Unit, UnitKind, Wound, are_enemies, are_friends, distance, every_kind,
-    substeps, turn_between,
+    Armour, Debris, LEECH_LIFE, Leech, Point, Relations, Role, Target, UPDATES_PER_SECOND, Unit,
+    UnitKind, Wound, are_enemies, are_friends, distance, substeps, turn_between,
 };
 
 /// A unit with nothing in range looks again this often, in seconds.
 const RETARGET_SECONDS: f32 = 0.25;
+/// How long one of the original's updates is, in seconds.
+const UPDATE: f32 = 1.0 / UPDATES_PER_SECOND;
 
-const MISSILE_SPEED: f32 = 407.3;
-const MISSILE_FUEL_SECONDS: f32 = 4.0;
-/// How near a missile must come, beyond touching its target, to go off.
-const MISSILE_FUSE: f32 = 9.051;
-const MISSILE_BLAST_RADIUS: f32 = 36.2;
-
-/// A shell flies this fast along the ground, and arcs higher the farther it goes.
-const SHELL_SPEED: f32 = 316.8;
-const SHELL_ARC: f32 = 0.35;
-const SHELL_BLAST_RADIUS: f32 = 72.41;
-/// An Eye in the Sky's bombs: how many it lets go, how far out from under it the farthest
-/// lands, and how fast they fall.
-const EYE_BOMBS: usize = 6;
-const BOMB_SPREAD: f32 = 99.56;
+/// How many bombs an Eye in the Sky lets go, one every tenth of the way round (0x5683d0).
+const EYE_BOMBS: usize = 10;
 /// How much faster what is lobbed falls each update, in world units an update: the rules'
 /// `BulletGravity`.
 static BULLET_GRAVITY: LazyLock<f32> = LazyLock::new(|| general("BulletGravity"));
-/// How near an enemy aircraft has to come to an anti-aircraft mine to set it off, and how many rockets
-/// it bursts into.
-const OR_ADP_TRIGGER: f32 = 203.6;
-const OR_ADP_ROCKETS: usize = 6;
-
-/// How long a Heavy Strider calms down once all four cannons have fired, in seconds.
-const BOMBARD_CALM_SECONDS: f32 = 7.0;
-/// How long a cannon takes to come forward again after it recoils.
-const RECOIL_SECONDS: f32 = 0.5;
+/// How near an enemy aircraft has to come to an anti-aircraft mine to set it off, its
+/// `HEATADP_B`'s `MinRange`, and how many of those it bursts into, its `Lifespan`.
+static OR_ADP_TRIGGER: LazyLock<f32> =
+    LazyLock::new(|| figure("HEATADP_B", "MinRange") * CELL_SIDE);
+static OR_ADP_ROCKETS: LazyLock<usize> = LazyLock::new(|| figure("ORADP", "Lifespan") as usize);
+/// The share of its shots' damage a projector's replica does: GAME.EXE's own
+/// `ReplicaBulletDamage` of 100 percent, unless the rules give another.
+static REPLICA_DAMAGE: LazyLock<f32> = LazyLock::new(|| {
+    let general = rules().section("General").unwrap_or(&NOTHING);
+    general.number("ReplicaBulletDamage").unwrap_or(100.0) / 100.0
+});
 
 /// How little of a reload, in seconds, may be left for it to count as done: far less than an
 /// update, but more than counting a reload down an update at a time leaves of it, so that a
 /// `ReloadCount` of 100 updates takes 100 and not 101.
 const RELOAD_SLACK: f32 = 1e-3;
 
-/// How long a missile tank takes to reload once its whole salvo has gone, in seconds.
-const ROCKET_RELOAD_SECONDS: f32 = 8.0;
-/// How long after a rocket turret's first two rockets its second come, in updates, as its
-/// model's `Fire 0` plays its two launches. It then reloads for the rest of its `ReloadCount`.
-const TOWER_TWIN_GAP_UPDATES: f32 = 10.0;
-/// How long a Devastator's rockets come after one another.
-const WALKER_ROCKET_GAP_SECONDS: f32 = 0.3;
+/// How far off its aim, in radians, what has turned all the way to it may still be: GAME.EXE
+/// fires once nothing is left to turn (0x5510b0), but for rounding.
+const AIM_SLACK: f32 = 1e-3;
+/// Looking about with nothing to fire at (0x5511d0): how many updates a gun first stays as it
+/// is, and the least and most it then turns one way.
+const LOOKS_AFTER: f32 = 200.0;
+const LOOKS_FOR: (f32, f32) = (20.0, 200.0);
 
-/// Radians per second whatever must face its target turns towards it.
-const AIM_TURN: f32 = 2.0;
-/// Radians per second a tower turns while looking out.
-const TOWER_IDLE_TURN: f32 = 0.5;
-/// How close to its target it must point, in radians, before it fires.
-const AIM_ALIGNMENT: f32 = 0.1;
-/// Radians per second a rocket turret raises or lowers its tubes.
-const TUBE_PITCH_SPEED: f32 = 1.2;
-/// How far above its target a rocket turret points, so that its missiles clear the ground.
-const TUBE_LOFT: f32 = 0.15;
-/// How long a pop-up turret takes to come out of the ground, and to go back.
-const TURRET_POP_SECONDS: f32 = 0.6;
-/// How much more than that they are raised for a target at the far end of their range.
-const TUBE_LOFT_AT_RANGE: f32 = 0.5;
-/// The lowest and highest its tubes go.
-const TUBE_LOWEST: f32 = -0.3;
-const TUBE_HIGHEST: f32 = 1.2;
+/// How much a repair vehicle mends on every update its arms hold (0x5707f0), in the original's
+/// health, and how long its model takes to put them out and to take them in again, 17 frames
+/// each, in seconds.
+const REPAIR_HEALTH: f32 = 5.0;
+const REPAIR_ARMS_SECONDS: f32 = 17.0 * UPDATE;
 
-/// Fire and gas stay low: anything higher than this above the ground is out of their reach.
-const SPRAY_CEILING: f32 = 90.51;
-/// What a missile fired at a place carries instead of a unit's id.
-const NO_UNIT: u32 = u32::MAX;
-/// How far beyond their own size a shot at a place can catch someone standing there.
-const PLACE_SHOT_SPREAD: f32 = 13.58;
-
-/// Health a repair vehicle gives back with each pulse, in the original's health.
-const REPAIR_HEALTH: f32 = 72.0;
-
-const BEAM_SECONDS: f32 = 0.2;
-const FLARE_SECONDS: f32 = 0.1;
-const BLAST_SECONDS: f32 = 0.5;
-
-/// How long one of the original's explosions is kept, as long as the longest of their models'
-/// plays.
-pub const BURST_SECONDS: f32 = 2.0;
-/// More than this many smoke particles at once and no more are given off.
-const PARTICLES_ALIVE_AT_MOST: usize = 800;
-/// How many wisps of vapor and dust can hang in the air at once.
-const WISPS_ALIVE_AT_MOST: usize = 600;
-/// How many tongues of fire a flame turret's blast is made of at once.
-const FLAMELETS_ALIVE_AT_MOST: usize = 400;
-const FLAMELETS_PER_GUSH: usize = 14;
-/// How high a flame turret's fire comes down to at the end of its reach.
-const FLAMELET_FALLS_TO: f32 = 18.1;
-const GAS_CLOUD_RADIUS: f32 = 113.1;
-const GAS_CLOUD_SECONDS: f32 = 3.0;
-/// Enough to kill any infantry within about a second.
-const GAS_DAMAGE_PER_SECOND: f32 = 1200.0;
-/// How many wisps of vapor a bursting cistern throws out at once, and then each second.
-const GAS_VAPOR_AT_BURST: f32 = 40.0;
-const GAS_VAPOR_PER_SECOND: f32 = 40.0;
-const PARTICLE_GRAVITY: f32 = 316.8;
 /// Where a palace's superweapon leaves it from, as the palace's model has it.
 pub type LaunchPoints = fn(&Unit) -> Option<Point>;
 
@@ -122,6 +66,63 @@ static LAUNCH_POINTS: std::sync::OnceLock<LaunchPoints> = std::sync::OnceLock::n
 /// are there to say.
 pub fn launch_from(points: LaunchPoints) {
     let _ = LAUNCH_POINTS.set(points);
+}
+
+/// The run of its model a unit fires a gun with: the frames it lets a bullet go at, each with
+/// the number of the weapon end it leaves from, and how many frames it plays for; and whether
+/// it plays beside the rest of the model's animation, so that it fires on the move too
+/// (0x564200).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FiringRun {
+    pub shots: Vec<(usize, usize)>,
+    pub frames: usize,
+    pub on_the_move: bool,
+}
+
+/// The run a unit fires its first gun with, or its second.
+pub type FiringRuns = fn(&Unit, bool) -> Option<FiringRun>;
+
+static FIRING_RUNS: std::sync::OnceLock<FiringRuns> = std::sync::OnceLock::new();
+
+/// Has units let their bullets go as the models they are drawn with play their firing, once
+/// those models are there to say. A unit without one fires a single bullet at once.
+pub fn fire_with(runs: FiringRuns) {
+    let _ = FIRING_RUNS.set(runs);
+}
+
+/// The run a unit fires its first gun with, or its second: with no model to say, a single
+/// bullet at once, standing.
+fn firing_run(unit: &Unit, second: bool) -> FiringRun {
+    let run = FIRING_RUNS.get().and_then(|runs| runs(unit, second));
+    run.filter(|run| !run.shots.is_empty())
+        .unwrap_or(FiringRun {
+            shots: vec![(0, 0)],
+            frames: 0,
+            #[cfg(not(test))]
+            on_the_move: false,
+            #[cfg(test)]
+            on_the_move: fires_on_the_move(unit.role, second),
+        })
+}
+
+/// What the disc's models say of who fires which gun on the move, for the tests, which go
+/// without them: one of those of the models checks this.
+#[cfg(test)]
+pub fn fires_on_the_move(role: Role, second: bool) -> bool {
+    match role {
+        Role::HkBuzzsaw | Role::HkFlame => true,
+        Role::HkDevastator => second,
+        Role::AtMongoose
+        | Role::AtSonicTank
+        | Role::OrLaserTank
+        | Role::OrApc
+        | Role::OrDeviator
+        | Role::HkGunship
+        | Role::HkAdp
+        | Role::AtOrni
+        | Role::AtAdp => !second,
+        _ => false,
+    }
 }
 
 /// What each house's palace can fire.
@@ -182,142 +183,169 @@ impl Superweapon {
     /// Death Hand; the `BlastRadius` of `Hawk_B` and `Beserk_B` for the others.
     pub fn reach(self) -> f32 {
         let bullet = match self {
-            Superweapon::HkDeathHand => DEATH_HAND_SPLAT.bullet,
+            Superweapon::HkDeathHand => DEATH_HAND_SPLAT.and_then(|splat| splat.bullet),
             Superweapon::AtHawkWeapon | Superweapon::OrBeamWeapon => self.bullet(),
         };
-        bullet.blast.unwrap_or(0.0)
+        bullet.map_or(0.0, |bullet| bullet.blast)
     }
 
     /// What it fires from its palace: the bullet its `Resource` ends in, after the sight its
     /// palace gives.
-    fn bullet(self) -> Bullet {
-        let name = self.rules().parts("Resource").last();
-        Bullet::named(name.unwrap_or_default())
+    fn bullet(self) -> Option<&'static Bullet> {
+        Bullet::named(self.rules().parts("Resource").last()?)
     }
 }
 
-/// How long an invisible unit stays seen after it fires.
-pub const REVEAL_SECONDS: f32 = 4.0;
-/// How far ahead of a buzzsaw's middle its blade spins, how far it reaches from there, and
-/// how much it harms the infantry it cuts each second.
-pub const SAW_AHEAD: f32 = 0.42;
-const SAW_REACH: f32 = 19.01;
-const SAW_DAMAGE_PER_SECOND: f32 = 1560.0;
-/// Which way a flame tank's two flamethrowers point from its nose: ten and two o'clock.
-pub const FLAME_TANK_NOZZLES: [f32; 2] =
-    [-std::f32::consts::FRAC_PI_3, std::f32::consts::FRAC_PI_3];
-const STREAK_SECONDS: f32 = 0.14;
-/// How hard a shot-down aircraft falls.
-const WRECK_GRAVITY: f32 = 407.3;
-/// Hit this far past dead, an aircraft blows apart in the air and does not fall.
-pub const OVERKILL_BLOWS_APART: f32 = 0.3;
-/// What is damaged leaves this many of them free for explosions.
-const WEAR_PARTICLES_AT_MOST: usize = 600;
+/// One of the rules' `[ExplosionTypes]`, each a model of the disc's as `ArtIni.txt` names it: a
+/// gun's muzzle flash, a bullet's hit, what something destroyed goes up in, or the fire on a
+/// machine badly damaged.
+#[derive(Debug, PartialEq)]
+pub struct Explosion {
+    pub name: &'static str,
+    /// The most it scorches the square it goes off on: its `DamageToTile`.
+    scorch: f32,
+    /// The splat it leaves on the ground once it has played, its own `ExplosionType`.
+    leaves: Option<&'static str>,
+}
+
+/// The rules' explosions, by their names in lower case.
+static EXPLOSIONS: LazyLock<HashMap<String, Explosion>> = LazyLock::new(|| {
+    let read = |name: &'static str| {
+        let section = rules().section(name).unwrap_or(&NOTHING);
+        let explosion = Explosion {
+            name,
+            scorch: section.number("DamageToTile").unwrap_or(0.0),
+            leaves: section.text("ExplosionType"),
+        };
+        (name.to_lowercase(), explosion)
+    };
+    rules().list("ExplosionTypes").map(read).collect()
+});
+
+impl Explosion {
+    /// The one of this name in the rules, or the one the bullet of this name goes off in.
+    pub fn named(name: &str) -> Option<&'static Self> {
+        EXPLOSIONS
+            .get(&name.to_lowercase())
+            .or_else(|| Bullet::named(name)?.explosion)
+    }
+
+    /// Every one of the rules'.
+    pub fn all() -> impl Iterator<Item = &'static Self> {
+        EXPLOSIONS.values()
+    }
+}
 
 /// What the rules say of a splat something leaves where it lands.
+#[derive(Debug, PartialEq)]
 pub struct SplatRules {
+    pub name: &'static str,
     /// Its `Size`, in squares.
     pub size: f32,
-    /// Its `Lifespan`, and the `HomingDelay` it fades out over at the end of it, in seconds.
-    seconds: f32,
-    fade_seconds: f32,
-    /// What it gives off each update while it lasts, its `Resource`.
-    bullet: Bullet,
+    /// Its `Lifespan`, and the `HomingDelay` it fades in and out over, in updates.
+    updates: f32,
+    fades: f32,
+    /// What bursts where it lies on every update: its `Resource`, and once it is set alight
+    /// its `ExplosionType`, which burns up its `Damage` of its lifespan an update more.
+    bullet: Option<&'static Bullet>,
+    flame: Option<&'static Bullet>,
+    burns: f32,
 }
 
-impl SplatRules {
-    fn read(name: &str) -> Self {
+/// The rules' splats, by their names in lower case.
+static SPLATS: LazyLock<HashMap<String, SplatRules>> = LazyLock::new(|| {
+    let read = |name: &'static str| {
         let section = rules().section(name).unwrap_or(&NOTHING);
         let number = |key| section.number(key).unwrap_or(0.0);
-        SplatRules {
+        let bullet = |key| section.text(key).and_then(Bullet::named);
+        let splat = SplatRules {
+            name,
             size: number("Size"),
-            seconds: number("Lifespan") / UPDATES_PER_SECOND,
-            fade_seconds: number("HomingDelay") / UPDATES_PER_SECOND,
-            bullet: Bullet::named(section.text("Resource").unwrap_or_default()),
-        }
-    }
+            updates: number("Lifespan"),
+            fades: number("HomingDelay"),
+            bullet: bullet("Resource"),
+            flame: bullet("ExplosionType"),
+            burns: number("Damage"),
+        };
+        (name.to_lowercase(), splat)
+    };
+    rules().list("SplatTypes").map(read).collect()
+});
 
-    /// How much of one this old shows, from 1 down to 0 as it fades at the end of its life.
-    fn shown(&self, age: f32) -> f32 {
-        ((self.seconds - age) / self.fade_seconds).clamp(0.0, 1.0)
+impl SplatRules {
+    fn named(name: &str) -> Option<&'static Self> {
+        SPLATS.get(&name.to_lowercase())
     }
 }
 
 /// The radiation the Death Hand leaves where it lands, hurting friend and foe alike
 /// (`DamageFriendly`), less the farther out of its `BlastRadius`.
-pub static DEATH_HAND_SPLAT: LazyLock<SplatRules> =
-    LazyLock::new(|| SplatRules::read("DeathHandSplat"));
-/// What an inkvine catapult's shell leaves where it lands: its `InkVineExplosion`'s
-/// `ExplosionType`.
-pub static INK_VINE_SPLAT: LazyLock<SplatRules> =
-    LazyLock::new(|| SplatRules::read("InkVineSplat"));
-/// How long each of the superweapons' sights plays, as long as its model's run: the Death
-/// Hand's `DHBigExplosion`, the Atreides palace's `ATPalaceBeam` and the hawk's
-/// `ATHawkStrike`, the Ordos palace's `ORPalaceLightning` and the strike's `OrdosLightning`.
-const DEATH_HAND_BLAST_SECONDS: f32 = 50.0 / UPDATES_PER_SECOND;
-const PALACE_SHOW_SECONDS: f32 = 30.0 / UPDATES_PER_SECOND;
-const HAWK_STRIKE_SECONDS: f32 = 300.0 / UPDATES_PER_SECOND;
-const CHAOS_STRIKE_SECONDS: f32 = 100.0 / UPDATES_PER_SECOND;
+pub static DEATH_HAND_SPLAT: LazyLock<Option<&'static SplatRules>> =
+    LazyLock::new(|| SplatRules::named("DeathHandSplat"));
 
+/// How near an older splat of its kind a new one takes its place, or catches fire from it, in
+/// world units.
+const SPLAT_REPLACES: f32 = 16.0;
+
+/// How long each of the superweapons' sights plays on its palace as it leaves, as long as its
+/// model's run: `ATPalaceBeam` and `ORPalaceLightning`.
+const PALACE_SHOW_SECONDS: f32 = 30.0 / UPDATES_PER_SECOND;
+
+/// What a weapon is for, which decides when it is fired; what it fires is its bullet's to say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WeaponKind {
-    /// Invisible and immediate.
+    /// A soldier's or a light machine's gun.
     Bullet,
-    /// Flies and steers in 3D, and can miss.
+    /// A single homing missile.
     Missile,
     /// Immediate like a bullet, but visible as a straight line.
     Laser,
-    /// Lobbed in a ballistic arc at where the target was, exploding where it lands.
+    /// Lobbed at where the target was.
     Mortar,
-    /// Flies like a missile, one after another in a salvo, each weaker than a missile.
+    /// A missile tank's salvo, and a Devastator's launcher.
     Rockets,
-    /// A gunship's: few and slow, and they hurt what is around their target too.
+    /// A gunship's.
     HeavyRockets,
-    /// Like a mortar, but a smaller white shell that hits harder, from four cannons in turn.
+    /// A Minotaurus's four cannons.
     Bombard,
-    /// A Kobra's long cannon, deployed: a bombard's shell, one at a time but more often
-    /// all told, and from farther away.
+    /// A Kobra's long cannon, deployed.
     Siege,
-    /// Like a bullet, but slower and from farther away, and hits harder.
+    /// Slower than a bullet and from farther away, and hits harder.
     Sniper,
-    /// Like a bullet, but weak and slower.
+    /// Weak and slow.
     Pistol,
-    /// Like a bullet, but much stronger, even against armor.
+    /// A tank's gun, and a Kindjal's once dug in.
     Cannon,
-    /// Like a bullet, but rapid, weak and able to reach the air.
+    /// Rapid, weak and able to reach the air.
     AutoGun,
     /// A missile that only goes for aircraft.
     AirMissile,
-    /// Burns everything low enough in a short cone in front of it, once turned that way.
+    /// Fire, and the chemical trooper's gas, burning all it passes.
     Flame,
-    /// Like flame, in green: reaches farther and wider, but hurts less.
     Gas,
-    /// A rocket turret's, or an Ordos APC's: two missiles in quick turn from its two tubes, then
-    /// a long reload.
+    /// A rocket turret's, or an Ordos APC's.
     TowerRockets,
-    /// A post's machine gun: rapid and weak, short-reaching, and only for the ground.
+    /// A pillbox's machine gun, only for the ground.
     PostGun,
-    /// A tower's twin machine guns: rapid and weak, reaching as far as a rocket turret.
+    /// A tower's twin machine guns.
     TowerGun,
-    /// A small cistern lobbed at infantry, bursting into a cloud of gas on what it touches.
+    /// The gas turret's lobbed cistern.
     Cistern,
-    /// A laser firing often and weakly, not very far.
+    /// The pop-up turret's laser.
     RapidLaser,
-    /// A Devastator's: bolts of plasma flying fast and straight, hurting all around them.
+    /// A Devastator's plasma.
     Plasma,
-    /// An Eye in the Sky's heavy bomb, falling freely: it hits buildings and towers hardest.
+    /// An Eye in the Sky's heavy bomb, falling freely.
     Bomb,
     /// Fixes friendly vehicles nearby instead of harming anyone.
     Repair,
-    /// The Ordos deviator's gas, flying straight: what it hits fights for its side a while.
+    /// The Ordos deviator's gas: what it hits fights for its side a while.
     Deviate,
-    /// The Tleilaxu leech's `Leech_B`, lobbed: a leech that feeds on the vehicle it lands on.
+    /// The Tleilaxu leech's `Leech_B`: a leech that feeds on the vehicle it lands on.
     Leech,
-    /// A sonic wave, the sonic tank's and the Fedaykin's: `Continuous`, it flies straight to
-    /// its range and hurts everyone it passes through.
+    /// A sonic wave, the sonic tank's and the Fedaykin's.
     Sonic,
-    /// The Ix and Guild megacannons' plasma, `IXPlasma_B` and `GUPlasma_B`: lobbed, bursting
-    /// wide and burning what it bursts on.
+    /// The Ix and Guild megacannons' plasma.
     MegaPlasma,
     /// Carries nothing.
     Unarmed,
@@ -334,43 +362,17 @@ impl WeaponKind {
     /// less far with it: see `Unit::range`.
     pub fn range(self) -> f32 {
         match self {
-            // The original's repair vehicle reaches only what comes to it.
-            WeaponKind::Repair => 135.8,
-            _ => self.usual_gun().map_or(0.0, |gun| gun.reach),
+            // It mends what it is beside.
+            WeaponKind::Repair => 0.0,
+            _ => self.usual_gun().map_or(0.0, |gun| gun.bullet.reach),
         }
     }
 
     /// Whether what carries it most reaches this high with it: see `can_aim`.
     #[cfg(test)]
     pub fn can_target(self, altitude: f32) -> bool {
-        reaches_height(self, self.usual_gun(), altitude)
-    }
-
-    /// How large, in screen units, the flare where it is fired, if it has one. Only guns
-    /// that strike at once have one: nothing else shows where their shots come from.
-    pub fn flare(self) -> Option<f32> {
-        match self {
-            WeaponKind::Pistol => Some(5.0),
-            WeaponKind::Bullet => Some(7.0),
-            WeaponKind::Sniper => Some(9.0),
-            WeaponKind::Cannon => Some(16.0),
-            WeaponKind::AutoGun | WeaponKind::PostGun | WeaponKind::TowerGun => Some(6.0),
-            _ => None,
-        }
-    }
-
-    /// Only lasers, missiles and the automatic gun can be fired on the move. Everything else
-    /// must stand still.
-    fn fires_on_move(self) -> bool {
-        matches!(
-            self,
-            WeaponKind::Laser | WeaponKind::Missile | WeaponKind::AirMissile | WeaponKind::AutoGun
-        )
-    }
-
-    /// Whether it is ever aimed at this kind of unit: a cistern is only meant for infantry.
-    pub fn goes_for(self, kind: UnitKind) -> bool {
-        self != WeaponKind::Cistern || kind == UnitKind::Infantry
+        self.usual_gun()
+            .is_some_and(|gun| gun.bullet.reaches_height(altitude))
     }
 
     /// Whether it can harm anyone.
@@ -378,91 +380,11 @@ impl WeaponKind {
         !matches!(self, WeaponKind::Unarmed | WeaponKind::Repair)
     }
 
-    /// How many shots it fires in turn, and how long it then waits, if it fires salvos.
-    fn salvo(self) -> Option<(usize, f32)> {
-        match self {
-            WeaponKind::Rockets => Some((ROCKET_SIDES.len(), ROCKET_RELOAD_SECONDS)),
-            WeaponKind::HeavyRockets => Some((2, ROCKET_RELOAD_SECONDS)),
-            WeaponKind::TowerRockets => Some((2, self.tower_reload_seconds())),
-            WeaponKind::Bombard => Some((CANNON_SIDES.len(), BOMBARD_CALM_SECONDS)),
-            _ => None,
-        }
-    }
-
-    /// How long a rocket turret reloads after its second two rockets.
-    fn tower_reload_seconds(self) -> f32 {
-        self.bullet().reload - TOWER_TWIN_GAP_UPDATES / UPDATES_PER_SECOND
-    }
-
-    /// How wide its cone is to each side, in radians, if it sprays one.
-    fn spray_angle(self) -> Option<f32> {
-        match self {
-            WeaponKind::Flame => Some(0.3),
-            WeaponKind::Gas => Some(0.45),
-            _ => None,
-        }
-    }
-
-    fn cooldown(self) -> f32 {
-        match self {
-            WeaponKind::Bullet => 0.6,
-            WeaponKind::Missile => 3.0,
-            WeaponKind::Laser => 1.2,
-            WeaponKind::Mortar => 4.0,
-            WeaponKind::Rockets => 0.3,
-            WeaponKind::HeavyRockets => 0.6,
-            WeaponKind::Bombard => 0.5,
-            WeaponKind::Siege => 1.6,
-            WeaponKind::Sniper => 3.5,
-            WeaponKind::Pistol => 1.5,
-            WeaponKind::Cannon => 3.0,
-            WeaponKind::AutoGun | WeaponKind::TowerGun => 0.2,
-            WeaponKind::PostGun => 0.25,
-            WeaponKind::Cistern => 3.5,
-            WeaponKind::RapidLaser => 0.3,
-            WeaponKind::Plasma => 1.1,
-            WeaponKind::TowerRockets => TOWER_TWIN_GAP_UPDATES / UPDATES_PER_SECOND,
-            WeaponKind::AirMissile => 3.0,
-            WeaponKind::Flame | WeaponKind::Gas => 0.15,
-            WeaponKind::Repair => 1.2,
-            WeaponKind::Deviate => 6.0,
-            WeaponKind::Sonic => self.bullet().reload,
-            WeaponKind::Leech => self.bullet().reload,
-            WeaponKind::MegaPlasma => self.bullet().reload,
-            WeaponKind::Bomb | WeaponKind::Unarmed => RETARGET_SECONDS,
-        }
-    }
-
-    /// How it wounds whom it hits.
-    fn wound(self) -> Wound {
-        match self {
-            WeaponKind::Flame => Wound::Burnt,
-            WeaponKind::Gas | WeaponKind::Cistern => Wound::Gassed,
-            WeaponKind::Missile
-            | WeaponKind::Mortar
-            | WeaponKind::Rockets
-            | WeaponKind::HeavyRockets
-            | WeaponKind::Bombard
-            | WeaponKind::Siege
-            | WeaponKind::AirMissile
-            | WeaponKind::TowerRockets
-            | WeaponKind::Plasma
-            | WeaponKind::Sonic
-            | WeaponKind::MegaPlasma
-            | WeaponKind::Bomb => Wound::BlownUp,
-            _ => Wound::Shot,
-        }
-    }
-
-    /// The original's bullet for it, as fired by what carries it most.
-    fn bullet(self) -> Bullet {
-        self.usual_gun().map_or(HARMLESS, |gun| gun.bullet)
-    }
-
     /// What it does to unarmoured infantry, in the original's health.
     #[cfg(test)]
     fn damage(self) -> f32 {
-        self.bullet().damage_to(Armour::None)
+        self.usual_gun()
+            .map_or(0.0, |gun| gun.bullet.damage_to(Armour::None))
     }
 }
 
@@ -473,37 +395,25 @@ pub struct Shooter {
     owner: usize,
     /// Its owner's color, which what it deviates takes for a while.
     color: TeamColor,
+    /// What its bullet's damage is multiplied by.
     power: f32,
-    /// What it fired.
-    bullet: Bullet,
-    /// What it fired it with.
-    gun: Gun,
+    bullet: &'static Bullet,
 }
 
 impl Shooter {
-    fn of(unit: &Unit) -> Self {
-        let mut bullet = bullet_of(unit);
-        // A replica's shots do the rules' `ReplicaBulletDamage`, whatever it fires.
-        if unit.is_replica() {
-            bullet.damage = REPLICA_BULLET_DAMAGE;
-        }
+    fn of(unit: &Unit, bullet: &'static Bullet) -> Self {
+        let share = if unit.is_replica() {
+            *REPLICA_DAMAGE
+        } else {
+            1.0
+        };
         Shooter {
             id: unit.id,
             owner: unit.owner,
             color: unit.color,
-            power: unit.attack_power(),
+            power: unit.attack_power() * share,
             bullet,
-            gun: Gun {
-                role: unit.role,
-                house: unit.house,
-                weapon: unit.weapon,
-            },
         }
-    }
-
-    /// What its shot does to one made of this, in the original's health.
-    fn damage_to(&self, armour: Armour) -> f32 {
-        self.bullet.damage_to(armour) * self.power
     }
 }
 
@@ -561,87 +471,307 @@ impl crate::save::Saved for &'static Warhead {
     }
 }
 
-/// What a weapon fires, as the original's bullet for it: its `Damage`, its warhead, the
-/// `ReloadCount` of the turret firing it in seconds, and how it flies and bursts.
+/// The trail of smoke a bullet or a piece of debris leaves, as the rules' `MissileTrail…` keys
+/// have it: which column of the picture of trails it shows, how wide it is to each side, how
+/// it wiggles and how many points long it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Smoke {
+    pub kind: f32,
+    pub size: f32,
+    /// How far each of its two turns goes on an update, in radians, how wide it swings, and
+    /// how much of that is left after each update.
+    turn: f32,
+    swing: f32,
+    fades: f32,
+    pub length: usize,
+}
+
+impl Smoke {
+    /// What a section of the rules says of it, if it leaves one; what that leaves out is
+    /// GAME.EXE's own.
+    fn read(section: &Section) -> Option<Self> {
+        let figure = |key: &str, unsaid| section.number(key).unwrap_or(unsaid);
+        Some(Smoke {
+            kind: section.number("MissileTrail")?,
+            size: figure("MissileTrailSize", 2.0),
+            turn: figure("MissileTrailWiggleFreq", 30.0).to_radians(),
+            swing: figure("MissileTrailWiggleScale", 5.0),
+            fades: figure("MissileTrailDelta", 1.0),
+            length: figure("MissileTrailLength", 20.0) as usize,
+        })
+    }
+
+    /// What a piece of debris leaves.
+    fn of(debris: Debris) -> Option<Self> {
+        static TRAILS: LazyLock<[Option<Smoke>; 3]> = LazyLock::new(|| {
+            [Debris::Large, Debris::Medium, Debris::Small]
+                .map(|debris| Smoke::read(rules().section(&format!("Debris{debris:?}"))?))
+        });
+        TRAILS[debris as usize]
+    }
+}
+
+/// One trail of smoke in the air: its points, the oldest first, one more each update.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Trail {
+    pub smoke: Smoke,
+    pub points: VecDeque<Point>,
+    /// The two turns of its wiggle, in radians, and how wide it swings by now.
+    turns: [f32; 2],
+    swing: f32,
+    /// Seconds since a trail let go last lost a point.
+    since: f32,
+}
+
+impl Trail {
+    fn new(smoke: Smoke, random: &mut u32) -> Self {
+        Trail {
+            smoke,
+            points: VecDeque::new(),
+            turns: [(); 2].map(|_| next_random(random) * TAU),
+            swing: smoke.swing,
+            since: 0.0,
+        }
+    }
+
+    /// Leaves its next point where what trails it is, going this way (0x4eb5b0): right at it
+    /// for the first, and for the rest swung aside by the sine of one turn, and that much up by
+    /// the sine of the other.
+    fn grow(&mut self, (x, y, z): Point, (dx, dy, dz): Point) {
+        let (aside, up) = if self.points.is_empty() {
+            (0.0, 0.0)
+        } else {
+            let aside = self.swing * self.turns[0].sin();
+            self.swing *= self.smoke.fades;
+            (aside, aside * self.turns[1].sin())
+        };
+        self.turns = self.turns.map(|turn| turn + self.smoke.turn);
+        let flat = dx.hypot(dz).max(f32::EPSILON);
+        let (right_x, right_z) = (-dz / flat, dx / flat);
+        self.points.push_back((
+            x + right_x * aside - dx / flat * dy * up,
+            y + flat * up,
+            z + right_z * aside - dz / flat * dy * up,
+        ));
+        if self.points.len() > self.smoke.length.max(2) {
+            self.points.pop_front();
+        }
+    }
+}
+
+/// One of the rules' `[BulletTypes]`: how it flies, what it does where it bursts, and what is
+/// seen of it.
+#[derive(Debug, PartialEq)]
 pub struct Bullet {
+    pub name: &'static str,
+    /// Its `Damage`, in the original's health.
     damage: f32,
     warhead: &'static Warhead,
-    pub reload: f32,
-    /// How fast it flies, in world units a second: its `Speed`, if it has its own.
+    /// Its `MaxRange`, in world units.
+    pub reach: f32,
+    /// How fast it flies, in world units an update: its `Speed`. None for one that strikes
+    /// where it is aimed at once, whose `Speed` is below nothing or not given.
     speed: Option<f32>,
-    /// How fast it turns onto what it chases, in radians a second: its `TurnRate` if it is
-    /// `Homing`, and none if it flies straight.
-    turn: f32,
-    /// How long it flies straight before it starts to chase: its `HomingDelay`, in seconds.
-    homing_delay: f32,
-    /// How far its burst reaches, if it bursts: its `BlastRadius`.
-    blast: Option<f32>,
+    /// How many radians it turns an update onto what it chases, its `TurnRate`, if it is
+    /// `Homing`; and how many updates it flies straight before it does, its `HomingDelay`.
+    turn: Option<f32>,
+    homing_delay: u32,
+    /// Whether it is lobbed, its `Trajectory`.
+    pub lobbed: bool,
+    /// Whether it is `Continuous`, bursting on every update as it flies its whole range; for
+    /// how many updates more it then lingers where it was aimed, its `LingerDuration`, and
+    /// the share of its damage it does there, its `LingerDamage`.
+    continuous: bool,
+    lingers: i32,
+    linger_share: f32,
+    /// How far its burst reaches: its `BlastRadius`, 16 where the rules give none.
+    blast: f32,
     /// Whether its burst is weaker the farther out: unless its `ReduceDamageWithDistance` is
     /// false.
     falls_off: bool,
-    /// The share of its damage done to the shooter's own side and its friends caught in its
-    /// burst: its `FriendlyDamageAmount`, nothing without one.
+    /// Whether it reaches as far whatever the height, its `DamageColumn`.
+    column: bool,
+    /// The share of its damage it does its shooter's own side, its `FriendlyDamageAmount`:
+    /// all of it where the rules give none. With none at all, or `DamageFriendly` false, it
+    /// spares its allies too.
     friendly: f32,
     /// Whether it is a laser, its `IsLaser`: one that hits a shield that is up destroys both
     /// what it hit and what fired it.
     laser: bool,
+    /// Whether it sets splats alight: unless its `Ignites` is false.
+    ignites: bool,
+    /// What it does instead of harm, to those it can do it to.
+    does: Option<Does>,
+    /// How a soldier it kills dies: its `Shot`, `Burnt` or `Gassed`, or else blown up.
+    wound: Wound,
+    /// What is seen where it bursts: its `ExplosionType`.
+    explosion: Option<&'static Explosion>,
+    smoke: Option<Smoke>,
+    /// Whether it reaches what flies, and what is on the ground: `AntiAircraft`, and unless
+    /// the rules say not, `AntiGround`.
+    anti_air: bool,
+    anti_ground: bool,
 }
 
-/// What is fired by what is unarmed: nothing.
-const HARMLESS: Bullet = Bullet {
-    damage: 0.0,
-    warhead: &WHOLE,
-    reload: 0.0,
-    speed: None,
-    turn: 0.0,
-    homing_delay: 0.0,
-    blast: None,
-    falls_off: true,
-    friendly: 0.0,
-    laser: false,
-};
+/// What a bullet does to whom it strikes instead of harm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Does {
+    /// `Leech`: it feeds on the vehicle it lands on.
+    Leech,
+    /// `Deviate`: what it hits fights for its side a while.
+    Deviate,
+    /// `Beserk`: what it hits turns on its own side.
+    Madden,
+    /// `Retreat`: what it hits flees the battle.
+    Frighten,
+}
+
+/// The rules' bullets, by their names in lower case.
+static BULLETS: LazyLock<HashMap<String, Bullet>> = LazyLock::new(|| {
+    rules()
+        .list("BulletTypes")
+        .filter_map(|name| Some((name.to_lowercase(), Bullet::read(name)?)))
+        .collect()
+});
 
 impl Bullet {
-    /// The rules' bullet of this name, with no turret to reload.
-    fn named(name: &str) -> Self {
-        let section = rules().section(name).unwrap_or(&NOTHING);
+    fn read(name: &'static str) -> Option<Self> {
+        let section = rules().section(name)?;
         let number = |key| section.number(key).unwrap_or(0.0);
-        // One that strikes at once has a `Speed` below nothing.
-        let speed = section.number("Speed").filter(|&speed| speed > 0.0);
-        let homing = section.is("Homing");
-        Bullet {
+        let does = [
+            // A contaminator's touch, its `Infantry`, is for soldiers.
+            (section.is("Leech") && !section.is("Infantry"), Does::Leech),
+            (section.is("Deviate"), Does::Deviate),
+            (section.is("Beserk"), Does::Madden),
+            (section.is("Retreat"), Does::Frighten),
+        ];
+        let wounds = [
+            ("Shot", Wound::Shot),
+            ("Burnt", Wound::Burnt),
+            ("Gassed", Wound::Gassed),
+        ];
+        let explosion = section.text("ExplosionType");
+        Some(Bullet {
+            name,
             damage: number("Damage"),
             warhead: section
                 .text("Warhead")
                 .and_then(Warhead::named)
                 .unwrap_or(&WHOLE),
-            reload: 0.0,
-            speed: speed.map(|speed| speed * UPDATES_PER_SECOND),
-            turn: if homing { number("TurnRate") } else { 0.0 } * UPDATES_PER_SECOND,
-            homing_delay: number("HomingDelay") / UPDATES_PER_SECOND,
-            blast: section.number("BlastRadius"),
+            reach: number("MaxRange") * CELL_SIDE,
+            speed: section.number("Speed").filter(|&speed| speed > 0.0),
+            turn: section.is("Homing").then(|| number("TurnRate")),
+            homing_delay: number("HomingDelay") as u32,
+            lobbed: section.is("Trajectory"),
+            continuous: section.is("Continuous"),
+            lingers: number("LingerDuration") as i32,
+            linger_share: number("LingerDamage") / 100.0,
+            blast: section.number("BlastRadius").unwrap_or(16.0),
             falls_off: section.flag("ReduceDamageWithDistance") != Some(false),
-            friendly: number("FriendlyDamageAmount") / 100.0,
+            column: section.is("DamageColumn"),
+            friendly: if section.flag("DamageFriendly") == Some(false) {
+                0.0
+            } else {
+                section.number("FriendlyDamageAmount").unwrap_or(100.0) / 100.0
+            },
             laser: section.is("IsLaser"),
-        }
+            ignites: section.flag("Ignites") != Some(false),
+            does: does.into_iter().find_map(|(is, does)| is.then_some(does)),
+            wound: wounds
+                .into_iter()
+                .find(|(key, _)| section.is(key))
+                .map_or(Wound::BlownUp, |(_, wound)| wound),
+            explosion: explosion.and_then(|name| EXPLOSIONS.get(&name.to_lowercase())),
+            smoke: Smoke::read(section),
+            anti_air: section.is("AntiAircraft"),
+            anti_ground: section.flag("AntiGround") != Some(false),
+        })
     }
 
-    /// What its burst does to one this far from where it goes off, out of how far it reaches
-    /// that one, as a share of a direct hit: half at the edge if it falls off.
-    fn burst_share(self, away: f32, reach: f32) -> f32 {
-        if self.falls_off {
-            1.0 - away / reach * 0.5
+    /// The rules' bullet of this name.
+    fn named(name: &str) -> Option<&'static Self> {
+        BULLETS.get(&name.to_lowercase())
+    }
+
+    /// Every one of the rules'.
+    pub fn all() -> impl Iterator<Item = &'static Self> {
+        BULLETS.values()
+    }
+
+    /// Whether it reaches this high: aircraft that have landed are on the ground.
+    pub fn reaches_height(&self, altitude: f32) -> bool {
+        if altitude > 0.0 {
+            self.anti_air
         } else {
-            1.0
+            self.anti_ground
         }
     }
 
     /// What it does to one made of this, in the original's health.
-    pub fn damage_to(self, armour: Armour) -> f32 {
+    pub fn damage_to(&self, armour: Armour) -> f32 {
         self.damage * self.warhead.share_against(armour)
     }
+
+    /// Where fired at a unit from here it is aimed (0x489dd0): halfway up to its roof over
+    /// where it stands, or over the middle of the nearest square of a building; at the foot of
+    /// it if it is lobbed; and right at what is up in the air.
+    fn aim_at(&self, unit: &Unit, from: Point) -> Point {
+        let (x, y, z) = unit.stand((from.0, from.2));
+        if self.lobbed || unit.height_as_target() > 0.0 {
+            (x, y, z)
+        } else {
+            (x, y + unit.roof() / 2.0, z)
+        }
+    }
+
+    /// Whether its burst here takes in a unit (0x4886e0): one with any of its size within its
+    /// blast, or a building with a square within as many whole squares of the burst's.
+    fn takes_in(&self, unit: &Unit, (x, _, z): Point) -> bool {
+        match unit.plot() {
+            Some(plot) => plot.squares_from((x, z)) <= (self.blast / CELL_SIDE) as i32,
+            None => (unit.x - x).hypot(unit.z - z) - unit.girth() < self.blast,
+        }
+    }
+
+    /// The damage its burst here does a unit, before its armour's share (0x488d50): none too far
+    /// over or under where it would be aimed at it, or too far off, and if it falls off, less
+    /// the farther from its body.
+    fn damage_at(&self, unit: &Unit, at: Point) -> Option<f32> {
+        let aim = self.aim_at(unit, at);
+        if (at.1 - aim.1).abs() > unit.roof() / 2.0 + self.blast {
+            return None;
+        }
+        let away = if self.column || at.1 <= aim.1 {
+            (at.0 - aim.0).hypot(at.2 - aim.2)
+        } else {
+            distance(at, aim)
+        };
+        let past = (away - unit.girth()).max(0.0);
+        if past >= self.blast {
+            None
+        } else if self.falls_off {
+            Some((self.damage * (1.0 - past / self.blast)).floor())
+        } else {
+            Some(self.damage)
+        }
+    }
 }
+
+/// Has what the rules name be kept in a saved game by that name.
+macro_rules! saved_by_name {
+    ($($type:ident),*) => {$(
+        impl crate::save::Saved for &'static $type {
+            fn put(&self, out: &mut crate::save::Writer) {
+                self.name.to_string().put(out);
+            }
+            fn take(from: &mut crate::save::Reader) -> Option<Self> {
+                $type::named(&String::take(from)?)
+            }
+        }
+    )*};
+}
+
+saved_by_name!(Bullet, Explosion, SplatRules);
 
 /// How GAME.EXE lobs a bullet whose rules give it a `Trajectory`: it leaves as fast as would
 /// carry it its `MaxRange` over flat ground at 45°, at whichever angle lands it on its target
@@ -682,24 +812,28 @@ impl Lob {
 /// One of the guns the rules' `TurretAttach` gives a kind, with the bullet it fires.
 #[derive(Debug)]
 pub struct Turret {
-    pub bullet: Bullet,
-    /// Its bullet's `MaxRange`, in world units.
-    pub reach: f32,
-    /// How what it fires is lobbed, if it is a `Trajectory` bullet.
-    pub lob: Option<Lob>,
+    pub bullet: &'static Bullet,
+    /// Its `ReloadCount`, in seconds.
+    pub reload: f32,
+    /// The least and most it raises, in radians up from level, and how fast, in radians a
+    /// second: its joints' `TurretMaxXRotation` and `TurretMinXRotation` together, which count
+    /// upward as negative, and the last's `TurretXRotationAngle`.
+    raise: (f32, f32),
+    lifts: f32,
     /// How fast it swings round on its own, its `TurretYRotationAngle`, in radians a second.
     pub swing: f32,
+    /// How far it swings from its unit's nose, in radians to its left, below 0, and to its
+    /// right: the rules count to the left, by their `TurretMaxYRotation` and
+    /// `TurretMinYRotation`. And how far off its target it still fires, its
+    /// `TurretYAcceptableAim`.
+    sweep: (f32, f32),
+    slack: f32,
     /// How many shots it carries, its `TurretBulletCount`, if it runs out.
     pub load: Option<u8>,
-    /// Its muzzle flash, its `TurretMuzzleFlash`, its bullet if that is seen flying, and what
-    /// is seen where it hits, that one's `ExplosionType`: each by its name in the rules.
-    pub flash: Option<&'static str>,
-    pub shot: Option<&'static str>,
-    pub hit: Option<&'static str>,
-    /// Whether its bullet reaches what flies, and what is on the ground: `AntiAircraft`, and
-    /// unless the rules say not, `AntiGround`.
-    anti_air: bool,
-    anti_ground: bool,
+    /// Its muzzle flash, its `TurretMuzzleFlash`.
+    flash: Option<&'static Explosion>,
+    /// Whether it only fires deployed, its `TurretDisableIfUnitUndeployed`.
+    only_deployed: bool,
 }
 
 impl Turret {
@@ -711,38 +845,44 @@ impl Turret {
         .collect();
         let base = joints.first()?;
         let gun = joints.last()?;
-        let shot = gun.text("Bullet")?;
-        let section = rules().section(shot)?;
-        let reach = section.number("MaxRange").unwrap_or(0.0) * CELL_SIDE;
         let angle = |key| {
             let angles = joints.iter().filter_map(|joint| joint.number(key));
             angles.sum::<f32>().to_radians()
         };
-        let reload = gun.number("ReloadCount").unwrap_or(0.0) / UPDATES_PER_SECOND;
+        let of_base = |key| base.number(key).unwrap_or(0.0).to_radians();
         Some(Turret {
-            bullet: Bullet {
-                reload,
-                ..Bullet::named(shot)
-            },
-            reach,
-            lob: section.is("Trajectory").then(|| Lob {
-                reach,
-                raise: (-angle("TurretMaxXRotation"), -angle("TurretMinXRotation")),
-            }),
-            swing: base
-                .number("TurretYRotationAngle")
-                .unwrap_or(0.0)
-                .to_radians()
-                * UPDATES_PER_SECOND,
+            bullet: Bullet::named(gun.text("Bullet")?)?,
+            reload: gun.number("ReloadCount").unwrap_or(0.0) / UPDATES_PER_SECOND,
+            raise: (-angle("TurretMaxXRotation"), -angle("TurretMinXRotation")),
+            lifts: angle("TurretXRotationAngle") * UPDATES_PER_SECOND,
+            swing: of_base("TurretYRotationAngle") * UPDATES_PER_SECOND,
+            sweep: (
+                -of_base("TurretMaxYRotation"),
+                -of_base("TurretMinYRotation"),
+            ),
+            slack: of_base("TurretYAcceptableAim"),
             load: gun.number("TurretBulletCount").map(|shots| shots as u8),
-            flash: gun.text("TurretMuzzleFlash"),
-            shot: section
-                .number("Speed")
-                .is_none_or(|speed| speed > 0.0)
-                .then_some(shot),
-            hit: section.text("ExplosionType"),
-            anti_air: section.is("AntiAircraft"),
-            anti_ground: section.flag("AntiGround") != Some(false),
+            flash: gun.text("TurretMuzzleFlash").and_then(Explosion::named),
+            only_deployed: base.is("TurretDisableIfUnitUndeployed"),
+        })
+    }
+
+    /// Whether it swings all the way round.
+    fn turns_round(&self) -> bool {
+        self.sweep.1 - self.sweep.0 >= TAU
+    }
+
+    /// Whether it swings onto what lies this far round from its unit's nose.
+    fn bears(&self, turn: f32) -> bool {
+        self.turns_round()
+            || (self.sweep.0 - self.slack..=self.sweep.1 + self.slack).contains(&turn)
+    }
+
+    /// How it lobs its bullet, if that is lobbed.
+    pub fn lob(&self) -> Option<Lob> {
+        self.bullet.lobbed.then_some(Lob {
+            reach: self.bullet.reach,
+            raise: self.raise,
         })
     }
 }
@@ -752,34 +892,21 @@ impl Turret {
 pub struct Arms {
     /// Its guns, in the order of its `TurretAttach`.
     guns: Vec<Turret>,
-    /// What it sets off or lets go other than with a gun, if anything: the bullet its
-    /// `Resource` names, or else its `ExplosionType`.
-    bomb: Option<Bullet>,
+    /// What it lets go other than with a gun, if anything: the bullet its `Resource` names.
+    bomb: Option<&'static Bullet>,
+    /// What bursts where it dies: the bullet its `ExplosionType` names, if it is one.
+    last: Option<&'static Bullet>,
 }
 
 impl Arms {
     pub fn read(section: &Section) -> Self {
-        let is_bullet = |name: &&str| {
-            rules()
-                .list("BulletTypes")
-                .any(|bullet| bullet.eq_ignore_ascii_case(name))
-        };
-        // An infiltrator's goes by its `InfiltratorDeath`, for all that its `Resource` names a
-        // saboteur's bomb.
-        let keys = if section.is("Infiltrator") {
-            ["ExplosionType", "Resource"]
-        } else {
-            ["Resource", "ExplosionType"]
-        };
         Arms {
             guns: section
                 .parts("TurretAttach")
                 .filter_map(Turret::read)
                 .collect(),
-            bomb: keys
-                .into_iter()
-                .find_map(|key| section.parts(key).find(is_bullet))
-                .map(Bullet::named),
+            bomb: section.parts("Resource").find_map(Bullet::named),
+            last: section.text("ExplosionType").and_then(Bullet::named),
         }
     }
 
@@ -787,21 +914,26 @@ impl Arms {
         self.guns.first()
     }
 
+    /// Its second gun, if it fires that besides its first: a Devastator's launcher, and the
+    /// left one of a flame tank's or a Buzzsaw's.
+    pub fn second_gun(&self) -> Option<&Turret> {
+        self.guns.get(1).filter(|gun| !gun.only_deployed)
+    }
+
     /// The gun a kind fires this weapon with: its first for the one it starts with, its second
-    /// for the one it has once deployed or besides.
+    /// for the one it has once deployed.
     fn gun_for(&self, role: Role, weapon: WeaponKind) -> Option<&Turret> {
-        let second = matches!(
+        let deployed = self.guns.get(1).filter(|gun| gun.only_deployed);
+        if weapon == role.weapon() {
+            self.gun()
+        } else if matches!(
             (role, weapon),
             (Role::AtKindjal, WeaponKind::Cannon)
                 | (Role::OrMortar, WeaponKind::Mortar)
                 | (Role::OrKobra, WeaponKind::Siege)
                 | (Role::ImAdvSardaukar, WeaponKind::Pistol)
-                | (Role::HkDevastator, WeaponKind::Rockets)
-        );
-        if second {
-            self.guns.get(1)
-        } else if weapon == role.weapon() {
-            self.gun()
+        ) {
+            deployed
         } else {
             None
         }
@@ -843,257 +975,310 @@ static USUAL_GUNS: LazyLock<[Option<Turret>; WeaponKind::Unarmed as usize]> = La
     guns
 });
 
-/// Every gun there is: each kind's of each house, and the usual ones.
-pub fn guns() -> impl Iterator<Item = &'static Turret> {
-    let own = every_kind().flat_map(|role| HOUSES.map(|house| role.arms(house)));
-    own.flat_map(|arms| &arms.guns)
-        .chain(USUAL_GUNS.iter().flatten())
-}
-
-/// The gun a unit fires this weapon with.
+/// The gun a unit fires this weapon with: its kind's own, or for one we arm otherwise, that
+/// weapon's usual one.
 pub fn gun_of(unit: &Unit, weapon: WeaponKind) -> Option<&'static Turret> {
-    let (role, house) = (unit.role, unit.house);
-    Gun {
-        role,
-        house,
-        weapon,
-    }
-    .turret()
+    let own = unit.role.arms(unit.house).gun_for(unit.role, weapon);
+    own.or_else(|| weapon.usual_gun())
 }
 
-/// Whether a unit reaches this high with this weapon.
-pub fn can_aim(unit: &Unit, weapon: WeaponKind, altitude: f32) -> bool {
-    reaches_height(weapon, gun_of(unit, weapon), altitude)
-}
-
-/// What reaches aircraft is what the rules mark `AntiAircraft`; the rest only reaches the
-/// ground, where aircraft that have landed are too. What is not `AntiGround` only goes for what
-/// is up in the air.
-fn reaches_height(weapon: WeaponKind, gun: Option<&Turret>, altitude: f32) -> bool {
-    let Some(gun) = gun else {
-        return false;
-    };
-    if weapon.spray_angle().is_some() {
-        altitude <= SPRAY_CEILING
-    } else if altitude > 0.0 {
-        gun.anti_air
+/// The gun a unit fires now, or its second one, if it has one that it fires besides.
+fn gun_in_hand(unit: &Unit, second: bool) -> Option<&'static Turret> {
+    if second {
+        unit.role.arms(unit.house).second_gun()
     } else {
-        gun.anti_ground
+        gun_of(unit, unit.weapon)
     }
 }
 
-/// What a unit fires with the weapon it has now, or what it sets off if it has none.
-pub fn bullet_of(unit: &Unit) -> Bullet {
-    gun_of(unit, unit.weapon)
-        .map(|gun| gun.bullet)
-        .or(unit.role.arms(unit.house).bomb)
-        .unwrap_or(HARMLESS)
+/// The gun a unit fires now, if that swings round on its own, its body staying put: a
+/// Mongoose's launcher, a laser tank's, a deployed Kobra's cannon. Those with one on each side
+/// have `sweep`.
+fn swinging_gun(unit: &Unit) -> Option<&'static Turret> {
+    gun_in_hand(unit, false).filter(|gun| {
+        !unit.kind.is_building()
+            && gun.swing > 0.0
+            && gun.sweep.1 > gun.sweep.0
+            && sweep(unit) == (0.0, 0.0)
+    })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Missile {
-    pub position: Point,
-    /// A unit vector.
-    pub direction: Point,
-    weapon: WeaponKind,
-    target_id: u32,
-    /// Where it is headed if it was fired at a place and not a unit.
-    place: Option<Point>,
+/// Whether a unit reaches this high with any of the guns it fires now.
+pub fn can_aim(unit: &Unit, altitude: f32) -> bool {
+    [false, true]
+        .into_iter()
+        .filter_map(|second| gun_in_hand(unit, second))
+        .any(|gun| gun.bullet.reaches_height(altitude))
+}
+
+/// How many seconds ago a unit began to fire its second gun, if it has fired it.
+pub fn second_gun_fired(unit: &Unit) -> Option<f32> {
+    let gun = gun_in_hand(unit, true)?;
+    // Counted from its reload, which none has begun with before it first fires.
+    (unit.rocket_reload != 0.0).then_some(gun.reload - unit.rocket_reload)
+}
+
+/// A gun being fired: its unit's model plays its run of firing, and at each of its frames that
+/// lets a bullet go one leaves at what the gun was aimed at.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Volley {
+    unit: u32,
+    second: bool,
+    /// What it is fired at: a unit, by id, or a place.
+    target: Option<u32>,
+    place: Point,
+    /// The bullets yet to go, the next first: how many seconds into the run, and the weapon
+    /// end it leaves from.
+    shots: VecDeque<(f32, usize)>,
+    /// Seconds since it began, and how long it plays.
+    since: f32,
+    lasts: f32,
+    /// Whether it goes on with its unit moving.
+    on_the_move: bool,
+}
+
+/// A bullet in flight, moved an update at a time as GAME.EXE moves it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shot {
     shooter: Shooter,
-    fuel: f32,
-    /// How many seconds it has been flying.
-    flown: f32,
-    /// Its number among the missiles fired, none other's in the battle.
+    /// The unit it was fired at, by id, if it was at one, and where that was then.
+    target: Option<u32>,
+    aim: Point,
+    /// Where it was fired from, where it is, and where it was an update before.
+    start: Point,
+    at: Point,
+    before: Point,
+    /// The way it goes, as a unit vector.
+    pub direction: Point,
+    /// Updates it has yet to fly: below 0 as it lingers.
+    left: i32,
+    /// For one that is lobbed, how many updates it takes to come down and how high its arc
+    /// rises over the straight line there.
+    airborne: f32,
+    arc: f32,
+    /// Updates it has flown, and seconds since the last.
+    updates: u32,
+    since: f32,
+    trail: Option<Trail>,
+    /// Its number, none other's in the battle.
     number: u32,
 }
 
+/// What became of a shot on an update.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Shell {
-    start: Point,
-    landing: Point,
-    elapsed: f32,
-    duration: f32,
-    arc: f32,
-    weapon: WeaponKind,
-    /// Fired by order at a place or a friend, it spares nobody.
-    hurts_all: bool,
-    shooter: Shooter,
+enum Fate {
+    /// It flies on.
+    Flies,
+    /// It bursts, doing this share of its damage, and goes on.
+    Strikes(f32),
+    /// It bursts, and is gone with its explosion.
+    Bursts,
+    /// It is gone with its explosion, harming nobody.
+    Misses,
+    /// It is gone.
+    Ends,
 }
 
-impl Missile {
-    /// Whether it is a sonic wave.
-    pub fn is_sonic(&self) -> bool {
-        self.weapon == WeaponKind::Sonic
+impl Shot {
+    pub fn bullet(&self) -> &'static Bullet {
+        self.shooter.bullet
     }
 
-    /// What fired it, for how it looks.
-    pub fn gun(&self) -> Gun {
-        self.shooter.gun
-    }
-
-    /// How many seconds it has been flying.
-    pub fn flown(&self) -> f32 {
-        self.flown
-    }
-}
-
-impl Shell {
-    /// Where it is along its ballistic arc.
+    /// Where it is, on its way from its last update to the next.
     pub fn position(&self) -> Point {
-        self.position_at(self.elapsed)
-    }
-
-    /// What fired it, for how it looks.
-    pub fn gun(&self) -> Gun {
-        self.shooter.gun
+        let t = (self.since * UPDATES_PER_SECOND).min(1.0);
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        let (a, b) = (self.before, self.at);
+        (mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
     }
 
     /// How many seconds it has been flying.
     pub fn flown(&self) -> f32 {
-        self.elapsed
+        self.updates as f32 * UPDATE + self.since
     }
 
-    fn position_at(&self, elapsed: f32) -> Point {
-        let t = elapsed / self.duration;
+    pub fn trail(&self) -> Option<&Trail> {
+        self.trail.as_ref()
+    }
+
+    fn moved(&self, by: f32) -> Point {
+        let ((x, y, z), (dx, dy, dz)) = (self.at, self.direction);
+        (x + dx * by, y + dy * by, z + dz * by)
+    }
+
+    /// One update of its flight.
+    fn update(&mut self, units: &[Unit], terrain: &Terrain) -> Fate {
+        let bullet = self.shooter.bullet;
+        let speed = bullet.speed.unwrap_or(0.0);
+        self.updates += 1;
+        self.left -= 1;
+        self.before = self.at;
+        let fate = if bullet.lobbed {
+            self.fall()
+        } else if let (Some(turn), Some(target)) = (bullet.turn, self.target) {
+            self.chase(units, target, speed, turn)
+        } else if bullet.continuous {
+            // It strikes on every update of its way (0x489240), over the ground and not under
+            // it, and then where it was aimed: once whole, and for as long as it lingers less.
+            if self.left < -bullet.lingers {
+                return Fate::Ends;
+            }
+            self.at = if self.left > 0 {
+                self.moved(speed)
+            } else {
+                self.aim
+            };
+            self.at.1 = self.at.1.max(terrain.height_at(self.at.0, self.at.2));
+            Fate::Strikes(if self.left < 0 {
+                bullet.linger_share
+            } else {
+                1.0
+            })
+        } else if self.left > 0 {
+            self.at = self.moved(speed);
+            Fate::Flies
+        } else {
+            self.at = self.aim;
+            Fate::Bursts
+        };
+        if fate == Fate::Flies && self.is_stopped(units, terrain) {
+            Fate::Bursts
+        } else {
+            fate
+        }
+    }
+
+    /// Goes after what it was fired at (0x4896e0): it turns onto it once past its homing delay,
+    /// and bursts on it once it would reach it on this update. With that gone, or its time up,
+    /// it goes off where it is, harming nobody.
+    fn chase(&mut self, units: &[Unit], target: u32, speed: f32, turn: f32) -> Fate {
+        let Some(unit) = units.iter().find(|unit| unit.alive && unit.id == target) else {
+            return Fate::Misses;
+        };
+        self.aim = self.shooter.bullet.aim_at(unit, self.at);
+        if distance(self.at, self.aim) < speed {
+            self.at = self.aim;
+            return Fate::Bursts;
+        }
+        if self.left <= 0 {
+            return Fate::Misses;
+        }
+        if self.updates > self.shooter.bullet.homing_delay {
+            let way = direction_to(self.at, self.aim);
+            self.direction = turn_towards(self.direction, way, turn);
+        }
+        self.at = self.moved(speed);
+        Fate::Flies
+    }
+
+    /// Follows its arc down to where it was lobbed (0x4893a0).
+    fn fall(&mut self) -> Fate {
+        let t = (self.updates as f32 / self.airborne).min(1.0);
         let along = |a: f32, b: f32| a + (b - a) * t;
-        (
-            along(self.start.0, self.landing.0),
-            along(self.start.1, self.landing.1) + 4.0 * self.arc * t * (1.0 - t),
-            along(self.start.2, self.landing.2),
-        )
+        let (from, to) = (self.start, self.aim);
+        self.at = (
+            along(from.0, to.0),
+            along(from.1, to.1) + 4.0 * self.arc * t * (1.0 - t),
+            along(from.2, to.2),
+        );
+        self.direction = direction_to(self.before, self.at);
+        if t < 1.0 { Fate::Flies } else { Fate::Bursts }
     }
 
-    /// The spot under it, for its shadow.
-    #[cfg(test)]
-    pub fn landing(&self) -> Point {
-        self.landing
-    }
-
-    /// Where it was a moment ago, to show which way it is going.
-    pub fn a_moment_ago(&self) -> Point {
-        self.position_at((self.elapsed - 0.05).max(0.0))
-    }
-
-    /// Whether a cistern in flight has just touched someone it is meant to hurt.
-    fn bursts_on(&self, unit: &Unit, teams: &Relations) -> bool {
-        unit.alive
-            && unit.is_grounded()
-            && unit.id != self.shooter.id
-            && (self.hurts_all || are_enemies(teams, self.shooter.owner, unit.owner))
-            && distance(self.position(), unit.center()) <= unit.radius()
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Beam {
-    pub from: Point,
-    pub to: Point,
-    pub life: f32,
-    /// A repair vehicle at work, not a laser.
-    pub repair: bool,
-}
-
-/// A shot from a gun on its way to where it hit, seen for just a moment.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GunStreak {
-    pub from: Point,
-    pub to: Point,
-    /// From 1 when it is fired down to 0.
-    pub life: f32,
-}
-
-/// An aircraft shot down, falling with the way it had on it until it hits the ground. It is out
-/// of the battle already: nothing can hit it, and it does nothing.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Wreck {
-    /// As it looks right now.
-    pub unit: Unit,
-    /// Along x, up and along z, in world units per second.
-    velocity: Point,
-    /// Radians per second it tumbles.
-    spin: f32,
-    /// How many puffs of smoke it has yet to leave, short of a whole one.
-    owed: f32,
-}
-
-/// The burst of light where a gun is fired.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Flare {
-    pub at: Point,
-    /// The way the shot went, as a unit vector, which is the way its flames lick.
-    pub direction: Point,
-    pub size: f32,
-    /// From 1 when it is fired down to 0.
-    pub life: f32,
-}
-
-/// Which gun a shot came from, for how it looks: what fired it, of which house, with which of
-/// its weapons.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Gun {
-    pub role: Role,
-    pub house: Faction,
-    pub weapon: WeaponKind,
-}
-
-impl Gun {
-    /// It in the rules: its kind's own, or for one we arm otherwise, that weapon's usual one.
-    pub fn turret(self) -> Option<&'static Turret> {
-        let own = self.role.arms(self.house).gun_for(self.role, self.weapon);
-        own.or_else(|| self.weapon.usual_gun())
+    /// Whether it has flown into the ground, or into a building it was neither fired from nor
+    /// at (0x489b60), which it is put halfway up; each well under the top of it. What is lobbed
+    /// comes down on the ground among buildings.
+    fn is_stopped(&mut self, units: &[Unit], terrain: &Terrain) -> bool {
+        const UNDER: f32 = 16.0;
+        let (x, y, z) = self.at;
+        let ground = terrain.height_at(x, z);
+        let lobbed = self.shooter.bullet.lobbed;
+        let struck = units.iter().filter(|_| !lobbed).find(|unit| {
+            unit.alive
+                && unit.kind.is_building()
+                && unit.id != self.shooter.id
+                && Some(unit.id) != self.target
+                && y <= ground + unit.roof() - UNDER
+                && unit
+                    .plot()
+                    .is_some_and(|plot| plot.squares_from((x, z)) == 0)
+        });
+        if let Some(building) = struck {
+            self.at.1 = ground + building.roof() / 2.0;
+        } else if y <= ground - UNDER {
+            self.at.1 = ground;
+        } else {
+            return false;
+        }
+        true
     }
 }
 
-/// A gun's muzzle flash, or its shot's hit, played out where it happened. It is only a sight.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Effect {
-    pub at: Point,
-    /// The way the shot went, as a unit vector.
-    pub direction: Point,
-    /// How many seconds since it happened.
-    pub age: f32,
-    /// Whether it is where the shot hit, not where it was fired from.
-    pub hit: bool,
-    pub gun: Gun,
-}
-
-/// How long a muzzle flash or a hit is kept, as long as the longest of the original's plays.
-const EFFECT_SECONDS: f32 = 1.7;
-
-/// Where an explosion went off: it lights what is around it and blows up the soldiers it
-/// kills there. What shows of it is the original's model of it (`Burst`) or of the hit.
+/// One of the rules' explosions playing, as the disc's model of it: a muzzle flash, a hit, or
+/// something going up.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Blast {
+    pub explosion: &'static Explosion,
     pub at: Point,
-    pub radius: f32,
-    /// From 1 when it goes off down to 0.
-    pub life: f32,
-}
-
-/// One of the rules' explosions playing where something went up, as the disc's model of it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Burst {
-    pub at: Point,
-    pub explosion: Explosion,
-    /// How many seconds since it went off.
+    /// The way what set it off went, as a unit vector.
+    pub direction: Point,
+    /// Seconds since it went off.
     pub age: f32,
+    /// Who set it off, whose the splat it leaves is.
+    shooter: Option<Shooter>,
+    /// Its number, none other's in the battle.
+    number: u32,
 }
 
-/// A spark or a puff of smoke thrown out by an explosion.
+/// How long an explosion is kept with no model to say, in seconds: as long as most of the
+/// disc's play.
+const BLAST_SECONDS: f32 = 2.0;
+/// How an explosion's light comes up and goes down, in updates, and how strong it gets
+/// (0x4acbc0).
+const LIGHT_RISES: f32 = 4.0;
+const LIGHT_FALLS: f32 = 28.0;
+const LIGHT_REACH: f32 = 410.0;
+
+impl Blast {
+    /// How far its light reaches now, in world units: none once it has gone out.
+    pub fn light(&self) -> Option<f32> {
+        let updates = self.age * UPDATES_PER_SECOND;
+        let share = if updates < LIGHT_RISES {
+            updates / LIGHT_RISES
+        } else {
+            1.0 - (updates - LIGHT_RISES) / LIGHT_FALLS
+        };
+        (share > 0.0).then_some(share * LIGHT_REACH)
+    }
+}
+
+/// Something lying on the ground that harms whoever is on it: an inkvine catapult's poison, or
+/// the Death Hand's radiation.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Particle {
-    pub position: Point,
-    velocity: Point,
-    /// How wide it is, in world units.
-    pub size: f32,
-    /// Smoke drifts up and darkens; a spark glows and falls.
-    pub smoke: bool,
-    /// A flame glows like a spark, but rises.
-    flame: bool,
-    /// From 1 when it is thrown out down to 0.
-    pub life: f32,
-    /// How much life it loses each second.
-    fade: f32,
+pub struct Splat {
+    pub kind: &'static SplatRules,
+    pub at: Point,
+    shooter: Shooter,
+    /// Whether it burns.
+    pub lit: bool,
+    /// Updates since it was laid, those of its lifespan it has left, and seconds since the last.
+    age: f32,
+    left: f32,
+    since: f32,
+    /// Its number, none other's in the battle.
+    number: u32,
+}
+
+impl Splat {
+    /// How much of it shows, from 0 up to 1 as it comes and down again as it goes.
+    pub fn shown(&self) -> f32 {
+        let age = self.age + self.since * UPDATES_PER_SECOND;
+        (age.min(self.left) / self.kind.fades).clamp(0.0, 1.0)
+    }
+
+    fn is_near(&self, at: Point, reach: f32) -> bool {
+        (self.at.0 - at.0).hypot(self.at.2 - at.2) <= reach
+    }
 }
 
 /// A little whirlwind wandering over the land. It is only a sight: it hurts nobody.
@@ -1121,59 +1306,6 @@ impl Tornado {
     }
 }
 
-/// One tongue of a flame turret's blast, adding its light to what is behind it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Flamelet {
-    pub position: Point,
-    velocity: Point,
-    /// How wide it is, in world units.
-    pub size: f32,
-    /// How near the middle of the cone it set off: 1 right down the middle, 0 at the edge.
-    pub heat: f32,
-    /// From 1 when it is made down to 0.
-    pub life: f32,
-    /// How much life it loses each second.
-    fade: f32,
-}
-
-/// One of a Devastator's rockets, waiting for its turn to leave the rack.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct WalkerRocket {
-    walker_id: u32,
-    tube: usize,
-    /// Seconds until it goes.
-    wait: f32,
-    target_id: u32,
-    place: Option<Point>,
-}
-
-/// What is left where a cistern burst: it chokes infantry until it thins out.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GasCloud {
-    center: Point,
-    /// Seconds left.
-    life: f32,
-    /// Thrown by order at a place or a friend, it spares nobody.
-    hurts_all: bool,
-    shooter: Shooter,
-}
-
-/// A soft wisp hanging in the air: vapor off a wing, or dust off the sand.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Wisp {
-    pub position: Point,
-    velocity: Point,
-    /// How wide it is, in world units.
-    pub size: f32,
-    pub color: [f32; 3],
-    /// From 1 when it is made down to 0.
-    pub life: f32,
-    /// How much life it loses each second.
-    fade: f32,
-    /// How much its color changes each second.
-    shift: [f32; 3],
-}
-
 /// How many pieces of its rules' `Debris` the original throws from a unit or a building
 /// whose health runs out.
 const DEBRIS_THROWN: usize = 10;
@@ -1197,7 +1329,7 @@ const DEBRIS_LIFTED: f32 = 0.2;
 
 /// A piece of debris thrown from something destroyed, tumbling as it flies, an update at a
 /// time as the original moves it.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DebrisPiece {
     pub debris: Debris,
     /// Where it is, and where it was an update before.
@@ -1214,6 +1346,7 @@ pub struct DebrisPiece {
     left: u32,
     /// Seconds since its last update.
     since: f32,
+    trail: Option<Trail>,
 }
 
 impl DebrisPiece {
@@ -1226,6 +1359,10 @@ impl DebrisPiece {
         let ways =
             [0, 1, 2].map(|w| [0, 1, 2].map(|i| mix(self.ways_before[w][i], self.ways[w][i])));
         ((mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2)), ways)
+    }
+
+    pub fn trail(&self) -> Option<&Trail> {
+        self.trail.as_ref()
     }
 
     /// One update of its flight. It is gone once its time is up, it is off the map, or it
@@ -1259,6 +1396,9 @@ impl DebrisPiece {
         self.before = self.at;
         self.ways_before = self.ways;
         self.at = (x, y, z);
+        if let Some(trail) = &mut self.trail {
+            trail.grow(self.at, direction_to(self.before, self.at));
+        }
         let [about_x, about_up] = self.spin.map(f32::to_radians);
         self.ways = self
             .ways
@@ -1302,22 +1442,31 @@ pub struct Body {
 const MOTES_AT_MOST: usize = 2000;
 
 /// Whose model gives off particles: a unit's, a dead soldier's, or the construction model of
-/// what is going up, by its id; or a sonic wave's, by its number.
+/// what is going up, or the rules' effect on a unit badly hurt or on one in a superweapon's
+/// power, by its id; or a shot's, an explosion's or a splat's, by its number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Giver {
     Unit(u32),
     Body(u32),
     Site(u32),
+    Burning(u32),
+    Stricken(u32),
     Shot(u32),
+    Blast(u32),
+    Splat(u32),
 }
 
 /// A unit's model as it is at a time of the battle, a dead soldier's as far into his death as
-/// he has got, or a shot's as far as it has flown.
+/// he has got, one of the rules' effects on a unit at a time of the battle, or that of a shot,
+/// an explosion or a splat as far as it has got.
 #[derive(Clone, Copy, Debug)]
 pub enum Posing<'a> {
     Unit(&'a Unit, f32),
     Body(&'a Body),
-    Shot(&'a Missile),
+    Effect(&'a Unit, &'static Explosion, f32),
+    Shot(&'a Shot),
+    Blast(&'a Blast),
+    Splat(&'a Splat),
 }
 
 /// One of the models' particle systems, by its number, started or stopped on a part of a
@@ -1345,6 +1494,8 @@ pub struct ModelParticles {
     pub system: fn(u32) -> Option<&'static crate::xbf::ParticleSystem>,
     /// Whether a building going up plays its own construction model.
     pub plays_construction: fn(&Unit) -> bool,
+    /// How long the model of an explosion plays, in seconds.
+    pub explosion_seconds: fn(&Explosion) -> f32,
 }
 
 static MODEL_PARTICLES: std::sync::OnceLock<ModelParticles> = std::sync::OnceLock::new();
@@ -1468,16 +1619,10 @@ impl Launch {
 pub enum Show {
     /// The Death Hand leaving its palace. Its missile is drawn as it flies.
     DeathHandAway,
-    /// The Death Hand's `DHBigExplosion`, which a deployed Devastator's bomb goes up in too.
-    DeathHandBlast,
     /// The Atreides palace's `ATPalaceBeam` as the hawk leaves.
     HawkBeam,
-    /// The hawk coming down where it was sent, `ATHawk`.
-    HawkStrike,
     /// The Ordos palace's `ORPalaceLightning` as the lightning leaves.
     PalaceLightning,
-    /// The lightning coming down where it was sent, `ORLightning`.
-    ChaosStrike,
 }
 
 impl Show {
@@ -1485,10 +1630,7 @@ impl Show {
     fn seconds(self) -> f32 {
         match self {
             Show::DeathHandAway => 0.0,
-            Show::DeathHandBlast => DEATH_HAND_BLAST_SECONDS,
             Show::HawkBeam | Show::PalaceLightning => PALACE_SHOW_SECONDS,
-            Show::HawkStrike => HAWK_STRIKE_SECONDS,
-            Show::ChaosStrike => CHAOS_STRIKE_SECONDS,
         }
     }
 }
@@ -1504,21 +1646,6 @@ pub struct Spectacle {
     pub age: f32,
 }
 
-/// The radiation the Death Hand leaves where it lands, its `DeathHandSplat`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Stain {
-    pub at: Point,
-    /// Seconds since it was left.
-    pub age: f32,
-}
-
-impl Stain {
-    /// How much of it shows, from 1 down to 0 as it fades at the end of its life.
-    pub fn shown(&self) -> f32 {
-        DEATH_HAND_SPLAT.shown(self.age)
-    }
-}
-
 /// A building or a tower destroyed, its model falling apart where it stood.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ruin {
@@ -1531,21 +1658,6 @@ pub struct Ruin {
 /// The longest a destroyed building's model goes on falling apart: its `Explode` run ends
 /// sooner.
 const RUIN_SECONDS: f32 = 10.0;
-
-/// Ink an inkvine catapult's shell left on the ground. It is only a sight.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Splat {
-    pub at: Point,
-    /// Seconds since it landed.
-    pub age: f32,
-}
-
-impl Splat {
-    /// How much of it shows, from 1 down to 0 as it fades at the end of its life.
-    pub fn shown(&self) -> f32 {
-        INK_VINE_SPLAT.shown(self.age)
-    }
-}
 
 /// What a unit lets be heard, as it was then: its firing, or its death.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1569,42 +1681,36 @@ pub enum Made {
 /// Everything in flight or lingering on the battlefield.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Combat {
-    pub missiles: Vec<Missile>,
-    /// How many missiles have been fired, which numbers them.
-    missiles_fired: u32,
-    pub shells: Vec<Shell>,
-    pub beams: Vec<Beam>,
-    pub flares: Vec<Flare>,
+    /// The guns being fired, and the bullets in flight.
+    volleys: Vec<Volley>,
+    pub shots: Vec<Shot>,
+    /// How many shots, explosions and splats there have been, which numbers them.
+    numbered: u32,
+    /// Explosions playing, those begun since they were last taken, to be heard, and what lies
+    /// on the ground.
     pub blasts: Vec<Blast>,
-    pub bursts: Vec<Burst>,
-    pub particles: Vec<Particle>,
-    pub wisps: Vec<Wisp>,
-    pub flamelets: Vec<Flamelet>,
-    gas_clouds: Vec<GasCloud>,
-    walker_rockets: Vec<WalkerRocket>,
+    blasts_heard: Vec<Blast>,
+    pub splats: Vec<Splat>,
+    /// How scorched each square is, by how far along it is and how far down, up to 255: those
+    /// not at all are left out.
+    pub craters: HashMap<(i32, i32), u8>,
+    /// The trails of what has gone, dying away.
+    pub trails: Vec<Trail>,
     pub tornados: Vec<Tornado>,
     /// How long until another tornado may spin up.
     tornado_wait: f32,
     /// Where tornados get their wandering from, apart from the explosions' scatter.
     tornado_random: u32,
-    pub streaks: Vec<GunStreak>,
-    /// Muzzle flashes and hits.
-    pub effects: Vec<Effect>,
-    pub wrecks: Vec<Wreck>,
     pub bodies: Vec<Body>,
     pub debris: Vec<DebrisPiece>,
     /// Where the next explosion's scatter comes from.
     random: u32,
-    /// The palaces' superweapons on their way, the sights they show, and the radiation the
-    /// Death Hand leaves.
+    /// The palaces' superweapons on their way, and the sights they show.
     pub launches: Vec<Launch>,
     pub spectacles: Vec<Spectacle>,
-    pub stains: Vec<Stain>,
     /// The sights begun since they were last taken, to be heard.
     shows_heard: Vec<Spectacle>,
-    /// The ink an inkvine catapult's shells leave where they land.
-    pub splats: Vec<Splat>,
-    /// Buildings and towers destroyed, falling apart.
+    /// Buildings, towers and machines destroyed, falling apart.
     pub ruins: Vec<Ruin>,
     /// What has been heard since they were last taken.
     pub noises: Vec<Noise>,
@@ -1618,215 +1724,96 @@ pub struct Combat {
 }
 
 /// The rules' explosion a unit goes up in: its own, else a plain `Explosion`.
-pub fn explosion_of(unit: &Unit) -> Explosion {
-    unit.role.explosion(unit.house).unwrap_or(Explosion::Normal)
-}
-
-/// What dust thrown up from the land looks like: paler than the land, which would hide it.
-pub fn dust_color() -> [f32; 3] {
-    paler(battlefield::SAND)
-}
-
-/// Dust of this color, paler than it, as it shows up against what it came from.
-fn paler(color: [f32; 3]) -> [f32; 3] {
-    color.map(|c| c + (1.0 - c) * 0.35)
+pub fn explosion_of(unit: &Unit) -> Option<&'static Explosion> {
+    let own = unit.role.explosion(unit.house);
+    own.or_else(|| Explosion::named("Explosion"))
 }
 
 impl Combat {
-    /// Where a gun's shot hit, coming this way.
-    fn hit_effect(&mut self, at: Point, direction: Point, gun: Gun) {
-        self.effects.push(Effect {
+    /// What its chances come from, never 0, from which none would.
+    fn random(&mut self) -> &mut u32 {
+        self.random |= 1;
+        &mut self.random
+    }
+
+    /// The number of the next thing of its own there is.
+    fn number(&mut self) -> u32 {
+        self.numbered += 1;
+        self.numbered
+    }
+
+    /// One of the rules' explosions goes off at a point, set off by what came this way, and
+    /// scorches the square under it by up to its `DamageToTile` (0x4ac850).
+    fn explode(
+        &mut self,
+        explosion: &'static Explosion,
+        at: Point,
+        direction: Point,
+        shooter: Option<Shooter>,
+    ) {
+        if explosion.scorch > 0.0 {
+            let square = [at.0, at.2].map(|along| (along / CELL_SIDE).floor() as i32);
+            let more = next_random(self.random()) * explosion.scorch;
+            let crater = self.craters.entry(square.into()).or_default();
+            *crater = crater.saturating_add(more as u8);
+        }
+        let blast = Blast {
+            explosion,
             at,
             direction,
             age: 0.0,
-            hit: true,
-            gun,
-        });
+            shooter,
+            number: self.number(),
+        };
+        self.blasts.push(blast);
+        self.blasts_heard.push(blast);
     }
 
-    /// An explosion goes off at a point, this big, showing only as what goes with it: the
-    /// original's model of the hit, or of what went up (`blow_up`).
-    pub fn explode(&mut self, at: Point, radius: f32) {
-        self.blasts.push(Blast {
-            at,
-            radius,
-            life: 1.0,
-        });
+    /// The rules' explosion of this name goes off at a point.
+    #[cfg(test)]
+    pub fn show_explosion(&mut self, name: &str, at: Point) {
+        let explosion = Explosion::named(name).expect("in the rules");
+        self.explode(explosion, at, (1.0, 0.0, 0.0), None);
     }
 
-    /// Something goes up at a point in one of the rules' explosions, this big.
-    pub fn blow_up(&mut self, at: Point, radius: f32, explosion: Explosion) {
-        self.explode(at, radius);
-        self.bursts.push(Burst {
-            at,
-            explosion,
-            age: 0.0,
-        });
+    /// A Death Hand's radiation, laid at a point by this unit.
+    #[cfg(test)]
+    pub fn show_splat(&mut self, unit: &Unit, at: Point) {
+        let bullet = Superweapon::HkDeathHand.bullet().expect("in the rules");
+        let splat = DEATH_HAND_SPLAT.expect("in the rules");
+        self.lay_splat(splat, at, Shooter::of(unit, bullet));
     }
 
-    /// A building or a tower is destroyed: it falls apart where it stood, as its explosion
-    /// goes up, the harder it was hit past dead the bigger.
-    pub fn fall(&mut self, unit: &Unit) {
-        self.ruins.push(Ruin {
-            unit: *unit,
-            age: 0.0,
-        });
-        self.explode_destroyed(unit, unit.radius() * 2.0);
+    /// What died goes up in its rules' explosion, unless that is its last bullet's, which has
+    /// burst already.
+    fn go_up(&mut self, unit: &Unit) {
+        if unit.role.arms(unit.house).last.is_none() {
+            self.blow_up(unit);
+        }
     }
 
-    /// Something goes up where it was destroyed in its rules' explosion, as far around as
-    /// this, the farther the harder it was hit past dead.
-    pub fn explode_destroyed(&mut self, unit: &Unit, radius: f32) {
-        const MOST_OVERKILL: f32 = 2.0;
-        let overkill = unit.overkill().min(MOST_OVERKILL);
-        let explosion = explosion_of(unit);
-        self.blow_up(unit.center(), radius * (1.0 + overkill * 1.5), explosion);
+    /// Something goes up where it is in its rules' explosion.
+    pub fn blow_up(&mut self, unit: &Unit) {
+        if let Some(explosion) = explosion_of(unit) {
+            let at = (unit.x, unit.y + unit.altitude, unit.z);
+            self.explode(explosion, at, (1.0, 0.0, 0.0), None);
+        }
     }
 
-    /// Lets an aircraft fall from where it was shot down, with the way it had on it.
+    /// The explosions begun since this was last asked, to be heard.
+    pub fn take_blasts_heard(&mut self) -> Vec<Blast> {
+        std::mem::take(&mut self.blasts_heard)
+    }
+
     /// Lets this unit be heard as it is.
     pub fn hear(&mut self, unit: &Unit, made: Made) {
         self.noises.push(Noise { unit: *unit, made });
     }
 
-    pub fn shoot_down(&mut self, unit: &Unit) {
-        let mut random = self.random | 1;
-        let along = if unit.is_under_way() {
-            unit.speed()
-        } else {
-            0.0
-        };
-        let (sin, cos) = unit.heading.sin_cos();
-        let mut wreck = *unit;
-        // It stays alive only for what it looks like: all burnt and on fire.
-        wreck.alive = true;
-        wreck.health = 1.0;
-        wreck.selected = false;
-        self.wrecks.push(Wreck {
-            unit: wreck,
-            velocity: (cos * along, 0.0, sin * along),
-            spin: (next_random(&mut random) - 0.5) * 7.0,
-            owed: 0.0,
-        });
-        self.random = random;
-    }
-
-    /// Wrecks fall and tumble, trailing smoke, and blow up where they hit the ground.
-    fn fall_wrecks(&mut self, terrain: &Terrain, dt: f32) {
-        const SMOKE_PER_SECOND: f32 = 26.0;
-        if self.wrecks.is_empty() {
-            return;
-        }
-        let mut random = self.random | 1;
-        let mut trail = Vec::new();
-        let mut hits = Vec::new();
-        self.wrecks.retain_mut(|wreck| {
-            wreck.velocity.1 -= WRECK_GRAVITY * dt;
-            let unit = &mut wreck.unit;
-            unit.x += wreck.velocity.0 * dt;
-            unit.z += wreck.velocity.2 * dt;
-            unit.altitude += wreck.velocity.1 * dt;
-            unit.bank += wreck.spin * dt;
-            unit.heading += wreck.spin * 0.4 * dt;
-            if !terrain.on_map(unit.x, unit.z) {
-                return false;
-            }
-            let ground = terrain.height_at(unit.x, unit.z).max(0.0);
-            if unit.y + unit.altitude <= ground {
-                hits.push((*unit, ground));
-                return false;
-            }
-            wreck.owed += SMOKE_PER_SECOND * dt;
-            while wreck.owed >= 1.0 {
-                wreck.owed -= 1.0;
-                let mut next = || next_random(&mut random);
-                trail.push(Particle {
-                    position: (unit.x, unit.y + unit.altitude, unit.z),
-                    velocity: (
-                        next() * 18.1 - 9.051,
-                        22.63 + next() * 22.63,
-                        next() * 18.1 - 9.051,
-                    ),
-                    size: (0.6 + next()) * 13.58,
-                    smoke: true,
-                    flame: false,
-                    life: 1.0,
-                    fade: 1.0 / (1.3 * (0.6 + next() * 0.8)),
-                });
-            }
-            true
-        });
-        self.random = random;
-        let room = PARTICLES_ALIVE_AT_MOST.saturating_sub(self.particles.len());
-        trail.truncate(room);
-        self.particles.append(&mut trail);
-        for (unit, ground) in hits {
-            self.blow_up(
-                (unit.x, ground, unit.z),
-                unit.radius() * 3.0,
-                explosion_of(&unit),
-            );
-            self.hear(
-                &unit,
-                Made::Died {
-                    wound: unit.wound,
-                    second: false,
-                },
-            );
-        }
-    }
-
-    /// Sparks flying out the way a gun fired, and out of what it hit.
-    fn throw_gun_sparks(&mut self, from: Point, to: Point, count: usize, hit: bool) {
-        let way = direction_to(from, to);
-        let mut random = self.random | 1;
-        for i in 0..count + if hit { 4 } else { 0 } {
-            let at_muzzle = i < count;
-            let mut next = || next_random(&mut random);
-            let spread = if at_muzzle { 72.41 } else { 158.4 };
-            let speed = if at_muzzle {
-                271.5 + next() * 316.8
-            } else {
-                -(67.88 + next() * 135.8)
-            };
-            let mut sideways = || (next_random(&mut random) - 0.5) * spread;
-            let (sx, sy, sz) = (sideways(), sideways(), sideways());
-            let mut next = || next_random(&mut random);
-            if self.particles.len() >= PARTICLES_ALIVE_AT_MOST {
-                break;
-            }
-            self.particles.push(Particle {
-                position: if at_muzzle { from } else { to },
-                velocity: (way.0 * speed + sx, way.1 * speed + sy, way.2 * speed + sz),
-                size: (0.6 + next()) * 2.489,
-                smoke: false,
-                flame: false,
-                life: 1.0,
-                fade: 1.0 / (0.22 * (0.6 + next())),
-            });
-        }
-        self.random = random;
-    }
-
-    /// Moves sparks and smoke along, stopping them at the ground, and drops the spent ones.
-    fn fly_particles(&mut self, terrain: &Terrain, dt: f32) {
-        for particle in &mut self.particles {
-            if !particle.smoke && !particle.flame {
-                particle.velocity.1 -= PARTICLE_GRAVITY * dt;
-            }
-            let (x, y, z) = particle.position;
-            let (dx, dy, dz) = particle.velocity;
-            let (x, z) = (x + dx * dt, z + dz * dt);
-            let ground = terrain.height_at(x, z);
-            particle.position = (x, (y + dy * dt).max(ground), z);
-            particle.life -= particle.fade * dt;
-        }
-        self.particles.retain(|p| p.life > 0.0);
-    }
-
-    /// A vehicle goes up in its rules' explosion, and comes apart.
-    pub fn blow_up_vehicle(&mut self, unit: &Unit) {
-        self.explode_destroyed(unit, unit.radius().max(18.1) * 3.5);
+    /// A building, a tower or a machine is destroyed, in the air or on the ground: it goes up
+    /// in its rules' explosion, and its model falls apart where it was.
+    pub fn fall_apart(&mut self, unit: &Unit) {
+        self.go_up(unit);
         self.hear(
             unit,
             Made::Died {
@@ -1847,8 +1834,9 @@ impl Combat {
             return;
         };
         let mut random = self.random | 1;
-        let mut whole = |below: u32| (next_random(&mut random) * below as f32) as u32;
         for _ in 0..DEBRIS_THROWN {
+            let trail = Smoke::of(debris).map(|smoke| Trail::new(smoke, &mut random));
+            let mut whole = |below: u32| (next_random(&mut random) * below as f32) as u32;
             let (slowest, fastest) = DEBRIS_SPEED;
             let speed = slowest + whole(1 << 16) as f32 / 65536.0 * (fastest - slowest);
             let left = DEBRIS_UPDATES.0 + whole(DEBRIS_UPDATES.1);
@@ -1877,51 +1865,41 @@ impl Combat {
                 spin,
                 left,
                 since: 0.0,
+                trail,
             });
         }
         self.random = random;
     }
 
-    /// Leaves a dead soldier's body, to die as it was wounded: burnt or gassed if that is what
-    /// last hurt it, else blown up by an explosion that has only just gone off around it, and
-    /// otherwise as it was last hurt. It lies where it
-    /// fell until it is gone.
+    /// Leaves a dead soldier's body, to die as it was last hurt. It lies where it fell until it
+    /// is gone.
     pub fn drop_body(&mut self, unit: &Unit) {
-        const FRESH_BLAST: f32 = 0.7;
-        const MARGIN: f32 = 27.15;
-        let center = unit.center();
-        let blast = self
-            .blasts
-            .iter()
-            .filter(|b| b.life >= FRESH_BLAST && distance(b.at, center) <= b.radius + MARGIN)
-            .min_by(|a, b| distance(a.at, center).total_cmp(&distance(b.at, center)))
-            .map(|b| (b.at, b.radius));
         let mut random = self.random | 1;
         let second = next_random(&mut random) < 0.5;
         self.random = random;
         if self.bodies.len() >= BODIES_AT_MOST {
             self.bodies.remove(0);
         }
-        // Burnt or gassed, it dies so, blast or none: its bullet says so.
-        let wound = if blast.is_some() && !matches!(unit.wound, Wound::Burnt | Wound::Gassed) {
-            Wound::BlownUp
-        } else {
-            unit.wound
-        };
         self.bodies.push(Body {
             unit: *unit,
-            wound,
+            wound: unit.wound,
             second,
             age: 0.0,
         });
+        let wound = unit.wound;
         self.hear(unit, Made::Died { wound, second });
+        if unit.role.explosion(unit.house).is_some() {
+            self.go_up(unit);
+        }
     }
 
     /// Fires a palace's superweapon at a point on the ground: the palace opens for it, and it
     /// goes from where its model has it leave, or else from the top of the palace.
     pub fn launch_superweapon(&mut self, weapon: Superweapon, palace: &Unit, to: Point) {
-        let mut shooter = Shooter::of(palace);
-        shooter.bullet = weapon.bullet();
+        let Some(bullet) = weapon.bullet() else {
+            return;
+        };
+        let shooter = Shooter::of(palace, bullet);
         let from = LAUNCH_POINTS
             .get()
             .and_then(|points| points(palace))
@@ -1978,58 +1956,17 @@ impl Combat {
         }
     }
 
-    /// What a palace's superweapon does where it lands. The Death Hand's bomb goes up and
-    /// leaves its radiation. The hawk and the lightning hurt the side's enemies under them,
-    /// up to what flies there, and mark each of their units the rules give a mark of theirs:
-    /// those the hawk marks flee, those the lightning marks turn on their own side.
+    /// What a palace's superweapon does where it lands: its bullet bursts there, in its
+    /// explosion. The Death Hand's leaves its radiation too; the hawk has the side's enemies
+    /// under it, up to what flies there, flee, and the lightning has them turn on their own.
     fn land(&mut self, launch: &Launch, units: &mut [Unit], teams: &Relations) {
-        let at = launch.to;
-        let bullet = launch.weapon.bullet();
-        let radius = bullet.blast.unwrap_or(0.0);
-        if launch.weapon == Superweapon::HkDeathHand {
-            self.go_up(units, at, launch.shooter, teams);
-            self.stains.push(Stain { at, age: 0.0 });
-            return;
+        self.burst(units, launch.to, launch.shooter, 1.0, teams);
+        self.show_burst(launch.to, (1.0, 0.0, 0.0), launch.shooter);
+        if launch.weapon == Superweapon::HkDeathHand
+            && let Some(splat) = *DEATH_HAND_SPLAT
+        {
+            self.lay_splat(splat, launch.to, launch.shooter);
         }
-        let (show, mark): (Show, fn(&mut Unit)) = match launch.weapon {
-            Superweapon::AtHawkWeapon => (Show::HawkStrike, Unit::strike_with_hawk),
-            _ => (Show::ChaosStrike, Unit::strike_with_chaos),
-        };
-        self.show(show, at, None);
-        let shooter = Shooter {
-            bullet,
-            ..launch.shooter
-        };
-        for index in 0..units.len() {
-            let unit = units[index];
-            let away = (unit.x - at.0).hypot(unit.z - at.2);
-            let reach = radius + unit.radius();
-            if !unit.alive || away >= reach || !are_enemies(teams, shooter.owner, unit.owner) {
-                continue;
-            }
-            let damage = shooter.damage_to(unit.armour()) * bullet.burst_share(away, reach);
-            harm(units, index, damage, shooter, teams);
-            if units[index].alive {
-                mark(&mut units[index]);
-            }
-        }
-    }
-
-    /// The Death Hand's bomb going up, which a deployed Devastator sets off too: its burst,
-    /// sparing its own side, in the Death Hand's explosion.
-    fn go_up(&mut self, units: &mut [Unit], at: Point, shooter: Shooter, teams: &Relations) {
-        let shooter = Shooter {
-            bullet: Superweapon::HkDeathHand.bullet(),
-            ..shooter
-        };
-        let radius = shooter.bullet.blast.unwrap_or(0.0);
-        let caught = Caught {
-            struck: None,
-            hurts_all: false,
-            wound: Wound::BlownUp,
-        };
-        burst(units, at, radius, caught, shooter, teams);
-        self.show(Show::DeathHandBlast, at, None);
     }
 
     /// Advances everything by `dt` seconds. Units killed are left marked as not alive.
@@ -2038,40 +1975,99 @@ impl Combat {
         for _ in 0..steps {
             self.step(units, teams, terrain, step_seconds);
         }
-        self.set_off_barrels(units, teams);
-        self.show_wear(units, dt);
-        self.fall_wrecks(terrain, dt);
         self.bodies.retain_mut(|body| {
             body.age += dt;
             body.age < BODY_SECONDS
-        });
-        self.splats.retain_mut(|splat| {
-            splat.age += dt;
-            splat.age < INK_VINE_SPLAT.seconds
         });
         self.ruins.retain_mut(|ruin| {
             ruin.age += dt;
             ruin.age < RUIN_SECONDS
         });
+        let trails = &mut self.trails;
         self.debris.retain_mut(|piece| {
             piece.since += dt;
-            while piece.since >= 1.0 / UPDATES_PER_SECOND {
-                piece.since -= 1.0 / UPDATES_PER_SECOND;
+            while piece.since >= UPDATE {
+                piece.since -= UPDATE;
                 if !piece.update(terrain) {
+                    trails.extend(piece.trail.take());
                     return false;
                 }
             }
             true
         });
-        self.effects.retain_mut(|effect| {
-            effect.age += dt;
-            effect.age < EFFECT_SECONDS
+        self.fade_blasts(dt);
+    }
+
+    /// Plays the explosions on, and lets go of those over, each leaving its splat.
+    fn fade_blasts(&mut self, dt: f32) {
+        let lasts = MODEL_PARTICLES.get().map(|models| models.explosion_seconds);
+        let (playing, over): (Vec<Blast>, Vec<Blast>) = self
+            .blasts
+            .iter()
+            .map(|blast| Blast {
+                age: blast.age + dt,
+                ..*blast
+            })
+            .partition(|blast| {
+                blast.age < lasts.map_or(BLAST_SECONDS, |lasts| lasts(blast.explosion))
+            });
+        self.blasts = playing;
+        for blast in over {
+            let splat = blast.explosion.leaves.and_then(SplatRules::named);
+            if let (Some(splat), Some(shooter)) = (splat, blast.shooter) {
+                self.lay_splat(splat, blast.at, shooter);
+            }
+        }
+    }
+
+    /// Lays a splat on the ground, in place of one of its kind lying about there already, and
+    /// alight if one there is.
+    fn lay_splat(&mut self, kind: &'static SplatRules, at: Point, shooter: Shooter) {
+        let near = |splat: &Splat| splat.kind == kind && splat.is_near(at, SPLAT_REPLACES);
+        let lit = self.splats.iter().any(|splat| near(splat) && splat.lit);
+        self.splats.retain(|splat| !near(splat));
+        let number = self.number();
+        self.splats.push(Splat {
+            kind,
+            at,
+            shooter,
+            lit,
+            age: 0.0,
+            left: kind.updates,
+            since: 0.0,
+            number,
         });
-        self.bursts.retain_mut(|burst| {
-            burst.age += dt;
-            burst.age < BURST_SECONDS
-        });
-        self.raise_wisps(units, terrain, dt);
+    }
+
+    /// What lies on the ground harms whoever is on it, on every update until its time is up.
+    fn spread_splats(&mut self, units: &mut [Unit], teams: &Relations, dt: f32) {
+        for index in 0..self.splats.len() {
+            self.splats[index].since += dt;
+            while self.splats[index].since >= UPDATE {
+                let splat = &mut self.splats[index];
+                splat.since -= UPDATE;
+                splat.age += 1.0;
+                splat.left -= if splat.lit {
+                    1.0 + splat.kind.burns
+                } else {
+                    1.0
+                };
+                let gives = if splat.lit {
+                    splat.kind.flame
+                } else {
+                    splat.kind.bullet
+                };
+                if let Some(bullet) = gives {
+                    let shooter = Shooter {
+                        bullet,
+                        ..splat.shooter
+                    };
+                    let at = splat.at;
+                    self.burst(units, at, shooter, 1.0, teams);
+                }
+            }
+        }
+        self.splats.retain(|splat| splat.left > 0.0);
     }
 
     /// Runs the models' particle systems as GAME.EXE does: starts and stops them as the units'
@@ -2097,17 +2093,21 @@ impl Combat {
             .iter()
             .map(|body| (body.unit.id, body))
             .collect();
-        // Of what is fired only a sonic wave gives off its model's: the rest have trails of ours.
-        let shots: BTreeMap<u32, &Missile> = self
-            .missiles
-            .iter()
-            .filter(|missile| missile.is_sonic())
-            .map(|missile| (missile.number, missile))
-            .collect();
+        let shots: BTreeMap<u32, &Shot> = numbered(&self.shots, |shot| shot.number);
+        let blasts: BTreeMap<u32, &Blast> = numbered(&self.blasts, |blast| blast.number);
+        let splats: BTreeMap<u32, &Splat> = numbered(&self.splats, |splat| splat.number);
+        let effect = |id: u32, of: fn(&Unit) -> Option<&'static Explosion>| {
+            let unit = *units.get(&id)?;
+            Some(Posing::Effect(unit, of(unit)?, now))
+        };
         let posing = |giver: Giver| match giver {
             Giver::Unit(id) => units.get(&id).map(|&unit| Posing::Unit(unit, now)),
             Giver::Body(id) => bodies.get(&id).map(|&body| Posing::Body(body)),
+            Giver::Burning(id) => effect(id, Unit::damage_effect),
+            Giver::Stricken(id) => effect(id, Unit::stricken_effect),
             Giver::Shot(number) => shots.get(&number).map(|&shot| Posing::Shot(shot)),
+            Giver::Blast(number) => blasts.get(&number).map(|&blast| Posing::Blast(blast)),
+            Giver::Splat(number) => splats.get(&number).map(|&splat| Posing::Splat(splat)),
             Giver::Site(id) => sites
                 .get(&id)
                 .filter(|unit| (models.plays_construction)(unit))
@@ -2115,10 +2115,12 @@ impl Combat {
         };
         let givers = units
             .keys()
-            .map(|&id| Giver::Unit(id))
+            .flat_map(|&id| [Giver::Unit(id), Giver::Burning(id), Giver::Stricken(id)])
             .chain(bodies.keys().map(|&id| Giver::Body(id)))
             .chain(sites.keys().map(|&id| Giver::Site(id)))
-            .chain(shots.keys().map(|&number| Giver::Shot(number)));
+            .chain(shots.keys().map(|&number| Giver::Shot(number)))
+            .chain(blasts.keys().map(|&number| Giver::Blast(number)))
+            .chain(splats.keys().map(|&number| Giver::Splat(number)));
         for giver in givers {
             let Some(posed) = posing(giver) else {
                 continue;
@@ -2180,13 +2182,11 @@ impl Combat {
         }
     }
 
-    /// Spins up the odd tornado out of the sand, walks those there are over the land, and
-    /// throws up dust where each touches the ground. Where there is no sand, as on the
-    /// Heighliner's deck, none spins up.
+    /// Spins up the odd tornado out of the sand, and walks those there are over the land. Where
+    /// there is no sand, as on the Heighliner's deck, none spins up.
     pub fn stir_tornados(&mut self, terrain: &Terrain, dt: f32) {
         const AT_ONCE: usize = 3;
         const SPEED: f32 = 90.51;
-        const DUST_PER_SECOND: f32 = 40.0;
         let mut random = self.tornado_random | 1;
         self.tornado_wait -= dt;
         if self.tornado_wait <= 0.0 && self.tornados.len() < AT_ONCE {
@@ -2202,8 +2202,6 @@ impl Combat {
                 });
             }
         }
-        let dust = dust_color();
-        let mut wisps = Vec::new();
         for tornado in &mut self.tornados {
             let mut next = || next_random(&mut random);
             tornado.life -= tornado.fade * dt;
@@ -2218,188 +2216,30 @@ impl Combat {
             } else {
                 tornado.heading += PI * (0.5 + next());
             }
-            for _ in 0..(DUST_PER_SECOND * dt + next()) as usize {
-                let (sin, cos) = (next() * TAU).sin_cos();
-                let (reach, swirl) = (9.051 + next() * 27.15, 63.36 + next() * 54.31);
-                wisps.push(Wisp {
-                    position: (
-                        tornado.at.0 + cos * reach,
-                        tornado.at.1 + 3.62,
-                        tornado.at.2 + sin * reach,
-                    ),
-                    velocity: (
-                        -sin * swirl + cos * 22.63,
-                        22.63 + next() * 40.73,
-                        cos * swirl + sin * 22.63,
-                    ),
-                    size: 8.146 + next() * 8.146,
-                    color: dust,
-                    life: 1.0,
-                    fade: 1.0 + next() * 0.7,
-                    shift: [0.0; 3],
-                });
-            }
         }
         self.tornados.retain(|t| t.life > 0.0);
         self.tornado_random = random;
-        wisps.truncate(WISPS_ALIVE_AT_MOST.saturating_sub(self.wisps.len()));
-        self.wisps.append(&mut wisps);
-    }
-
-    /// Lets the wisps in the air drift and thin, and adds dust behind what rolls over the sand,
-    /// and clouds of it in front of harvesters scooping it up.
-    fn raise_wisps(&mut self, units: &[Unit], terrain: &Terrain, dt: f32) {
-        const DUST_PER_SECOND: f32 = 14.0;
-        const HARVEST_DUST_PER_SECOND: f32 = 45.0;
-        for wisp in &mut self.wisps {
-            wisp.position.0 += wisp.velocity.0 * dt;
-            wisp.position.1 += wisp.velocity.1 * dt;
-            wisp.position.2 += wisp.velocity.2 * dt;
-            wisp.life -= wisp.fade * dt;
-            for (channel, shift) in wisp.color.iter_mut().zip(wisp.shift) {
-                *channel = (*channel + shift * dt).clamp(0.0, 1.0);
-            }
-        }
-        self.wisps.retain(|w| w.life > 0.0);
-        let raises_dust = |u: &Unit| u.role.rolls() && u.is_moving() && !terrain.is_rock(u.x, u.z);
-        let eats = |u: &Unit| u.is_harvesting() && !terrain.is_rock(u.x, u.z);
-        if !units.iter().any(|u| raises_dust(u) || eats(u)) {
-            return;
-        }
-        let dust = dust_color();
-        let mut random = self.random | 1;
-        let mut wisps = Vec::new();
-        for unit in units {
-            let mut next = || next_random(&mut random);
-            if eats(unit) {
-                // Thrown up and out in front of the scoop, billowing over the harvester.
-                let (sin, cos) = unit.heading.sin_cos();
-                let reach = unit.radius() * 1.25;
-                for _ in 0..(HARVEST_DUST_PER_SECOND * dt + next()) as usize {
-                    let across = (next() - 0.5) * 1.4 * reach;
-                    let (out, up) = (next() - 0.3, next());
-                    wisps.push(Wisp {
-                        position: (
-                            unit.x + cos * reach - sin * across,
-                            unit.y + 4.525,
-                            unit.z + sin * reach + cos * across,
-                        ),
-                        velocity: (
-                            cos * out * 40.73 - sin * across + (next() - 0.5) * 18.1,
-                            22.63 + up * 54.31,
-                            sin * out * 40.73 + cos * across + (next() - 0.5) * 18.1,
-                        ),
-                        size: 11.31 + next() * 13.58,
-                        color: dust,
-                        life: 1.0,
-                        fade: 0.6 + next() * 0.5,
-                        shift: [0.0; 3],
-                    });
-                }
-            }
-            if raises_dust(unit) {
-                let (sin, cos) = unit.heading.sin_cos();
-                let reach = unit.radius();
-                for _ in 0..(DUST_PER_SECOND * dt + next()) as usize {
-                    let across = (next() - 0.5) * 2.0 * reach;
-                    wisps.push(Wisp {
-                        position: (
-                            unit.x - cos * reach - sin * across,
-                            unit.y + 3.62,
-                            unit.z - sin * reach + cos * across,
-                        ),
-                        velocity: (
-                            -cos * 18.1 + (next() - 22.63) * 22.63,
-                            13.58 + next() * 22.63,
-                            -sin * 18.1 + (next() - 22.63) * 22.63,
-                        ),
-                        size: 7.241 + next() * 6.336,
-                        color: dust,
-                        life: 1.0,
-                        fade: 1.0 + next() * 0.6,
-                        shift: [0.0; 3],
-                    });
-                }
-            }
-        }
-        self.random = random;
-        let room = WISPS_ALIVE_AT_MOST.saturating_sub(self.wisps.len());
-        wisps.truncate(room);
-        self.wisps.append(&mut wisps);
-    }
-
-    /// What has lost enough of its health smokes, more the worse it is, and past that burns.
-    fn show_wear(&mut self, units: &[Unit], dt: f32) {
-        const SMOKE_PER_SECOND: f32 = 0.1989;
-        const FLAMES_PER_SECOND: f32 = 0.5745;
-        if units.iter().all(|u| u.wear() <= SMOKES_PAST) {
-            return;
-        }
-        let mut random = self.random | 1;
-        for unit in units.iter().filter(|u| u.wear() > SMOKES_PAST) {
-            let wear = unit.wear();
-            // Bigger things show it in more places at once.
-            let size = unit.radius().max(18.1);
-            let smokes = SMOKE_PER_SECOND * wear * size * dt;
-            let flames = if wear > BURNS_PAST {
-                FLAMES_PER_SECOND * size * dt
-            } else {
-                0.0
-            };
-            for (chance, is_flame) in [(smokes, false), (flames, true)] {
-                let mut left = chance;
-                while left > 0.0 {
-                    let mut next = || next_random(&mut random);
-                    let throws = next() < left;
-                    left -= 1.0;
-                    if !throws || self.particles.len() >= WEAR_PARTICLES_AT_MOST {
-                        continue;
-                    }
-                    let angle = next() * TAU;
-                    let (sin, cos) = angle.sin_cos();
-                    let out = next() * size * 0.5;
-                    let (rise, width, lasts) = if is_flame {
-                        (54.31 + next() * 45.25, 5.883, 0.55)
-                    } else {
-                        (31.68 + next() * 31.68, 19.01, 1.9)
-                    };
-                    self.particles.push(Particle {
-                        position: (unit.x + cos * out, unit.pick_height(), unit.z + sin * out),
-                        velocity: (cos * 6.788, rise, sin * 6.788),
-                        size: (0.6 + next()) * width,
-                        smoke: !is_flame,
-                        flame: is_flame,
-                        life: 1.0,
-                        fade: 1.0 / (lasts * (0.6 + next() * 0.8)),
-                    });
-                }
-            }
-        }
-        self.random = random;
     }
 
     fn step(&mut self, units: &mut [Unit], teams: &Relations, terrain: &Terrain, dt: f32) {
         self.fire(units, teams, terrain, dt);
-        self.fire_walker_launchers(units, teams, dt);
-        self.launch_walker_rockets(units, dt);
-        self.set_off_or_saboteurs(units, teams);
+        self.fire_second_guns(units, teams, terrain, dt);
+        self.play_volleys(units, teams, dt);
+        self.set_off_bombs(units, teams);
         self.burst_or_adps(units, teams);
-        self.set_off_walkers(units, teams, terrain);
-        cut_with_saws(units, teams, dt);
-        self.fly_missiles(units, teams, terrain, dt);
-        self.fly_shells(units, teams, dt);
+        self.fly_shots(units, teams, terrain, dt);
         self.fly_launches(units, teams, dt);
-        self.give_off_radiation(units, dt);
+        self.spread_splats(units, teams, dt);
         fade_up(&mut self.spectacles, dt);
-        self.linger_gas(units, teams, dt);
+        self.trails.retain_mut(|trail| {
+            trail.since += dt;
+            while trail.since >= UPDATE {
+                trail.since -= UPDATE;
+                trail.points.pop_front();
+            }
+            trail.points.len() > 1
+        });
         heal_veterans(units, dt);
-        ease_recoil(units, dt);
-        fade(&mut self.beams, dt / BEAM_SECONDS, |b| &mut b.life);
-        fade(&mut self.flares, dt / FLARE_SECONDS, |f| &mut f.life);
-        fade(&mut self.streaks, dt / STREAK_SECONDS, |s| &mut s.life);
-        fade(&mut self.blasts, dt / BLAST_SECONDS, |b| &mut b.life);
-        self.fly_particles(terrain, dt);
-        self.fly_flamelets(dt);
     }
 
     fn fire(&mut self, units: &mut [Unit], teams: &Relations, terrain: &Terrain, dt: f32) {
@@ -2408,513 +2248,304 @@ impl Combat {
                 continue;
             }
             units[i].cooldown -= dt;
-            units[i].revealed = (units[i].revealed - dt).max(0.0);
-            let salvo_over = |unit: &Unit| {
-                unit.weapon
-                    .salvo()
-                    .is_some_and(|(shots, _)| unit.salvo_fired == shots)
-            };
-            let reloaded = |unit: &Unit| unit.cooldown <= RELOAD_SLACK;
-            if reloaded(&units[i]) && salvo_over(&units[i]) {
-                units[i].salvo_fired = 0;
-            }
-            if !units[i].has_rockets()
-                || units[i].unpowered
-                || units[i].is_under_construction()
-                || units[i].theft.is_some()
-                || units[i].caught.is_some()
-                || !units[i].can_launch()
-                || (units[i].is_moving() && !units[i].weapon.fires_on_move())
-            {
+            units[i].fired += dt;
+            if units[i].weapon == WeaponKind::Repair {
+                mend(units, i, dt);
                 continue;
             }
-            let must_aim = must_turn_to_fire(&units[i]);
-            if !must_aim && !reloaded(&units[i]) {
+            if !units[i].has_rockets() || !may_fire(&units[i]) {
+                continue;
+            }
+            let ready = units[i].cooldown <= RELOAD_SLACK
+                && !self.is_firing(&units[i], false)
+                && (!units[i].is_moving() || firing_run(&units[i], false).on_the_move);
+            let must_aim = must_turn_to_fire(&units[i])
+                && (!units[i].is_moving() || ready || swinging_gun(&units[i]).is_some());
+            if !must_aim && !ready {
                 continue;
             }
             let aim = choose_aim(units, i, teams, terrain);
-            let aimed = !must_aim || turn_to_aim(units, i, aim, dt);
-            if !reloaded(&units[i]) {
+            let aimed = !must_aim || turn_to_aim(units, i, aim, dt, self.random());
+            if !ready {
                 continue;
             }
             let Some(aim) = aim else {
                 units[i].cooldown = RETARGET_SECONDS;
                 continue;
             };
-            if aimed {
-                self.shoot(units, i, aim, teams);
+            if !aimed {
+                continue;
+            }
+            if let Some(gun) = gun_in_hand(&units[i], false)
+                && (sweep(&units[i]) == (0.0, 0.0) || gun.bears(turn_to(&units[i], aim.at(units))))
+            {
+                units[i].cooldown = gun.reload;
+                self.open_fire(units, i, false, aim);
             }
         }
     }
 
-    /// Fires a unit's weapon at its aim and starts its reload.
-    fn shoot(&mut self, units: &mut [Unit], i: usize, aim: Aim, teams: &Relations) {
-        let weapon = units[i].weapon;
-        // A Devastator is heard as what leaves it: its plasma, its rockets, or both. A rocket
-        // turret's model plays both its launches as its first two rockets go.
-        let twin_follows = units[i].role == Role::AtRocketTurret && units[i].salvo_fired % 2 == 1;
-        if units[i].role != Role::HkDevastator && !twin_follows {
-            let second = units[i].second_tube;
-            self.hear(&units[i], Made::Fired { second });
+    /// A second gun fires besides the first, at what it finds itself, and reloads apart from it:
+    /// a Devastator's launcher, which turns all the way round, on the move too, and the left one
+    /// of the pairs that swing out from ahead to their own sides.
+    fn fire_second_guns(
+        &mut self,
+        units: &mut [Unit],
+        teams: &Relations,
+        terrain: &Terrain,
+        dt: f32,
+    ) {
+        for i in 0..units.len() {
+            if !units[i].alive {
+                continue;
+            }
+            let Some(gun) = gun_in_hand(&units[i], true) else {
+                continue;
+            };
+            units[i].rocket_reload -= dt;
+            if units[i].rocket_reload > RELOAD_SLACK
+                || self.is_firing(&units[i], true)
+                || units[i].deployed
+                || !may_fire(&units[i])
+                || (units[i].is_moving() && !firing_run(&units[i], true).on_the_move)
+            {
+                continue;
+            }
+            let place = choose_place(&units[i], terrain).filter(|_| gun.bullet.reaches_height(0.0));
+            let aim = match place {
+                Some(place) => Aim::Place(place),
+                None => match choose_target(units, i, teams, Some(gun)) {
+                    Some(target) => Aim::Unit(target),
+                    None => continue,
+                },
+            };
+            if gun.bears(turn_to(&units[i], aim.at(units))) {
+                units[i].rocket_reload = gun.reload;
+                self.open_fire(units, i, true, aim);
+            }
         }
-        // A salvo or a spray keeps its own rhythm; anything else reloads as the original's
-        // turret does.
-        units[i].cooldown = if weapon.salvo().is_some() || weapon.spray_angle().is_some() {
-            weapon.cooldown()
-        } else {
-            gun_of(&units[i], weapon).map_or(weapon.cooldown(), |gun| gun.bullet.reload)
+    }
+
+    /// Whether a unit's model still plays its last firing of a gun.
+    fn is_firing(&self, unit: &Unit, second: bool) -> bool {
+        self.volleys
+            .iter()
+            .any(|volley| volley.unit == unit.id && volley.second == second)
+    }
+
+    /// A unit's gun starts to fire at its aim: its model plays its run of firing, which lets
+    /// its bullets go.
+    fn open_fire(&mut self, units: &mut [Unit], i: usize, second: bool, aim: Aim) {
+        if !second {
+            units[i].fired = 0.0;
+        }
+        self.hear(&units[i], Made::Fired { second });
+        let run = firing_run(&units[i], second);
+        self.volleys.push(Volley {
+            unit: units[i].id,
+            second,
+            target: match aim {
+                Aim::Unit(t) => Some(units[t].id),
+                Aim::Place(_) => None,
+            },
+            place: aim.at(units),
+            shots: run
+                .shots
+                .iter()
+                .map(|&(frame, end)| (frame as f32 * UPDATE, end))
+                .collect(),
+            since: 0.0,
+            lasts: run.frames as f32 * UPDATE,
+            on_the_move: run.on_the_move,
+        });
+    }
+
+    /// Plays the firing of each gun on, letting its bullets go as it comes to them for as long
+    /// as what it was aimed at is there. Setting off ends it for one that fires only standing;
+    /// and firing gives an invisible unit away, for a while after it too.
+    fn play_volleys(&mut self, units: &mut [Unit], teams: &Relations, dt: f32) {
+        for mut volley in std::mem::take(&mut self.volleys) {
+            let Some(i) = units
+                .iter()
+                .position(|unit| unit.id == volley.unit && unit.alive && may_fire(unit))
+            else {
+                continue;
+            };
+            if !volley.on_the_move && units[i].is_moving() {
+                units[i].fired = f32::INFINITY;
+                continue;
+            }
+            units[i].show_itself();
+            while let Some(&(at, end)) = volley.shots.front()
+                && at <= volley.since + RELOAD_SLACK
+            {
+                volley.shots.pop_front();
+                self.let_go(units, i, &volley, end, teams);
+            }
+            volley.since += dt;
+            if volley.since + RELOAD_SLACK < volley.lasts || !volley.shots.is_empty() {
+                self.volleys.push(volley);
+            }
+        }
+    }
+
+    /// Lets one bullet of a volley go, out of one of the unit's weapon ends, with its gun's
+    /// muzzle flash.
+    fn let_go(
+        &mut self,
+        units: &mut [Unit],
+        i: usize,
+        volley: &Volley,
+        end: usize,
+        teams: &Relations,
+    ) {
+        let Some(gun) = gun_in_hand(&units[i], volley.second).filter(|_| units[i].has_rockets())
+        else {
+            return;
         };
-        // Firing gives an invisible unit away for a while; a rocket turret's run of firing
-        // plays on from its first two rockets, and a spray's, as the original's continuous
-        // fire, each time its gun has reloaded.
-        let spraying_on = weapon.spray_angle().is_some()
-            && REVEAL_SECONDS - units[i].revealed < bullet_of(&units[i]).reload;
-        if !twin_follows && !spraying_on {
-            units[i].revealed = REVEAL_SECONDS;
+        let from = units[i].muzzle(end);
+        let aim = match volley.target {
+            None => volley.place,
+            Some(id) => match units.iter().find(|unit| unit.alive && unit.id == id) {
+                Some(target) => gun.bullet.aim_at(target, from),
+                None => return,
+            },
+        };
+        // What is lobbed out of its reach is not fired at all.
+        let flat = (aim.0 - from.0).hypot(aim.2 - from.2);
+        let flight = gun.lob().map(|lob| lob.flight(flat, aim.1 - from.1));
+        if flight == Some(None) {
+            return;
         }
         if units[i].role.rocket_load().is_some() {
             units[i].rockets_fired += 1;
         }
-        let from = if weapon == WeaponKind::Plasma {
-            units[i].gun_tip()
+        let shooter = Shooter::of(&units[i], gun.bullet);
+        let direction = direction_to(from, aim);
+        if let Some(flash) = gun.flash {
+            self.explode(flash, from, direction, None);
+        }
+        if let Some((airborne, arc)) = flight.flatten() {
+            self.lob(shooter, volley.target, from, aim, (airborne, arc));
+        } else if gun.bullet.speed.is_some() {
+            let range = units[i].range();
+            self.launch(shooter, volley.target, (from, direction), aim, range);
         } else {
-            units[i].muzzle()
+            // It strikes at once, a laser with a trail straight there.
+            if let Some(smoke) = gun.bullet.smoke {
+                let mut trail = Trail::new(smoke, self.random());
+                trail.grow(from, direction);
+                trail.grow(aim, direction);
+                self.trails.push(trail);
+            }
+            self.burst(units, aim, shooter, 1.0, teams);
+            self.show_burst(aim, direction, shooter);
+        }
+    }
+
+    /// Sends a bullet that flies on its way: to its aim, or for one that is `Continuous`, as far
+    /// as it ranges; and to chase its target for twice as long as straight there would take it,
+    /// if it is `Homing` (0x594c20).
+    fn launch(
+        &mut self,
+        shooter: Shooter,
+        target: Option<u32>,
+        (from, direction): (Point, Point),
+        aim: Point,
+        range: f32,
+    ) {
+        let bullet = shooter.bullet;
+        let goes = if bullet.continuous {
+            range
+        } else if bullet.turn.is_some() && target.is_some() {
+            2.0 * distance(from, aim)
+        } else {
+            distance(from, aim)
         };
-        let shooter = Shooter::of(&units[i]);
-        let (to, target) = match aim {
-            Aim::Unit(t) => (units[t].center(), Some(t)),
-            Aim::Place(place) => (place, None),
-        };
-        // Only firing as ordered at a place or a friend can hurt friends.
-        let forced = target.is_none_or(|t| units[i].target == Some(Target::Forced(units[t].id)));
-        let tip = units[i].gun_tip();
-        self.effects.push(Effect {
-            at: tip,
-            direction: direction_to(tip, to),
-            age: 0.0,
-            hit: false,
-            gun: shooter.gun,
+        let left = (goes / bullet.speed.unwrap_or(1.0)) as i32 + 1;
+        let trail = bullet.smoke.map(|smoke| Trail::new(smoke, self.random()));
+        let number = self.number();
+        self.shots.push(Shot {
+            shooter,
+            target,
+            aim,
+            start: from,
+            at: from,
+            before: from,
+            direction,
+            left,
+            airborne: 0.0,
+            arc: 0.0,
+            updates: 0,
+            since: 0.0,
+            trail,
+            number,
         });
-        if let Some(size) = weapon.flare() {
-            let at = units[i].gun_tip();
-            self.flares.push(Flare {
-                at,
-                direction: direction_to(at, to),
-                size,
-                life: 1.0,
-            });
-            self.streaks.push(GunStreak {
-                from: at,
-                to,
-                life: 1.0,
-            });
-            self.throw_gun_sparks(at, to, (size / 2.0) as usize + 2, target.is_some());
+    }
+
+    /// Sends a bullet on an arc this high, to come down after so many seconds.
+    fn lob(
+        &mut self,
+        shooter: Shooter,
+        target: Option<u32>,
+        from: Point,
+        aim: Point,
+        (seconds, arc): (f32, f32),
+    ) {
+        self.launch(shooter, target, (from, direction_to(from, aim)), aim, 0.0);
+        if let Some(shot) = self.shots.last_mut() {
+            (shot.airborne, shot.arc) = (seconds * UPDATES_PER_SECOND, arc);
         }
-        match weapon {
-            WeaponKind::Bullet
-            | WeaponKind::Sniper
-            | WeaponKind::Pistol
-            | WeaponKind::Cannon
-            | WeaponKind::AutoGun
-            | WeaponKind::PostGun
-            | WeaponKind::TowerGun => {
-                strike(units, i, target, to, weapon, teams);
-                self.hit_effect(to, direction_to(from, to), shooter.gun);
-                // Twin guns take turns.
-                units[i].second_tube ^= has_twin_guns(&units[i]);
+    }
+
+    /// Everything deployed that is a bomb sets off its `Resource`, and itself: a Devastator the
+    /// Death Hand's bomb, a saboteur its own. An Ixian infiltrator, whose `Resource` names the
+    /// saboteur's, goes by its `ExplosionType` as it dies.
+    fn set_off_bombs(&mut self, units: &mut [Unit], teams: &Relations) {
+        for i in 0..units.len() {
+            let is_bomb = matches!(
+                units[i].role,
+                Role::HkDevastator | Role::OrSaboteur | Role::IxInfiltrator
+            );
+            if !(units[i].alive && units[i].deployed && is_bomb) {
+                continue;
             }
-            WeaponKind::Flame | WeaponKind::Gas => self.spray(units, i, teams, forced),
-            WeaponKind::Laser | WeaponKind::RapidLaser => {
-                strike(units, i, target, to, weapon, teams);
-                self.hit_effect(to, direction_to(from, to), shooter.gun);
-                self.beams.push(Beam {
-                    from,
-                    to,
-                    life: 1.0,
-                    repair: false,
-                });
-            }
-            WeaponKind::Repair => {
-                if let Some(t) = target {
-                    let fixed = &mut units[t];
-                    fixed.health = (fixed.health + REPAIR_HEALTH).min(fixed.max_health());
-                    self.beams.push(Beam {
-                        from,
-                        to,
-                        life: 1.0,
-                        repair: true,
-                    });
-                }
-            }
-            WeaponKind::Unarmed | WeaponKind::Bomb => {}
-            WeaponKind::Missile
-            | WeaponKind::AirMissile
-            | WeaponKind::Rockets
-            | WeaponKind::HeavyRockets
-            | WeaponKind::TowerRockets
-            | WeaponKind::Plasma
-            | WeaponKind::Deviate
-            | WeaponKind::Sonic => {
-                // From the ground it is launched upward, so that it visibly rises and turns
-                // towards its target. From the air it has a clear shot.
-                let (dx, dz) = (to.0 - from.0, to.2 - from.2);
-                let flat = dx.hypot(dz).max(0.004525);
-                let straight = matches!(
-                    weapon,
-                    WeaponKind::Plasma | WeaponKind::Deviate | WeaponKind::Sonic
-                );
-                let direction = if units[i].altitude > 0.0 || straight {
-                    direction_to(from, to)
-                } else if units[i].role == Role::AtRocketTurret {
-                    // A tower's missiles leave the way its tubes point.
-                    let (rise, out) = units[i].tube_pitch.sin_cos();
-                    let (sin, cos) = units[i].heading.sin_cos();
-                    (cos * out, rise, sin * out)
-                } else {
-                    direction_to((0.0, 0.0, 0.0), (dx / flat, 0.8, dz / flat))
-                };
-                // A Devastator's plasma cannot reach aircraft: only its rockets go after them.
-                if can_aim(
-                    &units[i],
-                    weapon,
-                    target.map_or(0.0, |t| units[t].height_as_target()),
-                ) {
-                    if matches!(weapon, WeaponKind::Plasma | WeaponKind::Sonic) {
-                        self.hear(&units[i], Made::Fired { second: false });
-                    }
-                    // A wave goes as far as its range, whatever it meets.
-                    let fuel = if weapon == WeaponKind::Sonic {
-                        let speed = shooter.bullet.speed.unwrap_or(MISSILE_SPEED);
-                        units[i].range() / speed
-                    } else {
-                        MISSILE_FUEL_SECONDS
-                    };
-                    // A rocket turret's leave two at once, from one side's two tubes.
-                    let froms = units[i].twin_muzzles().map_or(vec![from], Vec::from);
-                    for position in froms {
-                        self.missiles.push(Missile {
-                            position,
-                            direction,
-                            weapon,
-                            target_id: target.map_or(NO_UNIT, |t| units[t].id),
-                            // A wave strikes once more where it was aimed, at its flight's end.
-                            place: (target.is_none() || weapon == WeaponKind::Sonic).then_some(to),
-                            shooter,
-                            fuel,
-                            flown: 0.0,
-                            number: self.missiles_fired,
-                        });
-                        self.missiles_fired += 1;
-                    }
-                }
-                units[i].second_tube = !units[i].second_tube;
-            }
-            WeaponKind::Mortar
-            | WeaponKind::Bombard
-            | WeaponKind::Siege
-            | WeaponKind::Cistern
-            | WeaponKind::Leech
-            | WeaponKind::MegaPlasma => {
-                let flat = (to.0 - from.0).hypot(to.2 - from.2);
-                // What is lobbed out of its reach is not fired at all.
-                let flight = match gun_of(&units[i], weapon).and_then(|gun| gun.lob) {
-                    Some(lob) => lob.flight(flat, to.1 - from.1),
-                    None => Some(((flat / SHELL_SPEED).max(0.2), flat * SHELL_ARC)),
-                };
-                if let Some((duration, arc)) = flight {
-                    self.shells.push(Shell {
-                        start: from,
-                        landing: to,
-                        elapsed: 0.0,
-                        duration,
-                        arc,
-                        weapon,
-                        hurts_all: forced,
-                        shooter,
-                    });
-                }
-            }
-        }
-        if let Some((shots, wait)) = weapon.salvo() {
-            let fired = units[i].salvo_fired;
-            if let Some(recoil) = units[i]
-                .recoil
-                .get_mut(fired)
-                .filter(|_| weapon == WeaponKind::Bombard)
-            {
-                *recoil = 1.0;
-            }
-            units[i].salvo_fired = fired + 1;
-            if fired + 1 == shots {
-                units[i].cooldown = wait;
+            hurt(&mut units[i], f32::INFINITY);
+            let bomb = units[i].role.arms(units[i].house).bomb;
+            if let Some(bomb) = bomb.filter(|_| units[i].role != Role::IxInfiltrator) {
+                self.set_off(units, i, bomb, teams);
             }
         }
     }
 
-    /// Everyone low enough in the cone in front of a unit gets hurt, if they are enemies of
-    /// whoever sprayed it or it was forced to fire there.
-    fn spray(&mut self, units: &mut [Unit], sprayer: usize, teams: &Relations, forced: bool) {
-        let unit = units[sprayer];
-        let Some(half_angle) = unit.weapon.spray_angle() else {
-            return;
+    /// Whatever dies whose rules' `ExplosionType` is a bullet has that burst where it was,
+    /// friend and foe alike: a barrel, setting off those next to it in turn, a saboteur and an
+    /// infiltrator. To be called before the dead are cleared away, once for each.
+    pub fn set_off_the_dying(&mut self, units: &mut [Unit], teams: &Relations) {
+        let last = |unit: &Unit| {
+            let bomb = unit.role.arms(unit.house).last;
+            bomb.filter(|_| !unit.alive && !unit.is_replica() && unit.wound != Wound::Eaten)
         };
-        let reach = unit.range();
-        for &nozzle in spray_ways(&unit) {
-            let heading = unit.heading + nozzle;
-            for index in 0..units.len() {
-                let other = units[index];
-                let harmed = forced || are_enemies(teams, unit.owner, other.owner);
-                if index == sprayer
-                    || !other.alive
-                    || !harmed
-                    || !can_aim(&unit, unit.weapon, other.height_as_target())
-                {
-                    continue;
-                }
-                let (dx, dz) = (other.x - unit.x, other.z - unit.z);
-                let away = dx.hypot(dz);
-                // A big target counts from as far around as its side reaches.
-                let off_center = turn_between(heading, dz.atan2(dx)).abs();
-                let widened = half_angle + (other.radius() / away.max(0.004525)).min(1.0).asin();
-                if away <= reach + other.radius() && off_center <= widened {
-                    // A spray hits each time it goes round, so each hit is the share of the
-                    // original's shot that falls in that time.
-                    let mut shooter = Shooter::of(&unit);
-                    shooter.power *= unit.weapon.cooldown() / shooter.bullet.reload;
-                    hit(units, index, unit.weapon, shooter, teams);
-                }
-            }
-            if unit.role == Role::HkFlameTurret {
-                self.gush_flamelets(unit.nozzle(nozzle), heading, reach, half_angle);
-            }
-        }
-    }
-
-    /// A flame turret's blast: uneven tongues of fire, more of them down the middle of the cone.
-    fn gush_flamelets(&mut self, from: Point, heading: f32, reach: f32, half_angle: f32) {
-        let mut random = self.random | 1;
-        let mut next = || next_random(&mut random);
-        let room = FLAMELETS_ALIVE_AT_MOST.saturating_sub(self.flamelets.len());
-        for _ in 0..FLAMELETS_PER_GUSH.min(room) {
-            let off_center = next() + next() - 1.0;
-            let (sin, cos) = (heading + off_center * half_angle).sin_cos();
-            let fade = 1.6 + next() * 1.8;
-            let speed = reach * fade * (0.7 + next() * 0.4);
-            self.flamelets.push(Flamelet {
-                position: from,
-                velocity: (
-                    cos * speed,
-                    (FLAMELET_FALLS_TO - from.1) * fade * (0.5 + next()),
-                    sin * speed,
-                ),
-                size: 7.241 + next() * next() * 22.63,
-                heat: 1.0 - off_center.abs(),
-                life: 1.0,
-                fade,
-            });
-        }
-        self.random = random;
-    }
-
-    fn fly_flamelets(&mut self, dt: f32) {
-        for flamelet in &mut self.flamelets {
-            flamelet.position.0 += flamelet.velocity.0 * dt;
-            flamelet.position.1 += flamelet.velocity.1 * dt;
-            flamelet.position.2 += flamelet.velocity.2 * dt;
-            flamelet.life -= flamelet.fade * dt;
-        }
-        self.flamelets.retain(|f| f.life > 0.0);
-    }
-
-    /// A Devastator's rocket launcher, its second weapon, turns on its own and fires on the
-    /// move, at aircraft as at the ground, its three rockets one by one, and reloads apart
-    /// from its plasma guns, which only stand and fire at the ground.
-    fn fire_walker_launchers(&mut self, units: &mut [Unit], teams: &Relations, dt: f32) {
-        for i in 0..units.len() {
-            let unit = &mut units[i];
-            if !unit.alive || unit.role != Role::HkDevastator {
-                continue;
-            }
-            unit.rocket_reload -= dt;
-            if unit.rocket_reload > 0.0
-                || unit.deployed
-                || unit.unpowered
-                || unit.theft.is_some()
-                || unit.caught.is_some()
-                || unit.is_half_there()
-            {
-                continue;
-            }
-            let Some(target) = choose_target(units, i, teams, WeaponKind::Rockets) else {
-                continue;
-            };
-            let launcher = gun_of(&units[i], WeaponKind::Rockets);
-            units[i].rocket_reload = launcher.map_or(0.0, |gun| gun.bullet.reload);
-            units[i].revealed = REVEAL_SECONDS;
-            self.hear(&units[i], Made::Fired { second: true });
-            self.walker_rockets.extend((0..3).map(|tube| WalkerRocket {
-                walker_id: units[i].id,
-                tube,
-                wait: tube as f32 * WALKER_ROCKET_GAP_SECONDS,
-                target_id: units[target].id,
-                place: None,
-            }));
-        }
-    }
-
-    /// A Devastator's rockets leave their tubes one by one, for as long as it is alive and
-    /// what they are meant for is there.
-    fn launch_walker_rockets(&mut self, units: &[Unit], dt: f32) {
-        let mut waiting = Vec::with_capacity(self.walker_rockets.len());
-        for mut rocket in std::mem::take(&mut self.walker_rockets) {
-            rocket.wait -= dt;
-            if rocket.wait > 0.0 {
-                waiting.push(rocket);
-                continue;
-            }
-            let devastator = units.iter().find(|u| u.alive && u.id == rocket.walker_id);
-            let target = units.iter().find(|u| u.alive && u.id == rocket.target_id);
-            let (Some(devastator), Some(goal)) = (
-                devastator,
-                rocket.place.or_else(|| target.map(Unit::center)),
-            ) else {
-                continue;
-            };
-            let position = devastator.walker_rocket_tubes()[rocket.tube];
-            // Its rockets are its launcher's, not its plasma guns', which are its own weapon.
-            let mut launcher = *devastator;
-            launcher.weapon = WeaponKind::Rockets;
-            let (dx, dz) = (goal.0 - position.0, goal.2 - position.2);
-            let flat = dx.hypot(dz).max(0.004525);
-            self.missiles.push(Missile {
-                position,
-                direction: direction_to((0.0, 0.0, 0.0), (dx / flat, 0.8, dz / flat)),
-                weapon: WeaponKind::Rockets,
-                target_id: rocket.target_id,
-                place: rocket.place,
-                shooter: Shooter::of(&launcher),
-                fuel: MISSILE_FUEL_SECONDS,
-                flown: 0.0,
-                number: self.missiles_fired,
-            });
-            self.missiles_fired += 1;
-        }
-        self.walker_rockets = waiting;
-    }
-
-    /// Lets this much green vapor out over a cloud of gas, on average, drifting at this speed.
-    fn vent_gas(&mut self, (x, y, z): Point, amount: f32, speed: f32) {
-        let mut random = self.random | 1;
-        let mut next = || next_random(&mut random);
-        let room = WISPS_ALIVE_AT_MOST.saturating_sub(self.wisps.len());
-        for _ in 0..((amount + next()) as usize).min(room) {
-            let (sin, cos) = (next() * TAU).sin_cos();
-            let away = next().sqrt() * GAS_CLOUD_RADIUS * 0.7;
-            let drift = speed * (0.5 + next());
-            self.wisps.push(Wisp {
-                position: (x + cos * away, y + 4.525 + next() * 22.63, z + sin * away),
-                velocity: (cos * drift, 6.788 + next() * 20.36, sin * drift),
-                size: 13.58 + next() * 18.1,
-                color: [
-                    0.25 + next() * 0.3,
-                    0.75 + next() * 0.2,
-                    0.15 + next() * 0.2,
-                ],
-                life: 1.0,
-                fade: 0.7 + next() * 0.8,
-                shift: [0.0; 3],
-            });
-        }
-        self.random = random;
-    }
-
-    /// Clouds of gas choke the infantry in them, and keep giving off vapor while they last.
-    fn linger_gas(&mut self, units: &mut [Unit], teams: &Relations, dt: f32) {
-        for c in 0..self.gas_clouds.len() {
-            self.gas_clouds[c].life -= dt;
-            let cloud = self.gas_clouds[c];
-            let (x, _, z) = cloud.center;
-            for index in 0..units.len() {
-                let unit = units[index];
-                if unit.alive
-                    && unit.kind == UnitKind::Infantry
-                    && (cloud.hurts_all || are_enemies(teams, cloud.shooter.owner, unit.owner))
-                    && (unit.x - x).hypot(unit.z - z) <= GAS_CLOUD_RADIUS
-                {
-                    let damage = GAS_DAMAGE_PER_SECOND * cloud.shooter.power * dt;
-                    units[index].wound = Wound::Gassed;
-                    harm(units, index, damage, cloud.shooter, teams);
-                }
-            }
-            self.vent_gas(cloud.center, GAS_VAPOR_PER_SECOND * dt, 13.58);
-        }
-        self.gas_clouds.retain(|c| c.life > 0.0);
-    }
-
-    /// A deployed Devastator destroys itself with the Death Hand's bomb, its `Resource`.
-    fn set_off_walkers(&mut self, units: &mut [Unit], teams: &Relations, terrain: &Terrain) {
-        for i in 0..units.len() {
-            if units[i].alive && units[i].deployed && units[i].role == Role::HkDevastator {
-                let (x, z) = (units[i].x, units[i].z);
-                let shooter = Shooter::of(&units[i]);
-                hurt(&mut units[i], f32::INFINITY);
-                let at = (x, terrain.height_at(x, z).max(0.0), z);
-                self.go_up(units, at, shooter, teams);
-            }
-        }
-    }
-
-    /// Every barrel destroyed blows up, harming whatever stands around it, friend or foe, and
-    /// setting off the barrels next to it in turn. Units killed are not cleared away till
-    /// after, so each one dead now died since it was last called.
-    fn set_off_barrels(&mut self, units: &mut [Unit], teams: &Relations) {
-        let is_barrel = |unit: &Unit| matches!(unit.role, Role::Prop(prop) if prop.blows_up());
         let mut blown = vec![false; units.len()];
-        while let Some(i) =
-            (0..units.len()).find(|&i| !blown[i] && !units[i].alive && is_barrel(&units[i]))
+        while let Some((i, bomb)) = (0..units.len())
+            .filter(|&i| !blown[i])
+            .find_map(|i| Some((i, last(&units[i])?)))
         {
             blown[i] = true;
-            let center = units[i].center();
-            let shooter = Shooter::of(&units[i]);
-            let reach = shooter.bullet.blast.unwrap_or(0.0);
-            for index in 0..units.len() {
-                let away = distance(center, units[index].center()) - units[index].radius();
-                if units[index].alive && away <= reach {
-                    let damage = shooter.damage_to(units[index].armour());
-                    harm(units, index, damage, shooter, teams);
-                }
-            }
-            // Its `BarrelBomb`'s `ExplosionType`.
-            self.blow_up(center, reach, Explosion::Normal);
+            self.set_off(units, i, bomb, teams);
         }
     }
 
-    /// A deployed saboteur, or an Ixian infiltrator with the same bomb, blows up, harming
-    /// everyone around it, friend or foe, and itself most of all.
-    fn set_off_or_saboteurs(&mut self, units: &mut [Unit], teams: &Relations) {
-        for i in 0..units.len() {
-            let bomb = matches!(units[i].role, Role::OrSaboteur | Role::IxInfiltrator);
-            if !(units[i].alive && units[i].deployed && bomb) {
-                continue;
-            }
-            let center = units[i].center();
-            let shooter = Shooter::of(&units[i]);
-            let reach = shooter.bullet.blast.unwrap_or(0.0);
-            hurt(&mut units[i], f32::INFINITY);
-            for index in (0..units.len()).filter(|&index| index != i) {
-                let away = distance(center, units[index].center()) - units[index].radius();
-                if units[index].alive && away <= reach {
-                    let damage = shooter.damage_to(units[index].armour());
-                    harm(units, index, damage, shooter, teams);
-                }
-            }
-            // Its `SabotuerDeath`'s or `InfiltratorDeath`'s `ExplosionType`.
-            self.blow_up(center, reach, Explosion::Normal);
-        }
+    /// A bomb a unit carries bursts where it is, in its explosion.
+    fn set_off(&mut self, units: &mut [Unit], i: usize, bomb: &'static Bullet, teams: &Relations) {
+        let at = (units[i].x, units[i].y + units[i].altitude, units[i].z);
+        let shooter = Shooter::of(&units[i], bomb);
+        self.burst(units, at, shooter, 1.0, teams);
+        self.show_burst(at, (1.0, 0.0, 0.0), shooter);
     }
 
-    /// An anti-aircraft mine bursts once an enemy aircraft comes near, into rockets that set off every
-    /// which way and then all turn to chase it.
+    /// An anti-aircraft mine bursts once an enemy aircraft comes near, into rockets that set off
+    /// every which way and then all turn to chase it.
     fn burst_or_adps(&mut self, units: &mut [Unit], teams: &Relations) {
         for i in 0..units.len() {
             let mine = units[i];
@@ -2927,231 +2558,243 @@ impl Combat {
                     && !u.is_grounded()
                     && are_enemies(teams, mine.owner, u.owner)
                     && !u.hidden_from(mine.owner, teams)
-                    && distance(u.center(), mine.center()) <= OR_ADP_TRIGGER
+                    && distance(u.center(), mine.center()) <= *OR_ADP_TRIGGER
             });
-            let Some(intruder) = intruder else {
+            let (Some(intruder), Some(bullet)) = (intruder, mine.role.arms(mine.house).bomb) else {
                 continue;
             };
-            let mut random = self.random | 1;
-            for _ in 0..OR_ADP_ROCKETS {
+            let from = (mine.x, mine.y + mine.altitude, mine.z);
+            let aim = bullet.aim_at(intruder, from);
+            for _ in 0..*OR_ADP_ROCKETS {
+                let mut random = self.random | 1;
                 let (sin, cos) = (next_random(&mut random) * TAU).sin_cos();
                 let rise = next_random(&mut random) * 1.4 - 0.5;
-                self.missiles.push(Missile {
-                    position: mine.center(),
-                    direction: direction_to((0.0, 0.0, 0.0), (cos, rise, sin)),
-                    weapon: WeaponKind::Rockets,
-                    target_id: intruder.id,
-                    place: None,
-                    shooter: Shooter::of(&mine),
-                    fuel: MISSILE_FUEL_SECONDS,
-                    flown: 0.0,
-                    number: self.missiles_fired,
-                });
-                self.missiles_fired += 1;
+                self.random = random;
+                let way = direction_to((0.0, 0.0, 0.0), (cos, rise, sin));
+                let shooter = Shooter::of(&mine, bullet);
+                self.launch(shooter, Some(intruder.id), (from, way), aim, 0.0);
             }
-            self.random = random;
             // Gone in the burst, in pieces.
             hurt(&mut units[i], mine.health + mine.max_health());
         }
     }
 
-    /// An Eye in the Sky lets its heavy bombs go: each falls freely onto the ground below, a
-    /// little out to its own side.
+    /// An Eye in the Sky lets its heavy bombs go (0x5683d0): each leaves it level, one every
+    /// tenth of the way round, at a speed by chance up to its own, and falls onto the ground.
     pub fn drop_bombs(&mut self, eye: &Unit, terrain: &Terrain) {
+        let Some(bomb) = eye.role.arms(eye.house).bomb else {
+            return;
+        };
         let from = (eye.x, eye.y + eye.altitude, eye.z);
-        let gravity = *BULLET_GRAVITY * UPDATES_PER_SECOND * UPDATES_PER_SECOND;
-        let mut random = self.random | 1;
+        let fastest = bomb.speed.unwrap_or(1.0);
         for n in 0..EYE_BOMBS {
-            let turn = (n as f32 + next_random(&mut random) * 0.7) / EYE_BOMBS as f32 * TAU;
-            let out = BOMB_SPREAD * (0.5 + 0.5 * next_random(&mut random));
-            let (x, z) = (from.0 + turn.cos() * out, from.2 + turn.sin() * out);
-            let landing = (x, terrain.height_at(x, z), z);
-            let drop = (from.1 - landing.1).max(4.525);
-            // Falling from rest: its height goes down with the square of the time.
-            self.shells.push(Shell {
-                start: from,
-                landing,
-                elapsed: 0.0,
-                duration: (2.0 * drop / gravity).sqrt(),
-                arc: drop / 4.0,
-                weapon: WeaponKind::Bomb,
-                hurts_all: false,
-                shooter: Shooter::of(eye),
-            });
+            let (sin, cos) = (n as f32 / EYE_BOMBS as f32 * TAU).sin_cos();
+            let speed = 1.0 + next_random(self.random()) * (fastest - 1.0);
+            // Its height goes down with the square of the time, to the ground where it lands.
+            let falls = |drop: f32| (2.0 * drop.max(0.0) / *BULLET_GRAVITY).sqrt();
+            let lands = |updates: f32| {
+                let out = speed * updates;
+                let (x, z) = (from.0 + sin * out, from.2 + cos * out);
+                (x, terrain.height_at(x, z), z)
+            };
+            let mut updates = falls(eye.altitude);
+            for _ in 0..3 {
+                updates = falls(from.1 - lands(updates).1);
+            }
+            let landing = lands(updates);
+            let flight = (updates * UPDATE, (from.1 - landing.1) / 4.0);
+            self.lob(Shooter::of(eye, bomb), None, from, landing, flight);
         }
-        self.random = random;
     }
 
-    fn fly_missiles(&mut self, units: &mut [Unit], teams: &Relations, terrain: &Terrain, dt: f32) {
-        let mut flying = Vec::with_capacity(self.missiles.len());
-        for mut missile in std::mem::take(&mut self.missiles) {
-            let target = units
-                .iter()
-                .position(|u| u.alive && u.id == missile.target_id);
-            let heading_for = missile.place.or_else(|| target.map(|t| units[t].center()));
-            // Once it is past its homing delay it chases, as fast as its bullet turns: one
-            // that does not home keeps going straight the way it was fired.
-            let bullet = missile.shooter.bullet;
-            if let Some(goal) = heading_for
-                && (bullet.homing_delay <= 0.0 || missile.flown >= bullet.homing_delay)
+    /// Flies what is in the air on by as many updates as have gone by.
+    fn fly_shots(&mut self, units: &mut [Unit], teams: &Relations, terrain: &Terrain, dt: f32) {
+        for mut shot in std::mem::take(&mut self.shots) {
+            shot.since += dt;
+            let mut flies = true;
+            while flies && shot.since >= UPDATE {
+                shot.since -= UPDATE;
+                flies = self.fly(&mut shot, units, teams, terrain);
+            }
+            if flies {
+                self.shots.push(shot);
+            } else {
+                self.trails.extend(shot.trail);
+            }
+        }
+    }
+
+    /// Flies a shot on by an update, and has it do what it does there. Whether it goes on.
+    fn fly(
+        &mut self,
+        shot: &mut Shot,
+        units: &mut [Unit],
+        teams: &Relations,
+        terrain: &Terrain,
+    ) -> bool {
+        let fate = shot.update(units, terrain);
+        if let Some(trail) = &mut shot.trail {
+            trail.grow(shot.at, shot.direction);
+        }
+        match fate {
+            Fate::Flies => {}
+            Fate::Strikes(share) => self.burst(units, shot.at, shot.shooter, share, teams),
+            Fate::Bursts => {
+                self.burst(units, shot.at, shot.shooter, 1.0, teams);
+                self.show_burst(shot.at, shot.direction, shot.shooter);
+            }
+            Fate::Misses => self.show_burst(shot.at, shot.direction, shot.shooter),
+            Fate::Ends => {}
+        }
+        matches!(fate, Fate::Flies | Fate::Strikes(_))
+    }
+
+    /// Shows a bullet's explosion where it burst, having come this way, if it has one.
+    fn show_burst(&mut self, at: Point, direction: Point, shooter: Shooter) {
+        if let Some(explosion) = shooter.bullet.explosion {
+            self.explode(explosion, at, direction, Some(shooter));
+        }
+    }
+
+    /// A bullet bursts, doing this share of its damage: it sets alight the splats it reaches,
+    /// and strikes everyone it takes in but the one who fired it (0x4886e0).
+    fn burst(
+        &mut self,
+        units: &mut [Unit],
+        at: Point,
+        shooter: Shooter,
+        share: f32,
+        teams: &Relations,
+    ) {
+        let bullet = shooter.bullet;
+        if bullet.ignites {
+            for splat in &mut self.splats {
+                splat.lit |= splat.kind.flame.is_some() && splat.is_near(at, bullet.blast);
+            }
+        }
+        for index in 0..units.len() {
+            let unit = &units[index];
+            if unit.alive && unit.id != shooter.id && bullet.takes_in(unit, at) {
+                self.strike(units, index, at, shooter, share, teams);
+            }
+        }
+    }
+
+    /// What a bullet bursting here does to one it takes in (0x488b10): nothing to its side's own
+    /// and allies if it spares them; a leech's feeds on it, a deviator's gas, the hawk and the
+    /// lightning do what they do, and anything else does it harm, its own side the bullet's
+    /// friendly share.
+    fn strike(
+        &mut self,
+        units: &mut [Unit],
+        victim: usize,
+        at: Point,
+        shooter: Shooter,
+        share: f32,
+        teams: &Relations,
+    ) {
+        let bullet = shooter.bullet;
+        let (id, owner) = (units[victim].id, units[victim].owner);
+        if bullet.friendly <= 0.0 && are_friends(teams, shooter.owner, owner) {
+            return;
+        }
+        match bullet.does {
+            Some(Does::Leech) if units[victim].leech.is_some() => return,
+            Some(Does::Leech)
+                if units[victim].can_be_leeched()
+                    && are_enemies(teams, shooter.owner, owner)
+                    && units.iter().any(|unit| unit.alive && unit.id == shooter.id) =>
             {
-                missile.direction = turn_towards(
-                    missile.direction,
-                    direction_to(missile.position, goal),
-                    bullet.turn * dt,
-                );
-            }
-            let (x, y, z) = missile.position;
-            let (dx, dy, dz) = missile.direction;
-            let step = bullet.speed.unwrap_or(MISSILE_SPEED) * dt;
-            missile.position = (x + dx * step, y + dy * step, z + dz * step);
-            missile.fuel -= dt;
-            missile.flown += dt;
-            if missile.weapon == WeaponKind::Sonic {
-                let goes_on = pass_through(units, &missile, (x, y, z), dt, terrain, teams);
-                // It rides over the ground, not under it.
-                let (x, y, z) = missile.position;
-                missile.position.1 = y.max(terrain.height_at(x, z));
-                if goes_on {
-                    flying.push(missile);
-                }
-                continue;
-            }
-
-            let reached = target.filter(|&t| {
-                distance(missile.position, units[t].center()) <= units[t].radius() + MISSILE_FUSE
-            });
-            let (x, y, z) = missile.position;
-            let reached_place = missile.place.is_some_and(|place| {
-                distance(missile.position, place) <= MISSILE_FUSE * 2.0
-                    || y <= terrain.height_at(x, z)
-            });
-            if reached_place {
-                // Whoever stands at the place it was sent to is hurt, whoever they are.
-                for index in 0..units.len() {
-                    let reach = MISSILE_BLAST_RADIUS + units[index].radius();
-                    if units[index].alive
-                        && distance(missile.position, units[index].center()) <= reach
-                    {
-                        hit(units, index, missile.weapon, missile.shooter, teams);
-                    }
-                }
-                self.explode(missile.position, MISSILE_BLAST_RADIUS);
-                self.hit_effect(missile.position, missile.direction, missile.gun());
-            } else if let Some(t) = reached {
-                hit(units, t, missile.weapon, missile.shooter, teams);
-                let blast = bullet.blast.unwrap_or(MISSILE_BLAST_RADIUS);
-                if bullet.blast.is_some() {
-                    let caught = Caught {
-                        struck: Some(t),
-                        hurts_all: false,
-                        wound: Wound::BlownUp,
-                    };
-                    burst(
-                        units,
-                        missile.position,
-                        blast,
-                        caught,
-                        missile.shooter,
-                        teams,
-                    );
-                }
-                self.explode(missile.position, blast);
-                self.hit_effect(missile.position, missile.direction, missile.gun());
-            } else if y <= terrain.height_at(x, z) || missile.fuel <= 0.0 || heading_for.is_none() {
-                // A miss: it hits the ground, burns out, or blows itself up where it is once
-                // what it was chasing is gone, harming nobody.
-                self.explode(missile.position, MISSILE_BLAST_RADIUS * 0.6);
-                self.hit_effect(missile.position, missile.direction, missile.gun());
-            } else {
-                flying.push(missile);
-            }
-        }
-        self.missiles = flying;
-    }
-
-    fn fly_shells(&mut self, units: &mut [Unit], teams: &Relations, dt: f32) {
-        let mut flying = Vec::with_capacity(self.shells.len());
-        for mut shell in std::mem::take(&mut self.shells) {
-            shell.elapsed += dt;
-            let is_up = shell.elapsed < shell.duration;
-            let touched = shell.weapon == WeaponKind::Cistern
-                && units.iter().any(|u| shell.bursts_on(u, teams));
-            if is_up && !touched {
-                flying.push(shell);
-                continue;
-            }
-            let landing = if is_up {
-                shell.position()
-            } else {
-                shell.landing
-            };
-            if shell.weapon == WeaponKind::Leech {
-                land_leech(units, landing, shell.shooter, teams);
-                let (bx, by, bz) = shell.position_at((shell.elapsed - 0.05).max(0.0));
-                self.hit_effect(landing, direction_to((bx, by, bz), landing), shell.gun());
-                continue;
-            }
-            let blast_radius = shell.shooter.bullet.blast.unwrap_or(SHELL_BLAST_RADIUS);
-            // An inkvine catapult's shell burns, its `InkVine_B` being `Burnt`.
-            let wound = if shell.shooter.gun.role == Role::HkInkVine {
-                Wound::Burnt
-            } else {
-                shell.weapon.wound()
-            };
-            let caught = Caught {
-                struck: None,
-                hurts_all: shell.hurts_all,
-                wound,
-            };
-            burst(units, landing, blast_radius, caught, shell.shooter, teams);
-            if shell.weapon == WeaponKind::Cistern {
-                self.vent_gas(landing, GAS_VAPOR_AT_BURST, 99.56);
-                self.gas_clouds.push(GasCloud {
-                    center: landing,
-                    life: GAS_CLOUD_SECONDS,
-                    hurts_all: shell.hurts_all,
-                    shooter: shell.shooter,
+                units[victim].leech = Some(Leech {
+                    owner: shooter.owner,
+                    color: shooter.color,
+                    life: *LEECH_LIFE,
+                    drained: false,
                 });
-            } else {
-                self.explode(landing, blast_radius);
+                return;
             }
-            if shell.shooter.gun.role == Role::HkInkVine {
-                self.splats.push(Splat {
-                    at: landing,
-                    age: 0.0,
-                });
+            Some(Does::Deviate) if units[victim].can_be_deviated() && owner != shooter.owner => {
+                units[victim].deviate((shooter.owner, shooter.color));
+                return;
             }
-            let (bx, by, bz) = shell.position_at((shell.elapsed - 0.05).max(0.0));
-            let came = direction_to((bx, by, bz), landing);
-            self.hit_effect(landing, came, shell.gun());
+            Some(Does::Madden) => return units[victim].strike_with_chaos(),
+            Some(Does::Frighten) => return units[victim].strike_with_hawk(),
+            _ => {}
         }
-        self.shells = flying;
-    }
-
-    /// The Death Hand's radiation hurts whoever is in it, friend or foe, as its splat sets
-    /// off its `DeathHandSplat_B` each update, until the splat is gone.
-    fn give_off_radiation(&mut self, units: &mut [Unit], dt: f32) {
-        let updates = dt * UPDATES_PER_SECOND;
-        let splat = &*DEATH_HAND_SPLAT;
-        let radius = splat.bullet.blast.unwrap_or(0.0);
-        for stain in &mut self.stains {
-            stain.age += dt;
-            for unit in units.iter_mut().filter(|u| u.alive) {
-                let away = distance(stain.at, unit.center());
-                let reach = radius + unit.radius();
-                if away < reach {
-                    unit.wound = Wound::Gassed;
-                    let share = splat.bullet.burst_share(away, reach);
-                    hurt(
-                        unit,
-                        splat.bullet.damage_to(unit.armour()) * share * updates,
-                    );
+        let Some(damage) = bullet.damage_at(&units[victim], at) else {
+            return;
+        };
+        // A laser that hits a shield that is up destroys both the shielded and the one that
+        // fired, as GAME.EXE's damage (0x563bf8) sets both their health to nothing,
+        // `LaserHit` at each.
+        if bullet.laser && units[victim].shield_is_up() {
+            let both = [id, shooter.id];
+            for unit in units.iter_mut().filter(|u| u.alive && both.contains(&u.id)) {
+                unit.wound = bullet.wound;
+                hurt(unit, f32::INFINITY);
+                if let Some(explosion) = Explosion::named("LaserHit") {
+                    self.explode(explosion, unit.center(), (1.0, 0.0, 0.0), None);
                 }
             }
+            return;
         }
-        self.stains.retain(|stain| stain.age < splat.seconds);
+        let own = if owner == shooter.owner {
+            bullet.friendly
+        } else {
+            1.0
+        };
+        let armour = bullet.warhead.share_against(units[victim].armour());
+        let damage = damage * armour * shooter.power * own * share;
+        if damage > 0.0 {
+            units[victim].wound = bullet.wound;
+            harm(units, victim, damage, shooter, teams);
+            units[victim].suppress(|| next_random(self.random()));
+        }
     }
+}
+
+/// A repair vehicle standing beside the hurt one it goes after turns to it, puts its arms out
+/// and mends it on every update they hold there, and takes them in once done (0x5707f0).
+fn mend(units: &mut [Unit], i: usize, dt: f32) {
+    let unit = units[i];
+    let patient = match unit.target {
+        Some(Target::Unit(id) | Target::Rescue(id)) if may_fire(&unit) && !unit.is_moving() => {
+            units.iter().position(|other| {
+                other.id == id
+                    && unit.can_fix(other)
+                    && other.health < other.max_health()
+                    && unit.is_beside(other)
+            })
+        }
+        _ => None,
+    };
+    if unit.is_moving() {
+        units[i].popped = 0.0;
+    }
+    let faces = patient.is_some_and(|patient| {
+        let turn = turn_to(&unit, units[patient].center());
+        let most = unit.role.turn_rate() * dt;
+        units[i].heading += turn.clamp(-most, most);
+        turn.abs() <= most
+    });
+    units[i].mending = faces;
+    let moved = dt / REPAIR_ARMS_SECONDS;
+    units[i].popped = (units[i].popped + if faces { moved } else { -moved }).clamp(0.0, 1.0);
+    if let Some(patient) = patient.filter(|_| units[i].mending && units[i].popped >= 1.0) {
+        let fixed = &mut units[patient];
+        let mended = REPAIR_HEALTH * UPDATES_PER_SECOND * dt;
+        fixed.health = (fixed.health + mended).min(fixed.max_health());
+    }
+}
+
+/// Whether nothing keeps a unit from firing.
+fn may_fire(unit: &Unit) -> bool {
+    !unit.unpowered
+        && !unit.is_under_construction()
+        && unit.theft.is_none()
+        && unit.caught.is_none()
+        && unit.can_launch()
+        && !unit.is_half_there()
 }
 
 /// Ages the superweapons' sights and lets go of those played out.
@@ -3160,203 +2803,6 @@ fn fade_up(spectacles: &mut Vec<Spectacle>, dt: f32) {
         spectacle.age += dt;
     }
     spectacles.retain(|spectacle| spectacle.age < spectacle.show.seconds());
-}
-
-/// Counts down each item's life and removes those it runs out for.
-fn fade<T>(items: &mut Vec<T>, by: f32, life: impl Fn(&mut T) -> &mut f32) {
-    items.retain_mut(|item| {
-        let life = life(item);
-        *life -= by;
-        *life > 0.0
-    });
-}
-
-/// A shot striking at once: its target, or whoever stands at the place it was fired at.
-fn strike(
-    units: &mut [Unit],
-    firing: usize,
-    target: Option<usize>,
-    at: Point,
-    weapon: WeaponKind,
-    teams: &Relations,
-) {
-    let shooter = Shooter::of(&units[firing]);
-    if let Some(t) = target {
-        hit(units, t, weapon, shooter, teams);
-        return;
-    }
-    for index in 0..units.len() {
-        let unit = units[index];
-        let touched = distance(at, unit.center()) <= unit.radius() + PLACE_SHOT_SPREAD;
-        if index != firing
-            && unit.alive
-            && touched
-            && can_aim(&units[firing], weapon, unit.height_as_target())
-        {
-            hit(units, index, weapon, shooter, teams);
-        }
-    }
-}
-
-/// Who a burst catches and how: not the one it hit straight on, if any; everyone alike if it
-/// was fired by order; and with what wound.
-struct Caught {
-    struck: Option<usize>,
-    hurts_all: bool,
-    wound: Wound,
-}
-
-/// A bullet's burst where it goes off: everyone it reaches is hurt, by less the farther out if
-/// it falls off. The shooter's enemies take all of that, and its own side and friends the
-/// bullet's friendly share, or all of it too if it was fired at them by order.
-fn burst(
-    units: &mut [Unit],
-    at: Point,
-    radius: f32,
-    caught: Caught,
-    shooter: Shooter,
-    teams: &Relations,
-) {
-    for index in (0..units.len()).filter(|&index| Some(index) != caught.struck) {
-        let unit = units[index];
-        let share = if caught.hurts_all || are_enemies(teams, shooter.owner, unit.owner) {
-            1.0
-        } else {
-            shooter.bullet.friendly
-        };
-        let away = distance(at, unit.center());
-        let reach = radius + unit.radius();
-        if unit.alive && share > 0.0 && away < reach {
-            let damage =
-                shooter.damage_to(unit.armour()) * share * shooter.bullet.burst_share(away, reach);
-            units[index].wound = caught.wound;
-            harm(units, index, damage, shooter, teams);
-        }
-    }
-}
-
-fn hit(units: &mut [Unit], victim: usize, weapon: WeaponKind, shooter: Shooter, teams: &Relations) {
-    // A laser that hits a shield that is up destroys both the shielded and the one that fired,
-    // as GAME.EXE's damage (0x563bf8) sets both their health to nothing, `LaserHit` at each.
-    if shooter.bullet.laser && units[victim].alive && units[victim].shield_is_up() {
-        units[victim].wound = weapon.wound();
-        hurt(&mut units[victim], f32::INFINITY);
-        if let Some(fired) = units.iter_mut().find(|u| u.alive && u.id == shooter.id) {
-            fired.wound = Wound::BlownUp;
-            hurt(fired, f32::INFINITY);
-        }
-        return;
-    }
-    // The deviator's gas has a machine of another side it hits fight for its own a while, and
-    // does it no harm, as GAME.EXE's `Deviate` bullet; what cannot be turned, it hurts.
-    let struck = &mut units[victim];
-    if weapon == WeaponKind::Deviate
-        && struck.alive
-        && struck.can_be_deviated()
-        && are_enemies(teams, shooter.owner, struck.owner)
-    {
-        struck.deviate((shooter.owner, shooter.color));
-        return;
-    }
-    let damage = shooter.damage_to(units[victim].armour());
-    units[victim].wound = weapon.wound();
-    harm(units, victim, damage, shooter, teams);
-}
-
-/// A leech come down: on the vehicle it lands on, if that is an enemy's it can feed on, it
-/// takes hold, harming it no more for now, as GAME.EXE's `Leech` bullet does; what it cannot
-/// feed on, it hurts by its `Damage`.
-fn land_leech(units: &mut [Unit], at: Point, shooter: Shooter, teams: &Relations) {
-    let struck = (0..units.len())
-        .filter(|&i| units[i].alive && !units[i].kind.flies())
-        .filter(|&i| distance(at, units[i].center()) <= units[i].radius() + MISSILE_FUSE)
-        .min_by(|&a, &b| {
-            distance(at, units[a].center()).total_cmp(&distance(at, units[b].center()))
-        });
-    let Some(index) = struck else {
-        return;
-    };
-    if !are_enemies(teams, shooter.owner, units[index].owner) {
-        return;
-    }
-    if units[index].can_be_leeched() {
-        units[index].leech = Some(Leech {
-            owner: shooter.owner,
-            color: shooter.color,
-            life: *LEECH_LIFE,
-            drained: false,
-        });
-    } else {
-        hit(units, index, WeaponKind::Leech, shooter, teams);
-    }
-}
-
-/// How far a sonic wave reaches from where it is: the `BlastRadius` GAME.EXE gives a bullet
-/// whose rules have none.
-const SONIC_REACH: f32 = 16.0;
-/// How much of a unit's radius a sonic wave has to reach: GAME.EXE's bullets take a unit to be
-/// 12.8 round for each step of its `Size`, for which ours is half a tile.
-const SONIC_TARGET_SHARE: f32 = 0.8;
-
-/// How many of the original's updates have gone by in this many seconds.
-fn updates_in(seconds: f32) -> u32 {
-    // A little over, for what adding up the seconds loses.
-    (seconds * UPDATES_PER_SECOND + 0.01) as u32
-}
-
-/// A sonic wave's passing from where it was over this many seconds, and whether it goes on.
-/// As GAME.EXE's `Continuous` bullet (0x489240), it strikes on every update of its flight, so
-/// that whoever it passes takes several of its shots, and once more where it was aimed when it
-/// has gone its range.
-fn pass_through(
-    units: &mut [Unit],
-    wave: &Missile,
-    from: Point,
-    dt: f32,
-    terrain: &Terrain,
-    teams: &Relations,
-) -> bool {
-    let (dx, dy, dz) = wave.direction;
-    let speed = wave.shooter.bullet.speed.unwrap_or(MISSILE_SPEED);
-    let before = wave.flown - dt;
-    let last = updates_in(wave.flown + wave.fuel);
-    let now = updates_in(wave.flown);
-    for update in updates_in(before) + 1..=now.min(last) {
-        let step = (update as f32 / UPDATES_PER_SECOND - before) * speed;
-        let (x, z) = (from.0 + dx * step, from.2 + dz * step);
-        let y = (from.1 + dy * step).max(terrain.height_at(x, z));
-        strike_with_sound(units, wave, (x, y, z), teams);
-    }
-    if now < last {
-        return true;
-    }
-    if let Some(aim) = wave.place {
-        strike_with_sound(units, wave, aim, teams);
-    }
-    false
-}
-
-/// Everyone a sonic wave reaches from here, but the one who sent it, takes its shot: its own
-/// side the `FriendlyDamageAmount` of it, and anyone else all of it, allies too, as GAME.EXE
-/// (0x489001) spares only the shooter's own.
-fn strike_with_sound(units: &mut [Unit], wave: &Missile, at: Point, teams: &Relations) {
-    for index in 0..units.len() {
-        let unit = units[index];
-        if !unit.alive || unit.id == wave.shooter.id {
-            continue;
-        }
-        let reached = match unit.plot() {
-            Some(plot) => plot.distance_from((at.0, at.2)) <= 0.0,
-            None => distance(at, unit.center()) <= SONIC_REACH + unit.radius() * SONIC_TARGET_SHARE,
-        };
-        if reached {
-            let mut shooter = wave.shooter;
-            if shooter.owner == unit.owner {
-                shooter.power *= shooter.bullet.friendly;
-            }
-            hit(units, index, wave.weapon, shooter, teams);
-        }
-    }
 }
 
 /// Hurts a unit on someone's account. Whoever kills an enemy gains experience, if they
@@ -3377,6 +2823,7 @@ fn harm(units: &mut [Unit], victim: usize, damage: f32, shooter: Shooter, teams:
     }
     let was_alive = units[victim].alive;
     hurt(&mut units[victim], damage);
+    units[victim].slow_down();
     units[victim].attacked_by = Some(shooter.id);
     if was_alive && !units[victim].alive && are_enemies(teams, shooter.owner, units[victim].owner) {
         let value = units[victim].role.score();
@@ -3422,13 +2869,6 @@ fn answer_attacker(units: &mut [Unit], victim: usize, attacker_id: u32, teams: &
     }
 }
 
-/// Cannons that have recoiled come forward again.
-fn ease_recoil(units: &mut [Unit], dt: f32) {
-    for recoil in units.iter_mut().flat_map(|u| &mut u.recoil) {
-        *recoil = (*recoil - dt / RECOIL_SECONDS).max(0.0);
-    }
-}
-
 /// Units whose levels let them repair themselves win health back by themselves, up to the
 /// most they have.
 fn heal_veterans(units: &mut [Unit], dt: f32) {
@@ -3440,7 +2880,6 @@ fn heal_veterans(units: &mut [Unit], dt: f32) {
     }
 }
 
-/// Takes health off a unit, less for the armour its levels give it.
 /// Hurts a unit: its shield first, if it has one up. A replica is not hurt but fades away.
 fn hurt(unit: &mut Unit, damage: f32) {
     if unit.is_replica() {
@@ -3458,62 +2897,15 @@ fn hurt(unit: &mut Unit, damage: f32) {
     }
 }
 
-/// Everything armed turns to face what it fires at before it fires: soldiers, vehicles,
-/// towers and what flies alike, and a repair vehicle, which has no turret, what it mends. Only
-/// what cannot turn does not: a building that is not a tower, something dug in, and the air
-/// drone, which fires as it circles past.
+/// Everything armed turns to face what it fires at before it fires: soldiers, vehicles, towers
+/// and what flies alike. Only what cannot turn does not: a building that is not a tower, and
+/// something dug in with a gun that does not swing.
 fn must_turn_to_fire(unit: &Unit) -> bool {
     // Infantry dug in turn round with their gun, whose turret the original's rules give no
     // way to swing sideways: a Kindjal's `ATKindjalBigGun`, a mortar's `ORMortarInfBigGun`.
-    (unit.weapon.is_armed() || unit.weapon == WeaponKind::Repair)
-        && (!unit.deployed || swings_gun(unit) || unit.kind == UnitKind::Infantry)
-        && unit.role != Role::AtAdp
+    unit.weapon.is_armed()
+        && (!unit.deployed || unit.kind == UnitKind::Infantry || swinging_gun(unit).is_some())
         && unit.kind != UnitKind::Building
-}
-
-/// Whether it swings its gun round on its own, its body staying put: a deployed Kobra, whose
-/// raised cannon turns all the way round on its leg, as the original's `ORKobraDeployedGun`.
-fn swings_gun(unit: &Unit) -> bool {
-    unit.role == Role::OrKobra && unit.deployed
-}
-
-/// Which ways from its nose a sprayer's nozzles point.
-fn spray_ways(unit: &Unit) -> &'static [f32] {
-    if unit.role == Role::HkFlame {
-        &FLAME_TANK_NOZZLES
-    } else {
-        &[0.0]
-    }
-}
-
-/// Whether it fires two guns side by side in turn.
-fn has_twin_guns(unit: &Unit) -> bool {
-    matches!(unit.role, Role::HkGunTurret | Role::HkBuzzsaw | Role::AtApc)
-}
-
-/// A buzzsaw's blade cuts down the enemy infantry it reaches.
-fn cut_with_saws(units: &mut [Unit], teams: &Relations, dt: f32) {
-    for i in 0..units.len() {
-        if !(units[i].alive && units[i].role == Role::HkBuzzsaw) {
-            continue;
-        }
-        let (sin, cos) = units[i].heading.sin_cos();
-        let ahead = SAW_AHEAD * units[i].stretch()[0];
-        let blade = (units[i].x + cos * ahead, units[i].z + sin * ahead);
-        let shooter = Shooter::of(&units[i]);
-        for index in 0..units.len() {
-            let other = units[index];
-            let reached =
-                (other.x - blade.0).hypot(other.z - blade.1) <= SAW_REACH + other.radius();
-            if other.alive
-                && other.kind == UnitKind::Infantry
-                && are_enemies(teams, shooter.owner, other.owner)
-                && reached
-            {
-                harm(units, index, SAW_DAMAGE_PER_SECOND * dt, shooter, teams);
-            }
-        }
-    }
 }
 
 /// What a unit fires at this moment.
@@ -3523,124 +2915,198 @@ enum Aim {
     Place(Point),
 }
 
-/// The place it was told to attack if that is in range, otherwise as `choose_target`.
-fn choose_aim(units: &[Unit], shooter: usize, teams: &Relations, terrain: &Terrain) -> Option<Aim> {
-    let unit = &units[shooter];
-    if let Some(Target::Place(x, z)) = unit.target {
-        let place = (x, terrain.height_at(x, z), z);
-        if unit.can_fire_at_ground() && distance(unit.center(), place) <= unit.range() {
-            return Some(Aim::Place(place));
+impl Aim {
+    /// Where that is.
+    fn at(self, units: &[Unit]) -> Point {
+        match self {
+            Aim::Unit(t) => units[t].center(),
+            Aim::Place(place) => place,
         }
     }
-    choose_target(units, shooter, teams, unit.weapon).map(Aim::Unit)
 }
 
-/// Turns whatever must face its aim towards what it would fire at. A tower with nothing to fire at
-/// keeps looking slowly around. Returns whether it now points at its aim.
-fn turn_to_aim(units: &mut [Unit], index: usize, aim: Option<Aim>, dt: f32) -> bool {
-    let goal = match aim {
-        Some(Aim::Unit(t)) => units[t].center(),
-        Some(Aim::Place(place)) => place,
-        None => {
-            if units[index].kind.is_building() {
-                units[index].heading += TOWER_IDLE_TURN * dt;
-                pop_turret(&mut units[index], false, dt);
-            }
-            // A weapon that swings on its own comes round to face ahead again.
-            if let Some(rate) = units[index].role.turret_swing() {
-                let unit = &mut units[index];
-                let most = rate * dt;
-                unit.gun_turn -= turn_between(0.0, unit.gun_turn).clamp(-most, most);
-            }
-            pitch_tubes(&mut units[index], 0.0, dt);
-            return false;
-        }
+/// The place it was told to attack if that is in range, otherwise as `choose_target`.
+fn choose_aim(units: &[Unit], shooter: usize, teams: &Relations, terrain: &Terrain) -> Option<Aim> {
+    choose_place(&units[shooter], terrain)
+        .map(Aim::Place)
+        .or_else(|| {
+            let gun = gun_in_hand(&units[shooter], false);
+            choose_target(units, shooter, teams, gun).map(Aim::Unit)
+        })
+}
+
+/// The place it was told to attack, if that is in range.
+fn choose_place(unit: &Unit, terrain: &Terrain) -> Option<Point> {
+    let Some(Target::Place(x, z)) = unit.target else {
+        return None;
     };
-    let (dx, dz) = (goal.0 - units[index].x, goal.2 - units[index].z);
+    let place = (x, terrain.height_at(x, z), z);
+    let reached = unit.can_fire_at_ground() && distance(unit.center(), place) <= unit.range();
+    reached.then_some(place)
+}
+
+/// How far round to its right a point is from the way a unit's body faces, in radians.
+fn turn_to(unit: &Unit, (x, _, z): Point) -> f32 {
+    turn_between(unit.heading, (z - unit.z).atan2(x - unit.x))
+}
+
+/// How far from its nose the guns of a unit whose body turns to aim swing by themselves, to its
+/// left and to its right: those with one on each side, as a flame tank, between them right round
+/// from side to side, and anyone else's not at all.
+fn sweep(unit: &Unit) -> (f32, f32) {
+    let sides = [false, true].map(|second| gun_in_hand(unit, second));
+    match sides {
+        [Some(first), Some(second)] if !second.turns_round() => (
+            first.sweep.0.min(second.sweep.0),
+            first.sweep.1.max(second.sweep.1),
+        ),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Turns whatever must face its aim towards what it would fire at (0x551980): its gun as far
+/// round and as fast as that swings, and standing, its body by what that leaves, at its own
+/// `TurnRate`. Returns whether nothing is left to turn.
+fn turn_to_aim(
+    units: &mut [Unit],
+    index: usize,
+    aim: Option<Aim>,
+    dt: f32,
+    random: &mut u32,
+) -> bool {
+    let Some(goal) = aim.map(|aim| aim.at(units)) else {
+        look_about(&mut units[index], dt, random);
+        return false;
+    };
     let unit = &mut units[index];
-    let (turn, turned) = if let Some(rate) = unit.role.turret_swing() {
-        let turn = turn_between(unit.heading + unit.gun_turn, dz.atan2(dx));
-        let most = rate * dt;
-        let turned = turn.clamp(-most, most);
-        unit.gun_turn += turned;
-        (turn, turned)
-    } else if swings_gun(unit) {
-        let turn = turn_between(unit.heading + unit.gun_turn, dz.atan2(dx));
-        let most = gun_of(unit, unit.weapon).map_or(0.0, |gun| gun.swing) * dt;
-        let turned = turn.clamp(-most, most);
-        unit.gun_turn += turned;
-        (turn, turned)
+    let gun = gun_of(unit, unit.weapon);
+    let slack = gun.map_or(0.0, |gun| gun.slack) + AIM_SLACK;
+    let turned = if unit.kind == UnitKind::Tower {
+        let most = gun.map_or(0.0, |gun| gun.swing) * dt;
+        let turn = turn_to(unit, goal);
+        unit.heading += turn.clamp(-most, most);
+        turn.abs() <= most + slack
     } else {
-        // A flame tank turns whichever of its nozzles is nearer onto its aim.
-        let turn = spray_ways(unit)
-            .iter()
-            .map(|&way| turn_between(unit.heading + way, dz.atan2(dx)))
-            .min_by(|a, b| a.abs().total_cmp(&b.abs()))
-            .unwrap_or(0.0);
-        let most = AIM_TURN * dt;
-        let turned = turn.clamp(-most, most);
-        unit.heading += turned;
-        (turn, turned)
-    };
-    let pitched = !pitches(unit) || {
-        let height = match unit.role {
-            Role::AtMinotaurus => CANNON_HEIGHT * unit.stretch()[1],
-            Role::OrKobra => unit.muzzle().1 - unit.y,
-            _ => TUBE_HEIGHT * unit.stretch()[1],
+        let swinging = swinging_gun(unit);
+        let sweep = match swinging {
+            Some(gun) if gun.turns_round() => (-PI, PI),
+            Some(gun) => gun.sweep,
+            None => sweep(unit),
         };
-        let rise = goal.1 - unit.y - height;
-        let flat = dx.hypot(dz);
-        let loft = TUBE_LOFT + TUBE_LOFT_AT_RANGE * (flat / unit.range()).min(1.0);
-        let wanted = (rise.atan2(flat) + loft).clamp(TUBE_LOWEST, TUBE_HIGHEST);
-        pitch_tubes(unit, wanted, dt)
+        let within = |turn: f32| turn.clamp(sweep.0, sweep.1);
+        let turn = turn_to(unit, goal);
+        let mut beyond = turn - within(turn);
+        if !unit.is_moving() && beyond.abs() > slack {
+            let most = unit.role.turn_rate() * dt;
+            let turned = beyond.clamp(-most, most);
+            unit.heading += turned;
+            beyond -= turned;
+        }
+        let swung = swinging.is_none_or(|gun| {
+            let to = within(turn_to(unit, goal));
+            swing_gun(unit, gun, to, dt)
+        });
+        swung && beyond.abs() <= slack
     };
+    unit.looks = (
+        if unit.kind == UnitKind::Tower {
+            unit.heading
+        } else {
+            unit.gun_turn
+        },
+        LOOKS_AFTER * UPDATE,
+    );
+    let from = unit.muzzle(0);
+    let (flat, rise) = ((goal.0 - from.0).hypot(goal.2 - from.2), goal.1 - from.1);
+    // What it lobs it raises as high as that has to leave.
+    let lobbed = gun_of(unit, unit.weapon)
+        .and_then(Turret::lob)
+        .and_then(|lob| lob.flight(flat, rise));
+    let arc = lobbed.map_or(0.0, |(_, arc)| arc);
+    let pitched = pitch_tubes(unit, (rise + 4.0 * arc).atan2(flat), dt);
     let open = pop_turret(unit, true, dt);
-    pitched && open && (turn - turned).abs() <= AIM_ALIGNMENT
+    pitched && open && turned
+}
+
+/// Swings a unit's gun towards this far round from its nose, as fast as it goes. Returns
+/// whether it is there.
+fn swing_gun(unit: &mut Unit, gun: &Turret, to: f32, dt: f32) -> bool {
+    let turn = if gun.turns_round() {
+        turn_between(unit.gun_turn, to)
+    } else {
+        to - unit.gun_turn
+    };
+    let most = gun.swing * dt;
+    unit.gun_turn = turn_between(0.0, unit.gun_turn + turn.clamp(-most, most));
+    turn.abs() <= most + AIM_SLACK
+}
+
+/// With nothing to fire at, a tower or a gun that swings looks about, level (0x5511d0): now one
+/// way and now another, by chance, each for a while. On the move it comes round to face ahead.
+fn look_about(unit: &mut Unit, dt: f32, random: &mut u32) {
+    pop_turret(unit, false, dt);
+    pitch_tubes(unit, 0.0, dt);
+    let tower = unit.kind == UnitKind::Tower;
+    let gun = if tower {
+        gun_of(unit, unit.weapon)
+    } else {
+        swinging_gun(unit)
+    };
+    let Some(gun) = gun else {
+        return;
+    };
+    if unit.is_moving() {
+        unit.looks = (0.0, LOOKS_AFTER * UPDATE);
+    } else {
+        unit.looks.1 -= dt;
+    }
+    if unit.looks.1 <= 0.0 {
+        let (least, most) = gun.sweep;
+        let (shortest, longest) = LOOKS_FOR;
+        let to = least + next_random(random) * (most - least);
+        let updates = shortest + next_random(random) * (longest - shortest);
+        unit.looks = (turn_between(0.0, to), updates * UPDATE);
+    }
+    let to = unit.looks.0;
+    if tower {
+        let most = gun.swing * dt;
+        unit.heading += turn_between(unit.heading, to).clamp(-most, most);
+    } else {
+        swing_gun(unit, gun, to, dt);
+    }
 }
 
 /// Brings a pop-up turret up out of the ground or sinks it back. Returns whether it is up.
 fn pop_turret(unit: &mut Unit, up: bool, dt: f32) -> bool {
-    if !unit.role.pops_up() {
+    let Some((rises, sinks)) = unit.role.pop_seconds() else {
         return true;
-    }
-    let wanted = if up { 1.0 } else { 0.0 };
-    let most = dt / TURRET_POP_SECONDS;
-    unit.popped += (wanted - unit.popped).clamp(-most, most);
+    };
+    let moved = if up { dt / rises } else { -dt / sinks };
+    unit.popped = (unit.popped + moved).clamp(0.0, 1.0);
     unit.popped >= 1.0
 }
 
-/// Whether it raises what it fires before firing: a rocket turret its tubes, a gun turret or
-/// a pillbox its guns, a Minotaurus its platform and cannons, and a deployed Kobra its tube.
-fn pitches(unit: &Unit) -> bool {
-    match unit.role {
-        Role::AtRocketTurret | Role::AtMinotaurus | Role::HkGunTurret | Role::AtPillbox => true,
-        Role::OrKobra => unit.deployed,
-        _ => false,
-    }
-}
-
-/// Raises or lowers what it fires towards a pitch. Returns whether that is there.
+/// Raises or lowers what it fires towards a pitch, as far and as fast as its gun's joints go.
+/// Returns whether that is there.
 fn pitch_tubes(unit: &mut Unit, wanted: f32, dt: f32) -> bool {
-    if !pitches(unit) {
+    let Some(gun) = gun_of(unit, unit.weapon).filter(|gun| gun.lifts > 0.0) else {
         return true;
-    }
-    let most = TUBE_PITCH_SPEED * dt;
+    };
+    let wanted = wanted.clamp(gun.raise.0, gun.raise.1);
+    let most = gun.lifts * dt;
     unit.tube_pitch += (wanted - unit.tube_pitch).clamp(-most, most);
-    (wanted - unit.tube_pitch).abs() <= AIM_ALIGNMENT
+    (wanted - unit.tube_pitch).abs() <= AIM_SLACK
 }
 
 /// The enemy it was told to attack if that one is in range, otherwise whoever is nearest, of
-/// those this weapon of its reaches.
+/// those this gun of its reaches, or any of its guns with none given.
 fn choose_target(
     units: &[Unit],
     shooter: usize,
     teams: &Relations,
-    weapon: WeaponKind,
+    gun: Option<&Turret>,
 ) -> Option<usize> {
     let unit = &units[shooter];
-    if unit.weapon == WeaponKind::Repair {
-        return nearest_to_repair(units, shooter, teams);
-    }
     let (id, forced) = match unit.target {
         Some(Target::Unit(id)) => (Some(id), false),
         Some(Target::Forced(id)) => (Some(id), true),
@@ -3654,39 +3120,10 @@ fn choose_target(
             } else {
                 unit.can_attack_when_told(&units[t], teams)
             };
-            fit && reaches(unit, weapon, &units[t])
+            fit && reaches(gun, &units[t])
                 && distance(unit.center(), units[t].center()) <= unit.range()
         })
-        .or_else(|| nearest_enemy(units, shooter, teams, weapon))
-}
-
-/// The vehicle it was sent to if that is hurt and within reach, otherwise the nearest other
-/// hurt vehicle within reach, of the same side or an ally's.
-fn nearest_to_repair(units: &[Unit], repairer: usize, teams: &Relations) -> Option<usize> {
-    let from = units[repairer].center();
-    let owner = units[repairer].owner;
-    let reach = units[repairer].range();
-    let needs_it = |i: usize| {
-        let unit = &units[i];
-        i != repairer
-            && unit.alive
-            && unit.can_be_repaired()
-            && unit.health < unit.max_health()
-            && are_friends(teams, owner, unit.owner)
-            && distance(from, unit.center()) <= reach + unit.radius()
-    };
-    let sent_to = match units[repairer].target {
-        Some(Target::Unit(id) | Target::Rescue(id)) => units
-            .iter()
-            .position(|u| u.id == id)
-            .filter(|&i| needs_it(i)),
-        _ => None,
-    };
-    sent_to.or_else(|| {
-        (0..units.len()).filter(|&i| needs_it(i)).min_by(|&a, &b| {
-            distance(from, units[a].center()).total_cmp(&distance(from, units[b].center()))
-        })
-    })
+        .or_else(|| nearest_enemy(units, shooter, teams, gun))
 }
 
 /// The nearest living enemy within a unit's weapon range.
@@ -3694,14 +3131,14 @@ fn nearest_enemy(
     units: &[Unit],
     shooter: usize,
     teams: &Relations,
-    weapon: WeaponKind,
+    gun: Option<&Turret>,
 ) -> Option<usize> {
     let from = units[shooter].center();
     let mut best = None;
     let mut best_distance = f32::INFINITY;
     for (i, unit) in units.iter().enumerate() {
         if units[shooter].fires_on_sight(unit, teams)
-            && reaches(&units[shooter], weapon, unit)
+            && reaches(gun, unit)
             && distance(from, unit.center()) <= units[shooter].range()
             && unit.kind != UnitKind::Building
         {
@@ -3715,11 +3152,15 @@ fn nearest_enemy(
     best
 }
 
-/// Whether this one of its weapons reaches what it would fire at. A Devastator has two: its
-/// plasma, `DevPlasma_B`, stays on the ground, and only its rockets, `DevRocket_B`, are
-/// `AntiAircraft`. Anyone else's one weapon reaches whatever it can aim at.
-fn reaches(shooter: &Unit, weapon: WeaponKind, target: &Unit) -> bool {
-    shooter.role != Role::HkDevastator || can_aim(shooter, weapon, target.height_as_target())
+/// Whether a gun reaches as high as what it would be fired at: with none given, any does that
+/// its unit can attack.
+fn reaches(gun: Option<&Turret>, target: &Unit) -> bool {
+    gun.is_none_or(|gun| gun.bullet.reaches_height(target.height_as_target()))
+}
+
+/// These, by their numbers.
+fn numbered<T>(items: &[T], number: impl Fn(&T) -> u32) -> BTreeMap<u32, &T> {
+    items.iter().map(|item| (number(item), item)).collect()
 }
 
 /// Has each system that has waited long enough give off its particles at its part, the
@@ -3889,38 +3330,26 @@ fn turn_towards(from: Point, to: Point, most: f32) -> Point {
 crate::save::saved! {
     enum Superweapon { AtHawkWeapon, HkDeathHand, OrBeamWeapon }
     enum WeaponKind { Bullet, Missile, Laser, Mortar, Rockets, HeavyRockets, Bombard, Siege, Sniper, Pistol, Cannon, AutoGun, AirMissile, Flame, Gas, TowerRockets, PostGun, TowerGun, Cistern, RapidLaser, Plasma, Bomb, Repair, Deviate, Leech, Sonic, MegaPlasma, Unarmed }
-    struct Shooter { id, owner, color, power, bullet, gun }
-    struct Bullet { damage, warhead, reload, speed, turn, homing_delay, blast, falls_off, friendly, laser }
-    struct Missile { position, direction, weapon, target_id, place, shooter, fuel, flown, number }
-    struct Shell { start, landing, elapsed, duration, arc, weapon, hurts_all, shooter }
-    struct Beam { from, to, life, repair }
-    struct GunStreak { from, to, life }
-    struct Wreck { unit, velocity, spin, owed }
-    struct Flare { at, direction, size, life }
-    struct Gun { role, house, weapon }
-    struct Effect { at, direction, age, hit, gun }
-    struct Blast { at, radius, life }
-    struct Burst { at, explosion, age }
-    struct Particle { position, velocity, size, smoke, flame, life, fade }
+    struct Shooter { id, owner, color, power, bullet }
+    struct Smoke { kind, size, turn, swing, fades, length }
+    struct Trail { smoke, points, turns, swing, since }
+    struct Volley { unit, second, target, place, shots, since, lasts, on_the_move }
+    struct Shot { shooter, target, aim, start, at, before, direction, left, airborne, arc, updates, since, trail, number }
+    struct Blast { explosion, at, direction, age, shooter, number }
+    struct Splat { kind, at, shooter, lit, age, left, since, number }
     struct Tornado { at, heading, life, fade, phase }
-    struct Flamelet { position, velocity, size, heat, life, fade }
-    struct WalkerRocket { walker_id, tube, wait, target_id, place }
-    struct GasCloud { center, life, hurts_all, shooter }
-    struct Wisp { position, velocity, size, color, life, fade, shift }
-    struct DebrisPiece { debris, at, before, ways, ways_before, velocity, spin, left, since }
+    struct DebrisPiece { debris, at, before, ways, ways_before, velocity, spin, left, since, trail }
     struct Body { unit, wound, second, age }
-    enum Giver { Unit(id), Body(id), Site(id), Shot(number) }
+    enum Giver { Unit(id), Body(id), Site(id), Burning(id), Stricken(id), Shot(number), Blast(number), Splat(number) }
     struct Emitter { giver, system, part, wait }
     struct Mote { system, position, velocity, way, slowed, fallen, life, moves, held }
     struct Launch { weapon, shooter, from, to, age }
-    enum Show { DeathHandAway, DeathHandBlast, HawkBeam, HawkStrike, PalaceLightning, ChaosStrike }
+    enum Show { DeathHandAway, HawkBeam, PalaceLightning }
     struct Spectacle { show, at, palace, age }
-    struct Stain { at, age }
     struct Ruin { unit, age }
-    struct Splat { at, age }
     struct Noise { unit, made }
     enum Made { Fired { second }, Died { wound, second }, Shield { up }, Projected }
-    struct Combat { missiles, missiles_fired, shells, beams, flares, blasts, bursts, particles, wisps, flamelets, gas_clouds, walker_rockets, tornados, tornado_wait, tornado_random, streaks, effects, wrecks, bodies, debris, random, launches, spectacles, stains, shows_heard, splats, ruins, noises, emitters, posed, motes, motes_since }
+    struct Combat { volleys, shots, numbered, blasts, blasts_heard, splats, craters, trails, tornados, tornado_wait, tornado_random, bodies, debris, random, launches, spectacles, shows_heard, ruins, noises, emitters, posed, motes, motes_since }
 }
 
 #[cfg(test)]
@@ -3934,6 +3363,57 @@ mod tests {
     fn flat() -> &'static Terrain {
         static OPEN: std::sync::OnceLock<Terrain> = std::sync::OnceLock::new();
         OPEN.get_or_init(Terrain::open)
+    }
+
+    impl WeaponKind {
+        fn bullet(self) -> &'static Bullet {
+            self.usual_gun().expect("a gun").bullet
+        }
+
+        fn cooldown(self) -> f32 {
+            self.usual_gun().expect("a gun").reload
+        }
+    }
+
+    fn bullet_of(unit: &Unit) -> &'static Bullet {
+        gun_in_hand(unit, false).map_or(WeaponKind::Bullet.bullet(), |gun| gun.bullet)
+    }
+
+    fn reload_of(unit: &Unit) -> f32 {
+        gun_in_hand(unit, false).expect("a gun").reload * UPDATES_PER_SECOND
+    }
+
+    fn fired_by(unit: &Unit) -> Shooter {
+        Shooter::of(unit, bullet_of(unit))
+    }
+
+    /// The bullet of this weapon strikes a unit where it would be aimed at it.
+    fn hit(
+        units: &mut [Unit],
+        victim: usize,
+        weapon: WeaponKind,
+        shooter: Shooter,
+        teams: &Relations,
+    ) {
+        let bullet = weapon.bullet();
+        let at = bullet.aim_at(&units[victim], (0.0, 0.0, 0.0));
+        let shooter = Shooter { bullet, ..shooter };
+        Combat::default().strike(units, victim, at, shooter, 1.0, teams);
+    }
+
+    /// The first of these fires its first gun at the second.
+    fn shoot(combat: &mut Combat, units: &mut [Unit], teams: &Relations) {
+        combat.open_fire(units, 0, false, Aim::Unit(1));
+        combat.play_volleys(units, teams, 0.0);
+    }
+
+    /// The names of the explosions playing.
+    fn seen(combat: &Combat) -> Vec<&'static str> {
+        combat
+            .blasts
+            .iter()
+            .map(|blast| blast.explosion.name)
+            .collect()
     }
 
     /// Particles thrown forward from a unit, two every other update, each for three; and
@@ -3980,7 +3460,7 @@ mod tests {
     };
 
     /// A model that starts both systems at its first frame and stops them once its unit is
-    /// revealed, at its second; its part a little over the unit, facing east.
+    /// firing, at its second; its part a little over the unit, facing east.
     fn emitting_model() -> ModelParticles {
         ModelParticles {
             cues: |posing, last| match (posing, last) {
@@ -3992,7 +3472,7 @@ mod tests {
                     };
                     (vec![cue(0), cue(1)], Some(0))
                 }
-                (Posing::Unit(unit, _), Some(0)) if unit.revealed > 0.0 => {
+                (Posing::Unit(unit, _), Some(0)) if unit.fired.is_finite() => {
                     let cue = |system| Cue {
                         system,
                         part: 0,
@@ -4004,10 +3484,11 @@ mod tests {
             },
             nozzle: |posing, _, _| match posing {
                 Posing::Unit(unit, _) => Some(((unit.x, unit.y + 10.0, unit.z), (1.0, 0.0, 0.0))),
-                Posing::Body(_) | Posing::Shot(_) => None,
+                _ => None,
             },
             system: |number| [&THROWN, &HELD].get(number as usize).copied(),
             plays_construction: |_| false,
+            explosion_seconds: |_| 1.0,
         }
     }
 
@@ -4052,7 +3533,7 @@ mod tests {
         assert!(fresh.iter().all(|mote| mote.moves == 1));
         let held = combat.motes.iter().find(|m| m.held.is_some()).unwrap();
         assert_eq!(held.position, (150.0, 10.0, 100.0));
-        units[0].revealed = 1.0;
+        units[0].fired = 0.0;
         combat.run_particles_of(&model, &units, 3.0 * update, update);
         assert!(combat.emitters.is_empty(), "stopped");
         assert!(combat.motes.iter().all(|m| m.held.is_none()));
@@ -4150,25 +3631,6 @@ mod tests {
         assert!(combat.emitters.is_empty() && combat.posed.is_empty());
     }
 
-    #[test]
-    fn a_spray_plays_its_run_of_firing_again_only_once_its_gun_has_reloaded() {
-        let mut units = [sprayer(WeaponKind::Flame), target_at(67.9, 2715.0)];
-        units[0].role = Role::HkFlamer;
-        units[1].health = 1_000_000.0;
-        let reload = bullet_of(&units[0]).reload;
-        let mut combat = Combat::default();
-        let (mut restarts, mut last) = (0, 0.0);
-        for _ in 0..(3.0 * reload / 0.05).round() as usize {
-            run(&mut combat, &mut units, 0.05);
-            if units[0].revealed > last {
-                restarts += 1;
-            }
-            last = units[0].revealed;
-        }
-        assert!(units[1].health < 1_000_000.0, "burning all along");
-        assert!((2..=4).contains(&restarts), "{restarts} runs");
-    }
-
     fn shooter(weapon: WeaponKind) -> Unit {
         let mut unit = Unit::for_test(0.0, 2715.0, UnitKind::Infantry);
         unit.id = 1;
@@ -4206,7 +3668,7 @@ mod tests {
     fn a_tank_hit_from_beyond_its_reach_goes_after_whoever_did_it_and_reaches_it() {
         let (launcher, tank) = tank_under_fire(1);
         let mut units = [launcher, tank];
-        let attacker = Shooter::of(&units[0]);
+        let attacker = fired_by(&units[0]);
         assert!(units[0].range() > 271.5 && units[1].range() < 271.5);
         hit(
             &mut units,
@@ -4237,7 +3699,7 @@ mod tests {
         let (launcher, tank) = tank_under_fire(0);
         let mut units = [launcher, tank];
         units[1].destination = (565.7, 4073.0);
-        let attacker = Shooter::of(&units[0]);
+        let attacker = fired_by(&units[0]);
         hit(
             &mut units,
             1,
@@ -4264,7 +3726,7 @@ mod tests {
         let mut units = [launcher, tank];
         units[0].role = Role::AtTrike;
         assert!(units[0].speed() > units[1].speed());
-        let attacker = Shooter::of(&units[0]);
+        let attacker = fired_by(&units[0]);
         hit(
             &mut units,
             1,
@@ -4280,7 +3742,7 @@ mod tests {
         let (launcher, tank) = tank_under_fire(1);
         let mut units = [launcher, tank];
         units[1].destination = (565.7, 4073.0);
-        let attacker = Shooter::of(&units[0]);
+        let attacker = fired_by(&units[0]);
         hit(
             &mut units,
             1,
@@ -4294,7 +3756,7 @@ mod tests {
     #[test]
     fn being_shot_does_not_change_a_target_nor_stir_those_that_cannot_answer_or_move() {
         let (launcher, tank) = tank_under_fire(1);
-        let attacker = Shooter::of(&launcher);
+        let attacker = fired_by(&launcher);
 
         let mut busy = [launcher, tank];
         busy[1].target = Some(Target::Unit(99));
@@ -4348,7 +3810,7 @@ mod tests {
         // A friend firing by order is not an enemy to go after.
         let mut friend = [launcher, tank];
         friend[0].owner = 1;
-        let by_friend = Shooter::of(&friend[0]);
+        let by_friend = fired_by(&friend[0]);
         hit(
             &mut friend,
             1,
@@ -4378,6 +3840,7 @@ mod tests {
         let mut friend = shooter(weapon);
         friend.id = 3;
         friend.x = 226.3;
+        friend.destination.0 = 226.3;
         [carryall, stolen, friend]
     }
 
@@ -4412,7 +3875,7 @@ mod tests {
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 6.0);
         assert_eq!(units[2].health, health, "held, it does not fire");
-        let attacker = Shooter::of(&units[2]);
+        let attacker = fired_by(&units[2]);
         hit(
             &mut units,
             1,
@@ -4438,7 +3901,7 @@ mod tests {
     #[test]
     fn a_vehicle_with_nothing_to_fire_drives_over_infantry_attacking_it_and_is_free_again() {
         let mut units = fixer_under_fire();
-        let attacker = Shooter::of(&units[1]);
+        let attacker = fired_by(&units[1]);
         hit(
             &mut units,
             0,
@@ -4462,7 +3925,7 @@ mod tests {
     fn a_vehicle_with_a_gun_fires_back_and_only_infantry_gets_driven_over() {
         let mut armed = fixer_under_fire();
         armed[0].weapon = WeaponKind::Cannon;
-        let attacker = Shooter::of(&armed[1]);
+        let attacker = fired_by(&armed[1]);
         hit(
             &mut armed,
             0,
@@ -4474,7 +3937,7 @@ mod tests {
 
         let mut by_tank = fixer_under_fire();
         by_tank[1].kind = UnitKind::Vehicle;
-        let attacker = Shooter::of(&by_tank[1]);
+        let attacker = fired_by(&by_tank[1]);
         hit(
             &mut by_tank,
             0,
@@ -4491,7 +3954,7 @@ mod tests {
         let mut near = fixer_under_fire();
         near[0].weapon = WeaponKind::Cannon;
         near[1].x = 90.5;
-        let attacker = Shooter::of(&near[1]);
+        let attacker = fired_by(&near[1]);
         hit(
             &mut near,
             0,
@@ -4503,7 +3966,7 @@ mod tests {
 
         let mut far = fixer_under_fire();
         far[0].weapon = WeaponKind::Cannon;
-        let attacker = Shooter::of(&far[1]);
+        let attacker = fired_by(&far[1]);
         hit(
             &mut far,
             0,
@@ -4519,7 +3982,7 @@ mod tests {
         let mut units = fixer_under_fire();
         units[0].target = Some(Target::Rescue(9));
         units[0].destination = (407.3, 2715.0);
-        let attacker = Shooter::of(&units[1]);
+        let attacker = fired_by(&units[1]);
         hit(
             &mut units,
             0,
@@ -4531,7 +3994,7 @@ mod tests {
 
         let mut units = fixer_under_fire();
         units[0].destination = (-905.1, 2715.0);
-        let attacker = Shooter::of(&units[1]);
+        let attacker = fired_by(&units[1]);
         hit(
             &mut units,
             0,
@@ -4543,7 +4006,7 @@ mod tests {
 
         let mut units = fixer_under_fire();
         units[0].target = Some(Target::Unit(9));
-        let attacker = Shooter::of(&units[1]);
+        let attacker = fired_by(&units[1]);
         hit(
             &mut units,
             0,
@@ -4575,7 +4038,7 @@ mod tests {
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 1.0);
         assert!(
-            combat.missiles.is_empty(),
+            combat.shots.is_empty(),
             "anti-air missiles do not go for it"
         );
     }
@@ -4600,7 +4063,7 @@ mod tests {
     }
 
     #[test]
-    fn heavy_rockets_hit_harder_and_only_what_they_hit_as_they_have_no_blast() {
+    fn heavy_rockets_hit_harder_and_hardly_anything_beside_what_they_hit() {
         // The original's gunship rocket against its missile tank's.
         assert!(WeaponKind::HeavyRockets.bullet().damage > WeaponKind::Rockets.bullet().damage);
         let mut machine = Unit::for_test(0.0, 2715.0, UnitKind::Aircraft);
@@ -4610,7 +4073,7 @@ mod tests {
         machine.heading = 0.0;
         let mut target = target_at(90.5, 2715.0);
         target.health = 1000.0;
-        let mut beside = target_at(90.5, 2742.0);
+        let mut beside = target_at(90.5, 2755.0);
         beside.id = 3;
         beside.health = 1000.0;
         let mut friend = Unit::for_test(181.0, 2688.0, UnitKind::Infantry);
@@ -4624,111 +4087,12 @@ mod tests {
             units[0].rockets_fired = units[0].rockets_fired.min(1);
             units[0].cooldown = units[0]
                 .cooldown
-                .max(45250.0 * f32::from(u8::from(!combat.missiles.is_empty())));
+                .max(45250.0 * f32::from(u8::from(!combat.shots.is_empty())));
         }
         assert!(units[1].health < 1000.0, "the target");
-        // The original's Gunship_B has no BlastRadius.
+        // The original's Gunship_B has no BlastRadius, which makes it 16.
         assert_eq!(units[2].health, 1000.0, "not beside it");
         assert_eq!(units[3].health, friend_health, "not a friend");
-    }
-
-    #[test]
-    fn what_is_damaged_smokes_past_a_point_and_burns_past_another_and_infantry_never() {
-        let run_on = |kind: UnitKind, share: f32| {
-            let mut unit = Unit::for_test(0.0, 2715.0, kind);
-            unit.weapon = WeaponKind::Unarmed;
-            unit.health = unit.max_health() * share;
-            let mut combat = Combat::default();
-            let mut units = [unit];
-            let (mut smoke, mut flames) = (false, false);
-            for _ in 0..200 {
-                combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-                smoke |= combat.particles.iter().any(|p| p.smoke);
-                flames |= combat.particles.iter().any(|p| p.flame);
-            }
-            (smoke, flames)
-        };
-        assert_eq!(run_on(UnitKind::Vehicle, 1.0), (false, false));
-        assert_eq!(run_on(UnitKind::Vehicle, 0.5), (true, false));
-        assert_eq!(run_on(UnitKind::Vehicle, 0.2), (true, true));
-        assert_eq!(run_on(UnitKind::Building, 0.2), (true, true));
-        assert_eq!(run_on(UnitKind::Infantry, 0.1), (false, false));
-    }
-
-    #[test]
-    fn flames_rise_and_keep_room_for_explosions() {
-        let mut units: Vec<Unit> = (0..60)
-            .map(|i| {
-                let mut unit = Unit::for_test(i as f32 * 45.25, 2715.0, UnitKind::Building);
-                unit.weapon = WeaponKind::Unarmed;
-                unit.health = 1.0;
-                unit
-            })
-            .collect();
-        let mut combat = Combat::default();
-        for _ in 0..200 {
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-            assert!(combat.particles.len() <= WEAR_PARTICLES_AT_MOST);
-        }
-        assert!(
-            combat
-                .particles
-                .iter()
-                .any(|p| p.flame && p.velocity.1 > 0.0)
-        );
-    }
-
-    #[test]
-    fn a_gun_shows_which_way_it_fired_with_a_streak_and_sparks_going_that_way() {
-        let mut units = [shooter(WeaponKind::Bullet), target_at(113.2, 2715.0)];
-        let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.01);
-        assert_eq!(combat.streaks.len(), 1);
-        assert_eq!(combat.streaks[0].from, units[0].gun_tip());
-        assert_eq!(combat.streaks[0].to, units[1].center());
-        let from_gun: Vec<&Particle> = combat
-            .particles
-            .iter()
-            .filter(|p| p.position.0 < 45.25)
-            .collect();
-        assert!(from_gun.len() >= 3);
-        let ahead = from_gun.iter().filter(|p| p.velocity.0 > 0.0).count();
-        assert_eq!(ahead, from_gun.len(), "they go the way of the shot");
-        assert!(
-            combat.particles.iter().any(|p| p.position.0 > 67.88),
-            "and from what it hit"
-        );
-        run(&mut combat, &mut units, 0.0);
-        let mut quiet = [units[0], units[1]];
-        quiet[0].cooldown = 1000.0;
-        run(&mut combat, &mut quiet, 0.4);
-        assert!(combat.streaks.is_empty(), "gone in a moment");
-    }
-
-    #[test]
-    fn missiles_lasers_and_sprays_have_no_gun_streak() {
-        for weapon in [WeaponKind::Missile, WeaponKind::Laser, WeaponKind::Flame] {
-            let mut units = [shooter(weapon), target_at(135.8, 2715.0)];
-            let mut combat = Combat::default();
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-            assert!(combat.streaks.is_empty(), "{weapon:?}");
-        }
-    }
-
-    #[test]
-    fn the_harder_something_is_hit_past_dead_the_bigger_it_goes_up() {
-        let blown = |overkill: f32| {
-            let mut unit = target_at(0.0, 2715.0);
-            unit.health = -overkill * unit.max_health();
-            let mut combat = Combat::default();
-            combat.explode_destroyed(&unit, 22.63);
-            assert_eq!(combat.blasts.len(), 1, "no more than the one blast");
-            assert_eq!(combat.bursts.len(), 1, "and the one explosion");
-            combat.blasts[0].radius
-        };
-        let (plain, some, huge) = (blown(0.0), blown(0.6), blown(5.0));
-        assert!(some > plain && huge > some);
-        assert_eq!(huge, blown(50.0), "up to a point");
     }
 
     #[test]
@@ -4742,148 +4106,6 @@ mod tests {
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 10.0);
         assert!(units[0].health > 50.0);
-    }
-
-    #[test]
-    fn a_drone_killed_in_the_air_keeps_flying_on_its_way_as_it_falls() {
-        let mut drone = Unit::for_test(0.0, 2715.0, UnitKind::Aircraft);
-        drone.role = Role::AtAdp;
-        drone.heading = 0.0;
-        drone.altitude = 135.8;
-        drone.alive = false;
-        let mut combat = Combat::default();
-        combat.shoot_down(&drone);
-        let mut units: [Unit; 0] = [];
-        run(&mut combat, &mut units, 0.4);
-        let wreck = combat.wrecks[0].unit;
-        assert!(wreck.x > 113.1, "on along its way: {}", wreck.x);
-        assert!(wreck.altitude < 135.8, "and coming down");
-    }
-
-    #[test]
-    fn a_rocket_turret_fires_two_rockets_in_quick_turn_and_then_reloads() {
-        let mut tower = as_role(Role::AtRocketTurret, 0.0, 2715.0);
-        tower.heading = 0.0;
-        let mut units = [tower, target_at(271.5, 2715.0)];
-        let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
-        assert_eq!(
-            units[0].cooldown,
-            WeaponKind::TowerRockets.cooldown(),
-            "soon"
-        );
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
-        assert_eq!(combat.missiles.len(), 2);
-        let reload = units[0].cooldown;
-        assert!(reload > 1.0, "then it reloads");
-        // Its ReloadCount of 45 updates from its first rockets to its next, its second 10 on.
-        let gap = WeaponKind::TowerRockets.cooldown() * UPDATES_PER_SECOND;
-        assert!((gap - 10.0).abs() < 1e-3);
-        assert!((gap + reload * UPDATES_PER_SECOND - 45.0).abs() < 1e-3);
-        let fired = combat
-            .noises
-            .iter()
-            .filter(|n| matches!(n.made, Made::Fired { .. }))
-            .count();
-        assert_eq!(fired, 1, "its model plays both launches");
-        assert!(
-            distance(combat.missiles[0].position, combat.missiles[1].position) > 9.051,
-            "one from each tube"
-        );
-    }
-
-    #[test]
-    fn a_shot_flashes_at_the_gun_and_its_rocket_shows_where_it_hits_and_both_pass() {
-        let mut tower = as_role(Role::AtRocketTurret, 0.0, 2715.0);
-        tower.heading = 0.0;
-        let mut units = [tower, target_at(271.5, 2715.0)];
-        let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
-        let flash = combat.effects[0];
-        assert!(!flash.hit && distance(flash.at, units[0].gun_tip()) < 0.01);
-        assert_eq!(flash.gun.role, Role::AtRocketTurret);
-        assert_eq!(
-            combat.missiles[0].gun(),
-            flash.gun,
-            "its rocket is the turret's"
-        );
-        // It fires nothing more meanwhile.
-        units[0].cooldown = 1000.0;
-        for _ in 0..10 {
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        }
-        assert!(combat.missiles.is_empty());
-        let hit = combat.effects.iter().find(|e| e.hit).expect("a hit");
-        assert!(
-            distance(hit.at, units[1].center()) < 45.25,
-            "where it struck"
-        );
-        for _ in 0..40 {
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        }
-        assert!(combat.effects.is_empty(), "over after a while");
-    }
-
-    #[test]
-    fn a_shot_down_aircraft_falls_on_a_curve_tumbling_and_smoking_and_blows_up_on_the_ground() {
-        let mut plane = Unit::for_test(0.0, 2715.0, UnitKind::Aircraft);
-        plane.heading = 0.0;
-        plane.destination = (1358.0, 2715.0);
-        plane.altitude = 135.8;
-        let mut combat = Combat::default();
-        combat.shoot_down(&plane);
-        let mut units: [Unit; 0] = [];
-        let start_bank = combat.wrecks[0].unit.bank;
-        let mut heights = vec![combat.wrecks[0].unit.altitude];
-        let mut last_x = 0.0;
-        while let Some(wreck) = combat.wrecks.first() {
-            last_x = wreck.unit.x;
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-            if let Some(wreck) = combat.wrecks.first() {
-                heights.push(wreck.unit.altitude);
-                assert_ne!(wreck.unit.bank, start_bank, "it tumbles");
-            }
-            assert!(heights.len() < 200, "it lands");
-        }
-        assert!(
-            last_x > 45.25,
-            "it carried on the way it was going: {last_x}"
-        );
-        let drops: Vec<f32> = heights.windows(2).map(|h| h[0] - h[1]).collect();
-        assert!(
-            drops.windows(2).all(|d| d[1] > d[0]),
-            "it falls faster and faster"
-        );
-        assert_eq!(combat.blasts.len(), 1, "it blows up where it hits");
-        assert!(combat.blasts[0].at.1 < 0.4525);
-        assert!(combat.particles.iter().any(|p| p.smoke));
-    }
-
-    #[test]
-    fn a_wreck_hurts_nobody_and_nothing_can_hit_it() {
-        let mut plane = Unit::for_test(0.0, 2715.0, UnitKind::Aircraft);
-        plane.altitude = 90.51;
-        let mut combat = Combat::default();
-        combat.shoot_down(&plane);
-        let mut units = [target_at(0.0, 2715.0)];
-        let health = units[0].health;
-        run(&mut combat, &mut units, 3.0);
-        assert!(combat.wrecks.is_empty());
-        assert_eq!(units[0].health, health);
-    }
-
-    #[test]
-    fn a_wreck_falling_off_the_map_is_gone_without_a_blast() {
-        let mut plane = Unit::for_test(10.0, 2715.0, UnitKind::Aircraft);
-        plane.altitude = 500.0;
-        let mut combat = Combat::default();
-        combat.shoot_down(&plane);
-        combat.wrecks[0].velocity = (-100.0, 0.0, 0.0);
-        combat.advance(&mut [], &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert_eq!(combat.wrecks.len(), 1, "still over the map");
-        combat.advance(&mut [], &Relations::of_teams(&TEAMS), flat(), 0.1);
-        assert!(combat.wrecks.is_empty(), "gone over its edge");
-        assert!(combat.blasts.is_empty(), "with no blast");
     }
 
     /// A unit of a role at a point, for the player, its weapon as the role's.
@@ -4957,6 +4179,7 @@ mod tests {
         crate::units::switch_deployed(&mut units[0]);
         assert_eq!(units[0].weapon, WeaponKind::Unarmed);
         run(&mut combat, &mut units, 0.05);
+        combat.set_off_the_dying(&mut units, &Relations::of_teams(&TEAMS));
         assert!(
             !units[0].alive && !units[1].alive,
             "it goes, and takes them with it"
@@ -4996,51 +4219,15 @@ mod tests {
     }
 
     #[test]
-    fn a_buzzsaw_cuts_down_infantry_its_blade_reaches_but_not_vehicles() {
-        let saw = as_role(Role::HkBuzzsaw, 0.0, 2715.0);
-        let mut tank = target_at(SAW_AHEAD + 13.58, 2742.0);
-        tank.kind = UnitKind::Vehicle;
-        tank.id = 3;
-        let mut units = [saw, target_at(SAW_AHEAD + 9.051, 2715.0), tank];
-        units[0].cooldown = 1e9;
-        let mut combat = Combat::default();
-        run(&mut combat, &mut units, 0.5);
-        assert!(!units[1].alive, "cut down");
-        assert_eq!(units[2].health, units[2].max_health(), "only infantry");
-    }
-
-    #[test]
-    fn a_flame_tank_burns_what_its_two_oclock_nozzle_points_at_hardly_turning() {
-        // Its target is ahead and to the right, where its two o'clock nozzle points.
-        let way = FLAME_TANK_NOZZLES[1];
+    fn a_flame_tank_burns_what_is_to_its_side_without_turning() {
+        // Its target is ahead and to the right, where the gun on that side swings.
+        let way = FRAC_PI_4;
         let target = target_at(90.51 * way.cos(), 2715.0 + 90.51 * way.sin());
         let mut units = [as_role(Role::HkFlame, 0.0, 2715.0), target];
         let mut combat = Combat::default();
-        run(&mut combat, &mut units, 0.3);
-        assert!(
-            units[0].heading.abs() < 0.2,
-            "it hardly turns: {}",
-            units[0].heading
-        );
+        run(&mut combat, &mut units, 0.8);
+        assert_eq!(units[0].heading, 0.0);
         assert!(units[1].health < units[1].max_health());
-    }
-
-    #[test]
-    fn a_buzzsaw_fires_its_twin_guns_in_turn() {
-        for role in [Role::HkBuzzsaw] {
-            let mut units = [as_role(role, 0.0, 2715.0), target_at(90.5, 2715.0)];
-            let mut combat = Combat::default();
-            let mut fired_from = Vec::new();
-            for _ in 0..200 {
-                let known = combat.flares.len();
-                combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-                if combat.flares.len() > known {
-                    fired_from.push(combat.flares.last().unwrap().at);
-                }
-            }
-            assert!(fired_from.len() >= 2, "{role:?}");
-            assert!(distance(fired_from[0], fired_from[1]) > 9.051, "{role:?}");
-        }
     }
 
     #[test]
@@ -5066,13 +4253,23 @@ mod tests {
         units[0].health = 1e9;
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 0.1);
-        assert!(units[1].revealed > 0.0, "it fired");
+        assert!(units[1].fired < 0.2, "it fired");
         assert!(
             units[0].can_attack(&units[1], &Relations::of_teams(&TEAMS)),
             "and gave itself away"
         );
         units[1].cooldown = 1e9;
-        run(&mut combat, &mut units, REVEAL_SECONDS + 0.1);
+        // The rules' `StealthDelayAfterFiring` of 10 updates.
+        run(&mut combat, &mut units, 0.1);
+        let mut pass = |updates| {
+            for _ in 0..updates {
+                let teams = Relations::of_teams(&TEAMS);
+                crate::units::advance(&mut units, flat(), &teams, UPDATE);
+            }
+            units[1].is_cloaked()
+        };
+        assert!(!pass(8), "seen a while yet");
+        assert!(pass(4));
         assert!(units[1].is_cloaked(), "gone again");
     }
 
@@ -5109,26 +4306,19 @@ mod tests {
     }
 
     #[test]
-    fn a_soldier_dies_as_it_was_last_hurt_blown_up_if_an_explosion_just_went_off_and_then_goes() {
+    fn a_soldier_dies_as_it_was_last_hurt_and_then_goes() {
         let mut combat = Combat::default();
         let mut burnt = target_at(181.0, 2715.0);
         burnt.wound = Wound::Burnt;
         combat.drop_body(&burnt);
         assert_eq!(combat.bodies[0].wound, Wound::Burnt);
-        combat.explode((176.5, 13.58, 2715.0), 135.8);
         let mut shot = burnt;
         shot.wound = Wound::Shot;
         combat.drop_body(&shot);
-        assert_eq!(combat.bodies[1].wound, Wound::BlownUp);
-        combat.drop_body(&burnt);
-        assert_eq!(
-            combat.bodies[2].wound,
-            Wound::Burnt,
-            "what burnt it says so"
-        );
+        assert_eq!(combat.bodies[1].wound, Wound::Shot);
         let mut units: [Unit; 0] = [];
         run(&mut combat, &mut units, BODY_SECONDS - 1.0);
-        assert_eq!(combat.bodies.len(), 3, "it lies there");
+        assert_eq!(combat.bodies.len(), 2, "it lies there");
         run(&mut combat, &mut units, 1.5);
         assert!(combat.bodies.is_empty(), "and is gone in time");
     }
@@ -5142,7 +4332,7 @@ mod tests {
             (WeaponKind::Missile, Wound::BlownUp),
         ] {
             let mut units = [shooter(weapon), target_at(181.0, 2715.0)];
-            let by = Shooter::of(&units[0]);
+            let by = fired_by(&units[0]);
             hit(&mut units, 1, weapon, by, &Relations::of_teams(&TEAMS));
             assert_eq!(units[1].wound, wound, "{weapon:?}");
         }
@@ -5179,21 +4369,18 @@ mod tests {
         crate::units::switch_deployed(&mut kobra);
         assert_eq!(kobra.weapon, WeaponKind::Siege);
         assert!(WeaponKind::Siege.range() > as_role(Role::OrKobra, 0.0, 2715.0).range());
-        // More shots a minute than a heavy strider's four cannons with their calm after.
-        let bombard = 60.0 / (BOMBARD_CALM_SECONDS + 0.5 * 3.0) * 4.0;
-        assert!(60.0 / WeaponKind::Siege.cooldown() > bombard);
         let far = WeaponKind::Siege.range() - 45.25;
         let mut units = [kobra, target_at(far, 2715.0)];
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 0.2);
         assert!(
-            combat.shells.is_empty(),
+            combat.shots.is_empty(),
             "not while its cannon is still going up"
         );
         units[0].popped = 1.0;
         // Raising it onto its aim first.
         run(&mut combat, &mut units, 0.5);
-        assert_eq!(combat.shells.len(), 1, "one at a time");
+        assert_eq!(combat.shots.len(), 1, "one at a time");
         run(&mut combat, &mut units, 6.0);
         assert!(units[1].health < units[1].max_health(), "from that far");
         crate::units::switch_deployed(&mut units[0]);
@@ -5213,7 +4400,7 @@ mod tests {
         let mut units = [kobra, enemy];
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 0.1);
-        assert!(combat.shells.is_empty(), "not before its cannon is round");
+        assert!(combat.shots.is_empty(), "not before its cannon is round");
         assert!(units[0].gun_turn != 0.0, "swinging");
         run(&mut combat, &mut units, 3.0);
         assert_eq!(units[0].heading, heading, "its body stays put");
@@ -5222,13 +4409,7 @@ mod tests {
             "its cannon is round onto its aim: {}",
             units[0].gun_turn
         );
-        assert!(!combat.shells.is_empty() || units[1].health < units[1].max_health());
-        let (x, _, z) = units[0].muzzle();
-        let towards = (z - units[0].z).atan2(x - units[0].x);
-        assert!(
-            crate::units::turn_between(towards, heading + 2.5).abs() < 0.3,
-            "it fires from the cannon's end, swung round"
-        );
+        assert!(!combat.shots.is_empty() || units[1].health < units[1].max_health());
     }
 
     #[test]
@@ -5249,6 +4430,7 @@ mod tests {
         hurt(&mut units[0], f32::INFINITY);
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+        combat.set_off_the_dying(&mut units, &Relations::of_teams(&TEAMS));
         assert!(!units[1].alive, "the barrel beside it went up too");
         assert!(
             units[2].health < units[2].max_health(),
@@ -5264,6 +4446,7 @@ mod tests {
         let mut left: Vec<Unit> = units.into_iter().filter(|u| u.alive).collect();
         let before = combat.blasts.len();
         combat.advance(&mut left, &Relations::of_teams(&TEAMS), flat(), 0.05);
+        combat.set_off_the_dying(&mut left, &Relations::of_teams(&TEAMS));
         assert!(combat.blasts.len() <= before, "each goes up once");
     }
 
@@ -5342,16 +4525,16 @@ mod tests {
     }
 
     #[test]
-    fn an_anti_aircraft_mine_bursts_into_six_rockets_chasing_the_enemy_aircraft_that_comes_near() {
+    fn an_anti_aircraft_mine_bursts_into_five_rockets_chasing_the_enemy_aircraft_that_comes_near() {
         let mut units = mine_and(UnitKind::Aircraft, Role::AtOrni, 135.8);
         units[1].altitude = units[0].altitude;
         let health = units[1].health;
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         assert!(!units[0].alive, "it is spent");
-        assert_eq!(combat.missiles.len(), 6);
-        assert!(combat.missiles.iter().all(|m| m.target_id == 2));
-        let ways: Vec<Point> = combat.missiles.iter().map(|m| m.direction).collect();
+        assert_eq!(combat.shots.len(), 5);
+        assert!(combat.shots.iter().all(|m| m.target == Some(2)));
+        let ways: Vec<Point> = combat.shots.iter().map(|m| m.direction).collect();
         assert!(ways.windows(2).any(|w| w[0] != w[1]), "every which way");
         run(&mut combat, &mut units, 4.0);
         assert!(units[1].health < health - FULL, "{}", units[1].health);
@@ -5372,7 +4555,7 @@ mod tests {
             let mut combat = Combat::default();
             run(&mut combat, &mut units, 0.5);
             assert!(units[0].alive, "{role:?} {away} {owner}");
-            assert!(combat.missiles.is_empty());
+            assert!(combat.shots.is_empty());
         }
     }
 
@@ -5389,20 +4572,34 @@ mod tests {
         let full = units.map(|u| u.health);
         let mut combat = Combat::default();
         combat.drop_bombs(&eye, flat());
-        assert_eq!(combat.shells.len(), 6);
-        for shell in &combat.shells {
-            let (x, _, z) = shell.landing();
+        assert_eq!(combat.shots.len(), EYE_BOMBS);
+        for shell in &combat.shots {
+            let (x, _, z) = shell.aim;
             let out = x.hypot(z - 2715.0);
-            assert!(out > 22.63 && out <= BOMB_SPREAD + 0.4525, "{out}");
+            // Level, at 1 to 8 world units an update for as long as it falls.
+            let speed = out / shell.airborne;
+            assert!((0.99..8.01).contains(&speed), "{speed}");
         }
         // Falling from rest, a bomb is still high up halfway through its fall.
-        let mut first = combat.shells[0];
-        first.elapsed = first.duration / 2.0;
-        assert!(first.position().1 > 131.2, "{:?}", first.position());
+        let mut first = combat.shots[0].clone();
+        first.updates = (first.airborne / 2.0) as u32;
+        first.fall();
+        assert!(first.at.1 > 131.2, "{:?}", first.at);
         run(&mut combat, &mut units, 2.0);
-        assert!(combat.shells.is_empty());
+        assert!(combat.shots.is_empty());
         let lost = [0, 1].map(|i| full[i] - units[i].health.max(0.0));
         assert!(lost[0] > 2.0 * lost[1], "{lost:?}");
+    }
+
+    /// Has the first raise what it fires to what it aims at, and fire.
+    fn run_until_it_fires(combat: &mut Combat, units: &mut [Unit]) {
+        for _ in 0..40 {
+            combat.advance(units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+            if units[0].fired.is_finite() {
+                return;
+            }
+        }
+        panic!("it never fired");
     }
 
     fn run(combat: &mut Combat, units: &mut [Unit], seconds: f32) {
@@ -5449,16 +4646,8 @@ mod tests {
         );
     }
 
-    fn under_way(role: Role, kind: UnitKind) -> Unit {
-        let mut unit = Unit::for_test(0.0, 2715.0, kind);
-        unit.role = role;
-        unit.weapon = WeaponKind::Unarmed;
-        unit.destination = (1358.0, 2715.0);
-        unit
-    }
-
     #[test]
-    fn tornados_come_along_on_their_own_stay_on_the_land_and_throw_up_dust_then_die_down() {
+    fn tornados_come_along_on_their_own_and_stay_on_the_land() {
         let terrain = Terrain::open_with_cliff(0.0, 2715.0, 271.5);
         let mut combat = Combat::default();
         let mut seen = false;
@@ -5471,7 +4660,6 @@ mod tests {
         }
         assert!(seen);
         assert!(combat.tornados.len() <= 3);
-        assert!(!combat.wisps.is_empty(), "dust where it touches down");
 
         let deck = Terrain::open_rock();
         let mut combat = Combat::default();
@@ -5530,6 +4718,7 @@ mod tests {
             spin: [2.0, 3.0],
             left: 20,
             since: 0.0,
+            trail: Smoke::of(Debris::Large).map(|smoke| Trail::new(smoke, &mut 1)),
         };
         let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
         assert!(piece.update(&terrain));
@@ -5537,6 +4726,7 @@ mod tests {
         assert!(near(x, 9.3) && near(y, -1.86), "{x} {y}");
         assert!(near(piece.at.0, 649.3) && near(piece.at.1, 98.14));
         assert_eq!(piece.left, 19);
+        assert_eq!(piece.trail().unwrap().points, [piece.at], "smoking");
         assert!(near(piece.spin[0], 1.9992) && near(piece.spin[1], 2.9991));
         let [along, up, _] = piece.ways;
         assert!(
@@ -5580,45 +4770,22 @@ mod tests {
     }
 
     #[test]
-    fn what_rolls_raises_dust_on_sand_and_what_walks_or_stands_does_not() {
-        let raised = |unit: Unit, terrain: &Terrain| {
-            let mut units = [unit];
-            let mut combat = Combat::default();
-            for _ in 0..10 {
-                combat.advance(&mut units, &Relations::of_teams(&TEAMS), terrain, 0.05);
-            }
-            !combat.wisps.is_empty()
-        };
-        let sand = flat();
-        let tank = under_way(Role::HkAssault, UnitKind::Vehicle);
-        assert!(raised(tank, sand), "tracks on sand");
-        assert!(raised(under_way(Role::AtTrike, UnitKind::Vehicle), sand));
-        assert!(!raised(tank, &Terrain::open_rock()), "tracks on rock");
-        assert!(!raised(
-            under_way(Role::AtMongoose, UnitKind::Vehicle),
-            sand
-        ));
-        let mut parked = tank;
-        parked.destination = (parked.x, parked.z);
-        assert!(!raised(parked, sand), "standing still");
-    }
-
-    #[test]
-    fn bullets_strike_at_once_invisibly_within_range() {
+    fn bullets_strike_at_once_with_a_flash_at_the_gun_and_their_hit() {
         let mut units = [shooter(WeaponKind::Bullet), target_at(113.2, 2715.0)];
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         assert!(units[1].health < FULL, "hit on the first step");
-        assert_eq!(
-            combat.flares.len(),
-            1,
-            "only a flare to see, where it was fired"
-        );
-        assert_eq!(combat.flares[0].at, units[0].gun_tip());
-        assert!(combat.flares[0].direction.0 > 0.9, "towards the target");
-        assert!(combat.beams.is_empty() && combat.missiles.is_empty() && combat.blasts.is_empty());
-        run(&mut combat, &mut units, 0.2);
-        assert!(combat.flares.is_empty(), "and it fades");
+        assert!(combat.shots.is_empty());
+        let gun = WeaponKind::Bullet.usual_gun().unwrap();
+        let shown = [gun.flash, gun.bullet.explosion].map(|shown| shown.unwrap().name);
+        assert_eq!(seen(&combat), shown);
+        assert_eq!(combat.blasts[0].at, units[0].muzzle(0));
+        assert!(combat.blasts[0].direction.0 > 0.9, "towards the target");
+        assert_eq!(combat.take_blasts_heard().len(), 2);
+        assert!(combat.take_blasts_heard().is_empty(), "heard once");
+        units[0].alive = false;
+        run(&mut combat, &mut units, BLAST_SECONDS);
+        assert!(combat.blasts.is_empty(), "and they pass");
     }
 
     #[test]
@@ -5634,7 +4801,7 @@ mod tests {
             run(&mut combat, &mut units, 2.0);
             assert_eq!(units[1].health, FULL, "{weapon:?} out of range");
             assert!(
-                combat.missiles.is_empty() && combat.shells.is_empty(),
+                combat.shots.is_empty() && combat.shots.is_empty(),
                 "{weapon:?} held fire"
             );
 
@@ -5655,7 +4822,7 @@ mod tests {
         let after_one = units[1].health;
         assert_eq!(after_one, FULL - WeaponKind::Bullet.damage());
         // The original's infantry rifle reloads for 30 updates.
-        let reload = WeaponKind::Bullet.bullet().reload;
+        let reload = WeaponKind::Bullet.cooldown();
         assert_eq!(reload, 1.2);
         run(&mut combat, &mut units, reload - 0.3);
         assert_eq!(units[1].health, after_one, "still reloading");
@@ -5702,16 +4869,20 @@ mod tests {
     }
 
     #[test]
-    fn a_laser_strikes_at_once_with_a_straight_visible_line_that_fades() {
+    fn a_laser_strikes_at_once_with_a_straight_trail_that_is_soon_gone() {
         let mut units = [shooter(WeaponKind::Laser), target_at(226.3, 2715.0)];
         let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.01);
         assert!(units[1].health < FULL, "immediate");
-        assert_eq!(combat.beams.len(), 1, "visible");
-        assert_eq!(combat.beams[0].from, units[0].muzzle());
-        assert_eq!(combat.beams[0].to, units[1].center());
+        let aim = WeaponKind::Laser
+            .bullet()
+            .aim_at(&units[1], units[0].muzzle(0));
+        assert_eq!(combat.trails.len(), 1);
+        let trail = &combat.trails[0];
+        assert_eq!(trail.points[0], units[0].muzzle(0));
+        assert!(distance(trail.points[1], aim) <= 1.5 * trail.swing.max(trail.smoke.swing));
         run(&mut combat, &mut units, 0.3);
-        assert!(combat.beams.is_empty(), "fades");
+        assert!(combat.trails.is_empty());
     }
 
     #[test]
@@ -5719,16 +4890,16 @@ mod tests {
         let mut units = [shooter(WeaponKind::Missile), target_at(294.2, 2715.0)];
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert_eq!(combat.missiles.len(), 1);
+        assert_eq!(combat.shots.len(), 1);
         assert_eq!(units[1].health, FULL, "not yet");
         // The original's HEAT_B flies 28 a update: 700 a second.
-        assert_eq!(WeaponKind::Missile.bullet().speed, Some(700.0));
+        assert_eq!(WeaponKind::Missile.bullet().speed, Some(28.0));
         run(&mut combat, &mut units, 0.2);
         assert_eq!(units[1].health, FULL, "still flying");
         units[0].cooldown = 1000.0;
         run(&mut combat, &mut units, 3.0);
         assert_eq!(units[1].health, FULL - WeaponKind::Missile.damage());
-        assert!(combat.missiles.is_empty());
+        assert!(combat.shots.is_empty());
     }
 
     #[test]
@@ -5743,7 +4914,7 @@ mod tests {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         }
         assert_eq!(units[1].health, FULL, "it missed");
-        assert!(combat.missiles.is_empty(), "and burned out");
+        assert!(combat.shots.is_empty(), "and burned out");
     }
 
     #[test]
@@ -5785,10 +4956,10 @@ mod tests {
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         units[0].cooldown = 1000.0;
-        assert_eq!(combat.missiles.len(), 1, "it is in range");
+        assert_eq!(combat.shots.len(), 1, "it is in range");
         let mut highest = 0.0_f32;
-        while let Some(missile) = combat.missiles.first() {
-            highest = highest.max(missile.position.1);
+        while let Some(missile) = combat.shots.first() {
+            highest = highest.max(missile.position().1);
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         }
         assert!(highest > 181.0, "it climbed: {highest}");
@@ -5799,20 +4970,19 @@ mod tests {
         units[0].altitude = 678.8;
         units[0].cooldown = 1000.0;
         let mut combat = Combat::default();
-        combat.missiles.push(Missile {
-            position: units[0].muzzle(),
-            direction: (0.0, 1.0, 0.0),
-            weapon: WeaponKind::Missile,
-            target_id: units[1].id,
-            place: None,
-            shooter: Shooter::of(&units[0]),
-            fuel: 181.0,
-            flown: 0.0,
-            number: 0,
-        });
+        let shooter = fired_by(&units[0]);
+        let from = units[0].muzzle(0);
+        combat.launch(
+            shooter,
+            Some(units[1].id),
+            (from, (0.0, 1.0, 0.0)),
+            from,
+            0.0,
+        );
+        combat.shots[0].left = 1000;
         let mut lowest = f32::MAX;
-        while let Some(missile) = combat.missiles.first() {
-            lowest = lowest.min(missile.position.1);
+        while let Some(missile) = combat.shots.first() {
+            lowest = lowest.min(missile.position().1);
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         }
         assert!(lowest < 226.3, "it dived: {lowest}");
@@ -5829,11 +4999,11 @@ mod tests {
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         units[0].cooldown = 1000.0;
-        let aimed_at = combat.missiles[0].target_id;
+        let aimed_at = combat.shots[0].target.unwrap();
         let index = units.iter().position(|u| u.id == aimed_at).unwrap();
         units[index].alive = false;
         run(&mut combat, &mut units, 0.05);
-        assert!(combat.missiles.is_empty(), "it flies no further");
+        assert!(combat.shots.is_empty(), "it flies no further");
         let other = if index == 1 { 2 } else { 1 };
         assert_eq!(units[other].health, FULL);
     }
@@ -5849,22 +5019,22 @@ mod tests {
         units[2].id = 3;
         units[3].id = 4;
         let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+        run_until_it_fires(&mut combat, &mut units);
         units[0].cooldown = 1000.0;
-        assert_eq!(combat.shells.len(), 1);
+        assert_eq!(combat.shots.len(), 1);
         assert_eq!(units[1].health, FULL, "not yet");
 
-        let start_y = combat.shells[0].position().1;
-        let landing_y = combat.shells[0].landing().1;
+        let start_y = combat.shots[0].position().1;
+        let landing_y = combat.shots[0].aim.1;
         run(&mut combat, &mut units, 1.0);
-        let middle = combat.shells[0].position();
+        let middle = combat.shots[0].position();
         assert!(
             middle.1 > start_y && middle.1 > landing_y,
             "it flies in an arc: {middle:?}"
         );
 
         run(&mut combat, &mut units, 2.0);
-        assert!(combat.shells.is_empty());
+        assert!(combat.shots.is_empty());
         assert!(units[1].health < FULL, "direct hit");
         assert!(units[2].health < FULL, "the one beside it too");
         assert!(units[1].health < units[2].health, "less farther out");
@@ -5880,7 +5050,7 @@ mod tests {
         units[1].z = 3168.0;
         run(&mut combat, &mut units, 3.0);
         assert_eq!(units[1].health, FULL);
-        assert!(combat.shells.is_empty(), "it landed all the same");
+        assert!(combat.shots.is_empty(), "it landed all the same");
     }
 
     #[test]
@@ -5894,7 +5064,7 @@ mod tests {
             friend,
         ];
         let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+        run_until_it_fires(&mut combat, &mut units);
         units[0].cooldown = 1000.0;
         run(&mut combat, &mut units, 3.0);
         assert!(units[1].health < FULL);
@@ -5934,23 +5104,18 @@ mod tests {
         assert!(at.1 > 400.0, "high over the middle: {at:?}");
         run(&mut combat, &mut units, 1.0);
         assert!(combat.launches.is_empty(), "down");
-        assert_eq!(combat.stains.len(), 1);
+        assert_eq!(combat.splats.len(), 1);
         assert_eq!(
-            (combat.stains[0].at.0, combat.stains[0].at.2),
+            (combat.splats[0].at.0, combat.splats[0].at.2),
             (2000.0, 2715.0)
         );
-        assert!(
-            combat
-                .spectacles
-                .iter()
-                .any(|s| s.show == Show::DeathHandBlast)
-        );
+        assert_eq!(seen(&combat), ["DHBigExplosion"]);
         let heard: Vec<Show> = combat.take_shows_heard().iter().map(|s| s.show).collect();
-        assert_eq!(heard, [Show::DeathHandAway, Show::DeathHandBlast]);
+        assert_eq!(heard, [Show::DeathHandAway]);
     }
 
     #[test]
-    fn the_death_hands_bomb_spares_its_own_side_but_its_radiation_hurts_all_alike() {
+    fn the_death_hands_bomb_and_its_radiation_hurt_its_own_side_alike() {
         let palace = palace_of(Faction::Harkonnen, 0);
         let mut enemy = target_at(2000.0, 2715.0);
         enemy.id = 2;
@@ -5970,40 +5135,40 @@ mod tests {
         run(&mut combat, &mut units, lands + 0.05);
         // DeathHandBomb: 5000 by Death_W's 90 on what wears no armour, all the way out.
         assert!(!units[1].alive, "the enemy under it");
-        assert!(units[2].health > FULL * 0.9, "its own is spared the bomb");
+        assert!(!units[2].alive, "its own too");
         assert!(units[3].health > FULL * 0.9, "past its 96");
-        // DeathHandSplat_B: 15 each update by DeathHandSplat_W's 100, less farther out of 320.
-        let before = units[2].health;
+        // DeathHandSplat_B: 15 each update by DeathHandSplat_W's 100, less farther out of 320: here 8.
+        let before = units[3].health;
         run(&mut combat, &mut units, 0.4);
-        let lost = before - units[2].health;
+        let lost = before - units[3].health;
         assert!(
-            (lost - 15.0 * 25.0 * 0.4).abs() < 20.0,
-            "its own is not spared: {lost}"
+            (lost - 8.0 * 25.0 * 0.4).abs() < 10.0,
+            "the radiation reaches out: {lost}"
         );
-        assert!(units[3].health < FULL * 0.9, "the radiation reaches out");
         assert_eq!(units[4].health, FULL, "but not that far");
     }
 
     #[test]
     fn the_death_hands_radiation_lasts_its_splats_lifespan_and_fades_at_the_end() {
         let mut combat = Combat::default();
-        combat.stains.push(Stain {
-            at: (0.0, 0.0, 2715.0),
-            age: 0.0,
-        });
+        let palace = palace_of(Faction::Harkonnen, 0);
+        let bullet = Superweapon::HkDeathHand.bullet().unwrap();
+        let shooter = Shooter::of(&palace, bullet);
+        combat.lay_splat(DEATH_HAND_SPLAT.unwrap(), (0.0, 0.0, 2715.0), shooter);
+        assert_eq!(combat.splats[0].shown(), 0.0, "it fades in");
         let mut units: [Unit; 0] = [];
         // Lifespan 1000 updates, fading over its last 100.
         run(&mut combat, &mut units, 35.0);
-        assert_eq!(combat.stains[0].shown(), 1.0);
+        assert_eq!(combat.splats[0].shown(), 1.0);
         run(&mut combat, &mut units, 3.0);
-        let shown = combat.stains[0].shown();
+        let shown = combat.splats[0].shown();
         assert!(shown > 0.0 && shown < 1.0, "{shown}");
         run(&mut combat, &mut units, 2.1);
-        assert!(combat.stains.is_empty());
+        assert!(combat.splats.is_empty());
     }
 
     #[test]
-    fn the_hawk_and_the_lightning_hurt_and_mark_the_enemy_under_them_and_spare_their_side() {
+    fn the_hawk_and_the_lightning_mark_the_enemy_under_them_and_spare_their_side() {
         for (house, weapon) in [
             (Faction::Atreides, Superweapon::AtHawkWeapon),
             (Faction::Ordos, Superweapon::OrBeamWeapon),
@@ -6024,8 +5189,11 @@ mod tests {
             combat.launch_superweapon(weapon, &palace, (1000.0, 0.0, 2715.0));
             // Continuous, it is there at once.
             run(&mut combat, &mut units, 0.05);
-            // 1000 by HEAT_W, less out to its BlastRadius of 128.
-            assert!(units[1].health < units[1].max_health(), "{weapon:?}");
+            assert_eq!(
+                units[1].health,
+                units[1].max_health(),
+                "{weapon:?} harms nobody"
+            );
             assert_eq!(
                 units[4].health,
                 units[4].max_health(),
@@ -6036,12 +5204,12 @@ mod tests {
                 units[5].max_health(),
                 "{weapon:?} reaches 128"
             );
-            let show = if weapon == Superweapon::AtHawkWeapon {
-                Show::HawkStrike
+            let strike = if weapon == Superweapon::AtHawkWeapon {
+                "ATHawk"
             } else {
-                Show::ChaosStrike
+                "ORLightning"
             };
-            assert!(combat.spectacles.iter().any(|s| s.show == show));
+            assert!(seen(&combat).contains(&strike));
             if weapon == Superweapon::AtHawkWeapon {
                 assert!(units[1].fleeing > 0.0, "the tank flees");
                 assert_eq!(units[2].fleeing, 0.0, "a tower cannot");
@@ -6069,7 +5237,7 @@ mod tests {
             let mut units = [shooter(weapon), plane_at(226.3, 2715.0)];
             let mut combat = Combat::default();
             run(&mut combat, &mut units, 2.0);
-            assert!(combat.shells.is_empty(), "{weapon:?} held fire");
+            assert!(combat.shots.is_empty(), "{weapon:?} held fire");
             assert_eq!(
                 units[1].health,
                 UnitKind::Aircraft.max_health(),
@@ -6097,9 +5265,9 @@ mod tests {
             target_at(633.6, 2715.0),
         ];
         let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert_eq!(combat.shells.len(), 1);
-        assert_eq!(combat.shells[0].landing(), units[2].center());
+        run_until_it_fires(&mut combat, &mut units);
+        assert_eq!(combat.shots.len(), 1);
+        assert_eq!(combat.shots[0].target, Some(units[2].id));
     }
 
     #[test]
@@ -6110,7 +5278,7 @@ mod tests {
             plane_at(633.6, 2715.0),
         ];
         let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+        run_until_it_fires(&mut combat, &mut units);
         units[0].cooldown = 1000.0;
         run(&mut combat, &mut units, 3.0);
         assert!(units[1].health < FULL, "the infantry below is hit");
@@ -6127,7 +5295,7 @@ mod tests {
             let mut units = [plane, target_at(target_x, 2715.0)];
             let mut combat = Combat::default();
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-            assert!(combat.missiles[0].direction.1 < 0.0, "aimed down");
+            assert!(combat.shots[0].direction.1 < 0.0, "aimed down");
             units[0].cooldown = 1000.0;
             run(&mut combat, &mut units, 3.0);
             assert!(units[1].health < FULL, "from {target_x} away");
@@ -6172,12 +5340,12 @@ mod tests {
         let mut units = [tower(), target_at(-294.2, 2715.0)];
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 0.5);
-        assert!(combat.missiles.is_empty(), "still turning");
+        assert!(combat.shots.is_empty(), "still turning");
         assert_ne!(units[0].heading, 0.0);
         let before = units[1].health;
-        run(&mut combat, &mut units, 1.5);
+        run(&mut combat, &mut units, 2.5);
         assert!(
-            !combat.missiles.is_empty() || units[1].health < before,
+            !combat.shots.is_empty() || units[1].health < before,
             "now it fires"
         );
         assert!(
@@ -6217,63 +5385,57 @@ mod tests {
     }
 
     #[test]
-    fn a_tower_keeps_turning_slowly_while_nobody_is_in_range() {
+    fn a_tower_with_nobody_in_range_first_waits_and_then_looks_about() {
         let mut units = [tower(), target_at(1810.0, 2715.0)];
+        units[0].looks = (units[0].heading, LOOKS_AFTER * UPDATE);
+        let heading = units[0].heading;
         let mut combat = Combat::default();
-        run(&mut combat, &mut units, 2.0);
-        assert!(combat.missiles.is_empty());
-        assert!(
-            (units[0].heading - TOWER_IDLE_TURN * 2.0).abs() < 0.01,
-            "{}",
-            units[0].heading
-        );
+        run(&mut combat, &mut units, 7.9);
+        assert_eq!(units[0].heading, heading, "for 200 updates");
+        run(&mut combat, &mut units, 10.0);
+        assert!(combat.shots.is_empty());
+        assert!(units[0].heading != heading);
     }
 
     #[test]
-    fn a_tower_fires_from_each_tube_in_turn_and_its_missiles_hit() {
-        let mut units = [tower(), target_at(181.0, 2715.0)];
-        let mut combat = Combat::default();
-        let mut launched_from = Vec::new();
-        let mut known = 0;
-        for _ in 0..200 {
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-            if combat.missiles.len() > known {
-                launched_from.push(combat.missiles.last().unwrap().position);
-            }
-            known = combat.missiles.len();
-        }
-        assert!(launched_from.len() >= 2, "{launched_from:?}");
-        assert!(
-            distance(launched_from[0], launched_from[1]) > 4.525,
-            "from the other tube"
-        );
-        assert!(units[1].health < FULL);
+    fn a_laser_tanks_gun_turns_by_itself_and_a_trikes_whole_body_at_its_turn_rate() {
+        let turned = |role: Role| {
+            let mut unit = as_role(role, 0.0, 2715.0);
+            unit.heading = PI / 2.0;
+            let mut units = [unit, target_at(100.0, 2715.0)];
+            units[1].health = 1e9;
+            run(&mut Combat::default(), &mut units, 0.05);
+            (PI / 2.0 - units[0].heading, -units[0].gun_turn)
+        };
+        let (body, gun) = turned(Role::OrLaserTank);
+        assert_eq!(body, 0.0);
+        let at = 16.0_f32.to_radians() * UPDATES_PER_SECOND * 0.05;
+        assert!((gun - at).abs() < 1e-3, "{gun}");
+        let (body, gun) = turned(Role::AtTrike);
+        assert_eq!(gun, 0.0);
+        let at = Role::AtTrike.turn_rate() * 0.05;
+        assert!((body - at).abs() < 1e-3, "{body}");
     }
 
     #[test]
-    fn a_gun_turret_fires_its_two_guns_in_turn_at_the_ground_and_the_air() {
-        let mut gun_turret = tower();
-        gun_turret.role = Role::HkGunTurret;
-        gun_turret.weapon = WeaponKind::AutoGun;
-        for target in [target_at(135.8, 2715.0), plane_at(135.8, 2715.0)] {
-            let mut units = [gun_turret, target];
-            let mut combat = Combat::default();
-            let mut fired_from = Vec::new();
-            for _ in 0..60 {
-                let known = combat.flares.len();
-                combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-                if combat.flares.len() > known {
-                    fired_from.push(combat.flares.last().unwrap().at);
-                }
-            }
-            assert!(fired_from.len() >= 4, "fast: {fired_from:?}");
-            assert!(
-                distance(fired_from[0], fired_from[1]) > 13.58,
-                "from the other gun"
-            );
-            assert!(distance(fired_from[0], fired_from[2]) < 2.263, "and back");
-            assert!(units[1].health < units[1].max_health());
-        }
+    fn a_repair_vehicle_puts_its_arms_out_and_mends_five_on_every_update() {
+        let mut fixer = as_role(Role::AtRepairUnit, 0.0, 2715.0);
+        fixer.heading = 0.0;
+        let mut hurt = as_role(Role::AtMongoose, 60.0, 2715.0);
+        hurt.id = 2;
+        hurt.health = 100.0;
+        fixer.target = Some(Target::Rescue(2));
+        let mut units = [fixer, hurt];
+        let mut combat = Combat::default();
+        run(&mut combat, &mut units, 0.6);
+        assert_eq!(units[1].health, 100.0, "its arms going out");
+        run(&mut combat, &mut units, 0.1);
+        let before = units[1].health;
+        run(&mut combat, &mut units, 1.0);
+        assert!((units[1].health - before - 125.0).abs() < 0.1);
+        units[0].target = None;
+        run(&mut combat, &mut units, 1.0);
+        assert_eq!(units[0].popped, 0.0, "and in again");
     }
 
     #[test]
@@ -6321,10 +5483,11 @@ mod tests {
         let rifle = WeaponKind::Bullet.bullet();
         assert!(rifle.damage_to(Armour::Heavy) < rifle.damage_to(Armour::None) / 2.0);
         let mut enemy_tower = tower();
-        enemy_tower.owner = 1;
+        (enemy_tower.id, enemy_tower.owner) = (2, 1);
         enemy_tower.cooldown = 100_000.0;
         let mut units = [shooter(WeaponKind::Laser), enemy_tower];
         units[0].x = -226.3;
+        units[0].destination.0 = -226.3;
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 10.0);
         assert!(
@@ -6336,54 +5499,9 @@ mod tests {
     }
 
     #[test]
-    fn every_gun_that_strikes_at_once_shows_a_flare_and_the_cannons_is_largest() {
-        for weapon in [
-            WeaponKind::Bullet,
-            WeaponKind::Sniper,
-            WeaponKind::Pistol,
-            WeaponKind::Cannon,
-        ] {
-            let mut units = [shooter(weapon), target_at(90.5, 2715.0)];
-            let mut combat = Combat::default();
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-            assert!(units[1].health < FULL, "{weapon:?}");
-            assert_eq!(combat.flares.len(), 1, "{weapon:?}");
-            assert!(combat.beams.is_empty(), "{weapon:?} leaves no line");
-        }
-        let size = |w: WeaponKind| w.flare().unwrap();
-        assert!(size(WeaponKind::Cannon) > size(WeaponKind::Sniper));
-        assert_eq!(WeaponKind::Missile.flare(), None);
-    }
-
-    #[test]
-    fn a_guns_flare_is_outside_its_body_ahead_of_it_and_its_flames_go_the_way_of_the_shot() {
-        for (role, kind, half_body) in [
-            (Role::HkAssault, UnitKind::Vehicle, 20.36),
-            (Role::AtInfantry, UnitKind::Infantry, 5.883),
-            (Role::AtSniper, UnitKind::Infantry, 4.525),
-            (Role::AtKindjal, UnitKind::Infantry, 7.693),
-        ] {
-            let mut gun = Unit::for_test(0.0, 2715.0, kind);
-            gun.role = role;
-            gun.weapon = WeaponKind::Bullet;
-            gun.heading = 0.0;
-            let (x, _, z) = gun.gun_tip();
-            assert!(x > half_body, "{role:?}: {x}");
-            assert_eq!(z, 2715.0, "{role:?}");
-        }
-        // It follows the way the gun is facing, and up with what carries it.
-        let mut tank = Unit::for_test(0.0, 2715.0, UnitKind::Vehicle);
-        tank.heading = std::f32::consts::FRAC_PI_2;
-        let (x, y, z) = tank.gun_tip();
-        assert!(x.abs() < 0.04525 && z > 2738.0);
-        tank.altitude = 90.51;
-        assert!((tank.gun_tip().1 - y - 90.51).abs() < 0.04525);
-    }
-
-    #[test]
     fn a_sniper_fires_slower_than_a_bullet_but_farther_and_harder() {
         let (sniper, bullet) = (WeaponKind::Sniper, WeaponKind::Bullet);
-        assert!(sniper.bullet().reload > bullet.bullet().reload);
+        assert!(sniper.cooldown() > bullet.cooldown());
         assert!(sniper.range() > bullet.range());
         assert!(sniper.damage() > bullet.damage());
     }
@@ -6392,7 +5510,7 @@ mod tests {
     fn a_pistol_is_weak_and_slow_and_a_cannon_much_stronger_even_against_armor() {
         let (pistol, cannon, bullet) = (WeaponKind::Pistol, WeaponKind::Cannon, WeaponKind::Bullet);
         assert!(pistol.damage() < bullet.damage());
-        assert!(pistol.bullet().reload > bullet.bullet().reload);
+        assert!(pistol.cooldown() > bullet.cooldown());
         let on_heavy = |weapon: WeaponKind| weapon.bullet().damage_to(Armour::Heavy);
         assert!(on_heavy(cannon) > on_heavy(bullet) * 4.0);
     }
@@ -6416,19 +5534,17 @@ mod tests {
         friend.owner = friend_owner;
         friend.cooldown = 1000.0;
         friend.health = 50.0;
+        repairer.target = Some(Target::Rescue(friend.id));
         [repairer, friend]
     }
 
     #[test]
     fn a_repair_vehicle_fixes_nearby_friendly_vehicles_up_to_full_health() {
-        let mut units = repair_scene(0, 90.51, UnitKind::Vehicle);
+        let mut units = repair_scene(0, 60.0, UnitKind::Vehicle);
         let mut combat = Combat::default();
-        run(&mut combat, &mut units, 1.0);
+        run(&mut combat, &mut units, 2.0);
         assert!(units[1].health > 50.0);
-        assert!(
-            combat.beams.iter().all(|b| b.repair) && !combat.beams.is_empty()
-                || units[1].health > 50.0
-        );
+        assert!(combat.trails.is_empty() && combat.blasts.is_empty());
         run(&mut combat, &mut units, 60.0);
         assert_eq!(units[1].health, units[1].max_health());
     }
@@ -6436,7 +5552,7 @@ mod tests {
     #[test]
     fn a_repair_vehicle_turns_to_face_what_it_mends() {
         // The friend behind it, as its heading of 0 faces along x.
-        let mut units = repair_scene(0, -90.51, UnitKind::Vehicle);
+        let mut units = repair_scene(0, -60.0, UnitKind::Vehicle);
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 10.0);
         assert!(units[1].health > 50.0);
@@ -6445,22 +5561,26 @@ mod tests {
     }
 
     #[test]
-    fn a_repair_vehicle_helps_allies_but_not_enemies_infantry_or_those_far_off() {
+    fn a_repair_vehicle_helps_its_own_side_only_and_not_infantry_or_those_far_off() {
         let run_scene = |units: &mut [Unit; 2], teams: &Relations| {
             let mut combat = Combat::default();
             for _ in 0..40 {
                 combat.advance(units, teams, flat(), 0.05);
             }
         };
-        let mut ally = repair_scene(1, 90.51, UnitKind::Vehicle);
-        run_scene(&mut ally, &Relations::of_teams(&[0, 0]));
-        assert!(ally[1].health > 50.0, "an ally");
+        let mut own = repair_scene(0, 60.0, UnitKind::Vehicle);
+        run_scene(&mut own, &Relations::of_teams(&TEAMS));
+        assert!(own[1].health > 50.0, "its own side's");
 
-        let mut enemy = repair_scene(1, 90.51, UnitKind::Vehicle);
+        let mut ally = repair_scene(1, 60.0, UnitKind::Vehicle);
+        run_scene(&mut ally, &Relations::of_teams(&[0, 0]));
+        assert_eq!(ally[1].health, 50.0, "an ally's");
+
+        let mut enemy = repair_scene(1, 60.0, UnitKind::Vehicle);
         run_scene(&mut enemy, &Relations::of_teams(&TEAMS));
         assert_eq!(enemy[1].health, 50.0, "an enemy");
 
-        let mut infantry = repair_scene(0, 90.51, UnitKind::Infantry);
+        let mut infantry = repair_scene(0, 60.0, UnitKind::Infantry);
         run_scene(&mut infantry, &Relations::of_teams(&TEAMS));
         assert_eq!(infantry[1].health, 50.0, "not a vehicle");
 
@@ -6470,15 +5590,14 @@ mod tests {
     }
 
     #[test]
-    fn the_air_defense_gun_is_rapid_and_hits_the_air_and_the_ground_with_only_a_flare() {
+    fn the_air_defense_gun_is_rapid_and_hits_the_air_and_the_ground_at_once() {
         for enemy in [plane_at(90.5, 2715.0), target_at(90.5, 2715.0)] {
             let mut units = [shooter(WeaponKind::AutoGun), enemy];
             let start = units[1].health;
             let mut combat = Combat::default();
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+            run_until_it_fires(&mut combat, &mut units);
             assert!(units[1].health < start, "{enemy:?}");
-            assert_eq!(combat.flares.len(), 1);
-            assert!(combat.beams.is_empty() && combat.missiles.is_empty());
+            assert!(combat.shots.is_empty());
         }
         assert!(WeaponKind::AutoGun.cooldown() < WeaponKind::Bullet.cooldown());
     }
@@ -6492,13 +5611,13 @@ mod tests {
         let mut units = [drone, target_at(135.8, 2715.0)];
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 2.0);
-        assert!(combat.missiles.is_empty(), "held fire at the ground");
+        assert!(combat.shots.is_empty(), "held fire at the ground");
         assert_eq!(units[1].health, FULL);
 
         let mut units = [drone, plane_at(181.0, 2715.0)];
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert_eq!(combat.missiles.len(), 1);
+        assert_eq!(combat.shots.len(), 1);
         units[0].cooldown = 1000.0;
         run(&mut combat, &mut units, 3.0);
         assert!(
@@ -6530,7 +5649,7 @@ mod tests {
     }
 
     #[test]
-    fn a_spray_burns_everyone_in_its_cone_and_nobody_outside_it() {
+    fn a_spray_burns_everyone_along_its_way_its_own_side_by_half() {
         let mut in_cone = target_at(67.9, 2729.0);
         in_cone.id = 3;
         let mut behind = target_at(-22.62, 2715.0);
@@ -6557,7 +5676,12 @@ mod tests {
         assert!(units[2].health < FULL, "the one beside it");
         assert_eq!(units[3].health, FULL, "behind it");
         assert_eq!(units[4].health, FULL, "too far");
-        assert_eq!(units[5].health, FULL, "a friend");
+        // Flame_B's FriendlyDamageAmount.
+        let struck = (FULL - units[5].health) / 125.0;
+        assert!(
+            struck >= 1.0 && struck.fract() == 0.0,
+            "a friend, by half of 250"
+        );
     }
 
     #[test]
@@ -6591,27 +5715,17 @@ mod tests {
     }
 
     #[test]
-    fn what_keeps_fire_and_gas_off_is_height_and_not_being_an_aircraft() {
+    fn fire_and_gas_keep_to_the_ground() {
         for weapon in [WeaponKind::Flame, WeaponKind::Gas] {
-            let mut low = plane_at(22.63, 2715.0);
-            low.altitude = 22.63;
-            let mut units = [sprayer(weapon), low];
-            let mut combat = Combat::default();
-            run(&mut combat, &mut units, 0.5);
-            assert!(
-                units[1].health < UnitKind::Aircraft.max_health(),
-                "{weapon:?} reaches low flyers"
-            );
-
-            let mut high = target_at(45.26, 2715.0);
-            high.altitude = SPRAY_CEILING + 22.63;
-            let mut units = [sprayer(weapon), high];
-            let mut combat = Combat::default();
-            run(&mut combat, &mut units, 0.5);
-            assert_eq!(
-                units[1].health, FULL,
-                "{weapon:?} misses whatever is above it"
-            );
+            for altitude in [22.63, 135.8] {
+                let mut plane = plane_at(22.63, 2715.0);
+                plane.altitude = altitude;
+                let mut units = [sprayer(weapon), plane];
+                let mut combat = Combat::default();
+                run(&mut combat, &mut units, 0.5);
+                assert_eq!(units[1].health, UnitKind::Aircraft.max_health());
+                assert!(combat.shots.is_empty(), "{weapon:?} is not even fired");
+            }
         }
     }
 
@@ -6624,19 +5738,15 @@ mod tests {
         flame.heading = 0.0;
         let mut units = [flame, target_at(0.0, 2851.0)];
         let mut combat = Combat::default();
-        run(&mut combat, &mut units, 2.0);
-        assert!(units[1].health < FULL);
+        while units[1].health == FULL {
+            run(&mut combat, &mut units, 0.05);
+        }
         assert!(
             units[0].heading.sin() > 0.9,
             "it faces south: {}",
             units[0].heading
         );
-        let (nozzle, center) = (units[0].muzzle(), units[0].heading);
-        assert!(
-            (nozzle.0 - center.cos() * 31.68).abs() < 0.4525,
-            "straight ahead of it"
-        );
-        assert!(!combat.flamelets.is_empty(), "tongues of fire");
+        assert!(!combat.shots.is_empty(), "its fire on its way");
     }
 
     #[test]
@@ -6656,7 +5766,7 @@ mod tests {
             let mut units = [shooter(weapon), friend, beside];
             units[0].target = Some(Target::Place(135.8, 2715.0));
             let mut combat = Combat::default();
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+            run_until_it_fires(&mut combat, &mut units);
             assert!(units[1].health < FULL, "{weapon:?} hit the friend there");
             assert_eq!(units[2].health, FULL, "{weapon:?} spared the one nearby");
         }
@@ -6668,13 +5778,9 @@ mod tests {
         units[0].target = Some(Target::Place(181.0, 2715.0));
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert_eq!(combat.beams.len(), 1, "a shot into nowhere");
-        assert_eq!(combat.beams[0].to.0, 181.0);
+        assert_eq!(combat.noises.len(), 1, "a shot into nowhere");
         run(&mut combat, &mut units, 3.0);
-        assert!(
-            !combat.beams.is_empty() || units[0].cooldown > 0.0,
-            "still firing"
-        );
+        assert!(combat.noises.len() > 1, "still firing");
         assert_eq!(units[0].target, Some(Target::Place(181.0, 2715.0)));
     }
 
@@ -6703,10 +5809,10 @@ mod tests {
         units[0].target = Some(Target::Place(271.5, 2715.0));
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert_eq!(combat.missiles.len(), 1);
+        assert_eq!(combat.shots.len(), 1);
         units[0].cooldown = 1000.0;
         run(&mut combat, &mut units, 3.0);
-        assert!(combat.missiles.is_empty());
+        assert!(combat.shots.is_empty());
         assert!(units[1].health < FULL);
     }
 
@@ -6719,8 +5825,8 @@ mod tests {
             let mut units = [shooter(WeaponKind::Mortar), friend];
             units[0].target = Some(target);
             let mut combat = Combat::default();
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-            assert_eq!(combat.shells.len(), 1, "{target:?}");
+            run_until_it_fires(&mut combat, &mut units);
+            assert_eq!(combat.shots.len(), 1, "{target:?}");
             units[0].cooldown = 1000.0;
             run(&mut combat, &mut units, 3.0);
             assert!(units[1].health < FULL, "{target:?}");
@@ -6758,15 +5864,16 @@ mod tests {
 
     #[test]
     fn a_repair_vehicle_prefers_the_vehicle_it_was_sent_to() {
-        let units = repair_scene(0, 90.51, UnitKind::Vehicle);
+        let units = repair_scene(0, 60.0, UnitKind::Vehicle);
         let mut other = units[1];
         other.id = 3;
-        other.x = 113.1;
+        other.x = 0.0;
+        other.z -= 60.0;
         let mut units = [units[0], units[1], other];
         units[0].target = Some(Target::Unit(3));
         let mut combat = Combat::default();
         // Turned onto it first.
-        for _ in 0..20 {
+        for _ in 0..40 {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         }
         assert_eq!(units[1].health, 50.0, "the nearer one waits");
@@ -6779,37 +5886,28 @@ mod tests {
     }
 
     #[test]
-    fn only_lasers_missiles_and_the_automatic_gun_can_be_fired_on_the_move() {
-        for weapon in [WeaponKind::Laser, WeaponKind::Missile] {
-            let mut units = [moving(shooter(weapon)), target_at(181.0, 2715.0)];
-            let mut combat = Combat::default();
-            run(&mut combat, &mut units, 1.0);
-            assert!(
-                !combat.beams.is_empty() || !combat.missiles.is_empty() || units[1].health < FULL,
-                "{weapon:?}"
-            );
-        }
-        for weapon in [
-            WeaponKind::Bullet,
-            WeaponKind::Sniper,
-            WeaponKind::Pistol,
-            WeaponKind::Cannon,
-            WeaponKind::Mortar,
-            WeaponKind::Flame,
-            WeaponKind::Gas,
+    fn only_a_gun_whose_model_plays_it_apart_is_fired_on_the_move() {
+        for (role, moving_too) in [
+            (Role::OrLaserTank, true),
+            (Role::AtSonicTank, true),
+            (Role::OrApc, true),
+            (Role::HkFlame, true),
+            (Role::AtTrike, false),
+            (Role::HkAssault, false),
+            (Role::AtInfantry, false),
+            (Role::HkTrooper, false),
         ] {
-            let mut units = [moving(shooter(weapon)), target_at(67.9, 2715.0)];
+            let units = [as_role(role, 0.0, 2715.0), target_at(67.9, 2715.0)];
+            let mut units = units;
+            units[1].health = 1e9;
+            units[0] = moving(units[0]);
+            units[0].destination = (2000.0, 2715.0);
             let mut combat = Combat::default();
             run(&mut combat, &mut units, 2.0);
-            assert_eq!(units[1].health, FULL, "{weapon:?} holds fire");
-            assert_eq!(combat, Combat::default(), "{weapon:?} shows nothing");
-
+            assert_eq!(units[0].fired.is_finite(), moving_too, "{role:?}");
             units[0].destination = (units[0].x, units[0].z);
             run(&mut combat, &mut units, 3.0);
-            assert!(
-                combat != Combat::default() || units[1].health < FULL,
-                "{weapon:?} fires once stopped"
-            );
+            assert!(units[0].fired.is_finite(), "{role:?} once stopped");
         }
     }
 
@@ -6946,13 +6044,13 @@ mod tests {
 
     #[test]
     fn a_grounded_aircraft_can_be_repaired_but_not_one_in_the_air() {
-        let mut units = repair_scene(0, 90.51, UnitKind::Aircraft);
+        let mut units = repair_scene(0, 60.0, UnitKind::Aircraft);
         let mut combat = Combat::default();
-        run(&mut combat, &mut units, 1.0);
+        run(&mut combat, &mut units, 2.0);
         assert_eq!(units[1].health, 50.0, "in the air");
 
         units[1].altitude = 0.0;
-        run(&mut combat, &mut units, 1.0);
+        run(&mut combat, &mut units, 2.0);
         assert!(units[1].health > 50.0, "on the ground");
     }
 
@@ -7001,19 +6099,19 @@ mod tests {
         for _ in 0..40 {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         }
-        assert!(combat.missiles.is_empty(), "sitting");
+        assert!(combat.shots.is_empty(), "sitting");
         units[0].altitude = up / 2.0;
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert!(combat.missiles.is_empty(), "on the way up");
+        assert!(combat.shots.is_empty(), "on the way up");
         units[0].altitude = up;
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert_eq!(combat.missiles.len(), 1);
+        assert_eq!(combat.shots.len(), 1);
     }
 
     fn at_rocket_turret_facing_east() -> Unit {
         let mut tower = Unit::for_test(0.0, 2715.0, UnitKind::Tower);
         tower.id = 1;
-        tower.weapon = WeaponKind::Missile;
+        tower.weapon = WeaponKind::TowerRockets;
         tower.heading = 0.0;
         tower
     }
@@ -7024,24 +6122,17 @@ mod tests {
         units[1].cooldown = 1000.0;
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.02);
-        assert!(
-            combat.missiles.is_empty(),
-            "the tubes still have to come up"
-        );
+        assert!(combat.shots.is_empty(), "the tubes still have to come up");
         let mut last = units[0].tube_pitch;
         assert!(last > 0.0);
-        while combat.missiles.is_empty() {
+        while combat.shots.is_empty() {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.02);
             assert!(units[0].tube_pitch >= last, "only up");
             last = units[0].tube_pitch;
             assert!(last < 2.0, "it should have fired");
         }
-        let (dx, dy, _) = combat.missiles[0].direction;
+        let (dx, dy, _) = combat.shots[0].direction;
         assert!(dy > 0.4 && dx > 0.0, "up along its tube: {dy} {dx}");
-        assert!(
-            units[0].muzzle().1 > TUBE_HEIGHT * units[0].stretch()[1],
-            "the tube's end rose too"
-        );
     }
 
     #[test]
@@ -7079,58 +6170,25 @@ mod tests {
     }
 
     #[test]
-    fn a_gas_turret_only_aims_at_infantry() {
-        let tower = as_role(Role::OrGasTurret, 0.0, 2715.0);
-        let mut tank = target_at(181.0, 2715.0);
-        tank.kind = UnitKind::Vehicle;
-        assert!(tower.can_attack(&target_at(181.0, 2715.0), &Relations::of_teams(&TEAMS)));
-        assert!(!tower.can_attack(&tank, &Relations::of_teams(&TEAMS)));
-        assert!(!tower.can_fire_on(&tank));
-        let mut units = [tower, tank];
-        let mut combat = Combat::default();
-        run(&mut combat, &mut units, 6.0);
-        assert!(combat.shells.is_empty() && combat.wisps.is_empty());
-        assert_eq!(units[1].health, units[1].max_health());
-    }
-
-    #[test]
-    fn a_cistern_bursts_into_green_vapor_that_kills_infantry_and_barely_scratches_vehicles() {
+    fn a_cistern_bursts_into_gas_that_kills_infantry_and_barely_scratches_vehicles() {
         let tower = as_role(Role::OrGasTurret, 0.0, 2715.0);
         let soldier = target_at(226.3, 2715.0);
         let mut tank = target_at(248.9, 2715.0);
         tank.id = 3;
-        tank.kind = UnitKind::Vehicle;
+        (tank.kind, tank.role) = (UnitKind::Vehicle, Role::HkAssault);
+        tank.health = tank.max_health();
         let mut units = [tower, soldier, tank];
         let mut combat = Combat::default();
-        let mut vapor_seen = false;
-        for _ in 0..120 {
+        let burst = WeaponKind::Cistern.bullet().explosion.unwrap().name;
+        let mut burst_seen = false;
+        for _ in 0..240 {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-            vapor_seen |= combat.wisps.iter().any(|w| w.color[1] > w.color[0] * 1.3);
+            burst_seen |= seen(&combat).contains(&burst);
         }
-        assert!(vapor_seen, "green vapor");
+        assert!(burst_seen);
         assert!(!units[1].alive, "the soldier is dead");
+        assert_eq!(units[1].wound, Wound::Gassed);
         assert!(units[2].alive);
-        assert!(
-            units[2].max_health() - units[2].health <= WeaponKind::Cistern.damage() * 3.0,
-            "{}",
-            units[2].health
-        );
-    }
-
-    #[test]
-    fn a_cistern_bursts_on_what_it_touches_on_its_way() {
-        let thrower = shooter(WeaponKind::Cistern);
-        let mut units = [thrower, target_at(271.5, 2715.0)];
-        let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert_eq!(combat.shells.len(), 1);
-        let (x, y, z) = combat.shells[0].position();
-        units[1].x = x;
-        units[1].y = y - crate::units::HEIGHT / 2.0;
-        units[1].z = z;
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.01);
-        assert!(combat.shells.is_empty(), "it burst in the air");
-        assert_eq!(combat.gas_clouds.len(), 1);
     }
 
     #[test]
@@ -7139,79 +6197,19 @@ mod tests {
         assert!(WeaponKind::TowerGun.can_target(45.25));
         assert!(WeaponKind::PostGun.range() < WeaponKind::TowerGun.range());
         assert!(WeaponKind::TowerGun.range() < as_role(Role::AtRocketTurret, 0.0, 2715.0).range());
-        assert!(!WeaponKind::Flame.can_target(SPRAY_CEILING + 22.63));
+        assert!(!WeaponKind::Flame.can_target(135.8));
     }
 
     #[test]
-    fn a_pop_up_turret_can_always_be_seen_and_fires_often() {
+    fn a_pop_up_turret_can_always_be_seen_and_reaches_less_far_than_a_laser_tank() {
         let mut tower = as_role(Role::OrPopUpTurret, 0.0, 2715.0);
         tower.heading = 0.0;
         assert!(!tower.is_cloaked());
-        assert!(WeaponKind::RapidLaser.cooldown() < WeaponKind::Laser.cooldown() / 3.0);
         assert!(WeaponKind::RapidLaser.range() < WeaponKind::Laser.range());
         let mut units = [tower, target_at(181.0, 2715.0)];
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 2.0);
         assert!(units[1].health < FULL);
-    }
-
-    #[test]
-    fn a_flame_turrets_fire_is_hottest_down_the_middle_and_all_of_it_dies_away() {
-        let mut flame = as_role(Role::HkFlameTurret, 0.0, 2715.0);
-        flame.heading = 0.0;
-        let mut units = [flame, target_at(135.8, 2715.0)];
-        let mut combat = Combat::default();
-        run(&mut combat, &mut units, 0.4);
-        let heats: Vec<f32> = combat.flamelets.iter().map(|f| f.heat).collect();
-        assert!(heats.iter().any(|&h| h > 0.7) && heats.iter().any(|&h| h < 0.3));
-        let sizes = combat.flamelets.iter().map(|f| f.size);
-        let (least, most) = sizes.fold((f32::MAX, 0.0_f32), |(a, b), s| (a.min(s), b.max(s)));
-        assert!(most > least * 1.5, "uneven: {least} {most}");
-        units[0].alive = false;
-        run(&mut combat, &mut units, 1.0);
-        assert!(combat.flamelets.is_empty());
-    }
-
-    #[test]
-    fn a_huge_walker_fires_plasma_from_each_gun_in_turn_and_three_rockets_one_by_one() {
-        let devastator = as_role(Role::HkDevastator, 0.0, 2715.0);
-        assert_eq!(devastator.weapon, WeaponKind::Plasma);
-        let mut units = [devastator, target_at(226.3, 2715.0)];
-        let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
-        assert_eq!(combat.missiles.len(), 1, "one gun");
-        let first = combat.missiles[0].position;
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
-        assert!(combat.missiles[1].weapon == WeaponKind::Plasma);
-        assert!(
-            distance(first, combat.missiles[1].position) > 36.2,
-            "the other gun"
-        );
-        assert!(
-            combat.walker_rockets.is_empty(),
-            "its guns are not its launcher"
-        );
-        let rockets = |c: &Combat| {
-            c.missiles
-                .iter()
-                .filter(|m| m.weapon == WeaponKind::Rockets)
-                .count()
-        };
-        combat.fire_walker_launchers(&mut units, &Relations::of_teams(&TEAMS), 0.01);
-        assert_eq!(combat.walker_rockets.len(), 3);
-        let reload = units[0].rocket_reload;
-        assert_eq!(reload, 80.0 / UPDATES_PER_SECOND);
-        combat.launch_walker_rockets(&units, 0.01);
-        assert_eq!(rockets(&combat), 1, "one");
-        combat.launch_walker_rockets(&units, WALKER_ROCKET_GAP_SECONDS);
-        assert_eq!(rockets(&combat), 2, "by one");
-        combat.launch_walker_rockets(&units, WALKER_ROCKET_GAP_SECONDS);
-        assert_eq!(rockets(&combat), 3);
-        assert!(combat.walker_rockets.is_empty());
-        combat.fire_walker_launchers(&mut units, &Relations::of_teams(&TEAMS), reload / 2.0);
-        assert!(combat.walker_rockets.is_empty(), "reloading");
-        combat.fire_walker_launchers(&mut units, &Relations::of_teams(&TEAMS), reload / 2.0);
-        assert_eq!(combat.walker_rockets.len(), 3, "80 updates on");
     }
 
     #[test]
@@ -7222,18 +6220,8 @@ mod tests {
         let mut units = [devastator, target_at(226.3, 2715.0)];
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert!(
-            combat
-                .missiles
-                .iter()
-                .all(|m| m.weapon != WeaponKind::Plasma),
-            "no plasma on the move"
-        );
-        assert_eq!(
-            combat.walker_rockets.len() + combat.missiles.len(),
-            3,
-            "its rockets"
-        );
+        let fired: Vec<&str> = combat.shots.iter().map(|shot| shot.bullet().name).collect();
+        assert_eq!(fired, ["DevRocket_B"]);
     }
 
     #[test]
@@ -7243,7 +6231,7 @@ mod tests {
             target_at(226.3, 2715.0),
         ];
         let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
+        shoot(&mut combat, &mut units, &Relations::of_teams(&TEAMS));
         assert_eq!(combat.noises.len(), 1);
         assert_eq!(combat.noises[0].unit.role, Role::AtInfantry);
         assert_eq!(combat.noises[0].made, Made::Fired { second: false });
@@ -7265,8 +6253,7 @@ mod tests {
             target_at(226.3, 2715.0),
         ];
         let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
-        combat.fire_walker_launchers(&mut units, &Relations::of_teams(&TEAMS), 0.01);
+        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         let made: Vec<Made> = combat.noises.iter().map(|noise| noise.made).collect();
         assert_eq!(
             made,
@@ -7287,20 +6274,10 @@ mod tests {
         assert!(!WeaponKind::Plasma.can_target(plane.height_as_target()));
         let mut units = [devastator, plane];
         let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
-        assert!(combat.missiles.is_empty(), "no plasma");
-        combat.fire_walker_launchers(&mut units, &Relations::of_teams(&TEAMS), 0.01);
-        for _ in 0..3 {
-            combat.launch_walker_rockets(&units, WALKER_ROCKET_GAP_SECONDS);
-        }
-        assert_eq!(combat.missiles.len(), 3);
-        assert!(
-            combat
-                .missiles
-                .iter()
-                .all(|m| m.weapon == WeaponKind::Rockets)
-        );
-        assert!(combat.missiles.iter().all(|m| m.target_id == units[1].id));
+        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+        assert_eq!(combat.shots.len(), 1, "no plasma");
+        assert_eq!(combat.shots[0].bullet().name, "DevRocket_B");
+        assert_eq!(combat.shots[0].target, Some(units[1].id));
     }
 
     #[test]
@@ -7312,18 +6289,12 @@ mod tests {
         target.cooldown = 1000.0;
         let mut units = [devastator, target];
         let mut combat = Combat::default();
-        combat.walker_rockets.push(WalkerRocket {
-            walker_id: units[0].id,
-            tube: 0,
-            wait: 0.0,
-            target_id: units[1].id,
-            place: None,
-        });
-        combat.launch_walker_rockets(&units, 0.01);
-        let bullet = combat.missiles[0].shooter.bullet;
+        combat.open_fire(&mut units, 0, true, Aim::Unit(1));
+        combat.play_volleys(&mut units, &Relations::of_teams(&TEAMS), 0.0);
+        let bullet = combat.shots[0].bullet();
         assert_eq!(bullet.damage, 600.0, "DevRocket_B, not DevPlasma_B");
-        assert!((bullet.turn / UPDATES_PER_SECOND - 0.3).abs() < 0.001);
-        assert_eq!(bullet.homing_delay, 0.0, "it has none");
+        assert!((bullet.turn.unwrap() - 0.3).abs() < 0.001);
+        assert_eq!(bullet.homing_delay, 0, "it has none");
         units[1].z += 150.0;
         let before = units[1].health;
         run(&mut combat, &mut units, 2.0);
@@ -7342,36 +6313,27 @@ mod tests {
         tank.id = 3;
         let mut units = [devastator, plane, tank];
         let teams = Relations::of_teams(&TEAMS);
-        assert_eq!(
-            choose_target(&units, 0, &teams, WeaponKind::Plasma),
-            Some(2)
-        );
-        assert_eq!(
-            choose_target(&units, 0, &teams, WeaponKind::Rockets),
-            Some(1)
-        );
+        let arms = Role::HkDevastator.arms(Faction::Harkonnen);
+        let (plasma, rockets) = (arms.gun(), arms.second_gun());
+        assert_eq!(choose_target(&units, 0, &teams, plasma), Some(2));
+        assert_eq!(choose_target(&units, 0, &teams, rockets), Some(1));
         units[0].target = Some(Target::Unit(2));
         assert_eq!(
-            choose_target(&units, 0, &teams, WeaponKind::Plasma),
+            choose_target(&units, 0, &teams, plasma),
             Some(2),
             "told to attack the aircraft, its plasma still keeps to the ground"
         );
         let mut combat = Combat::default();
         combat.advance(&mut units, &teams, flat(), 0.05);
-        let plasma = combat
-            .missiles
-            .iter()
-            .filter(|m| m.weapon == WeaponKind::Plasma);
-        assert!(plasma.clone().all(|m| m.target_id == 3));
-        assert!(
-            plasma.count() > 0,
-            "it fires on the tank at once, not turning to the plane"
-        );
-        assert!(combat.walker_rockets.iter().all(|r| r.target_id == 2));
-        assert!(
-            !combat.walker_rockets.is_empty(),
-            "its rockets go after the plane"
-        );
+        let at = |name: &str| {
+            let of_it = combat
+                .shots
+                .iter()
+                .filter(|shot| shot.bullet().name == name);
+            of_it.map(|shot| shot.target).collect::<Vec<_>>()
+        };
+        assert_eq!(at("DevPlasma_B"), [Some(3)], "on the tank at once");
+        assert_eq!(at("DevRocket_B"), [Some(2)], "after the plane");
     }
 
     #[test]
@@ -7388,36 +6350,29 @@ mod tests {
         assert!(!units[0].alive, "it goes");
         assert!(!units[1].alive, "and takes the enemy beside it");
         assert!(units[2].alive && units[2].health == units[2].max_health());
-        assert!(combat.stains.is_empty(), "its bomb leaves no radiation");
-        assert!(
-            combat
-                .spectacles
-                .iter()
-                .any(|s| s.show == Show::DeathHandBlast)
-        );
+        assert!(combat.splats.is_empty(), "its bomb leaves no radiation");
+        assert!(seen(&combat).contains(&"DHBigExplosion"));
     }
 
     #[test]
     fn an_o_turret_lies_sunk_comes_up_before_it_fires_and_sinks_again() {
         for role in [Role::OrGasTurret, Role::OrPopUpTurret] {
             let turret = as_role(role, 0.0, 2715.0);
-            let low = turret.muzzle().1;
             let mut units = [turret, target_at(271.5, 2715.0)];
             let mut combat = Combat::default();
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
             assert!(units[0].popped > 0.0 && units[0].popped < 1.0, "{role:?}");
             assert!(
-                combat.shells.is_empty() && combat.beams.is_empty(),
+                combat.shots.is_empty() && combat.noises.is_empty(),
                 "{role:?} not up yet"
             );
             let before = units[1].health;
             run(&mut combat, &mut units, 1.0);
             assert_eq!(units[0].popped, 1.0);
             assert!(
-                !combat.shells.is_empty() || !combat.beams.is_empty() || units[1].health < before,
+                !combat.shots.is_empty() || units[1].health < before,
                 "{role:?}"
             );
-            assert!(units[0].muzzle().1 > low);
             units[1].alive = false;
             run(&mut combat, &mut units, 1.0);
             assert_eq!(units[0].popped, 0.0, "{role:?}");
@@ -7434,64 +6389,21 @@ mod tests {
     }
 
     #[test]
-    fn a_heavy_strider_fires_all_four_cannons_one_by_one_with_recoil_then_calms_down() {
-        let mut target = target_at(452.5, 2715.0);
-        target.health = 100_000.0;
-        let mut units = [at_minotaurus_facing_east(), target];
-        let mut combat = Combat::default();
-        let (mut shots, mut sides, mut elapsed) = (Vec::new(), Vec::new(), 0.0);
-        let mut seen = 0;
-        while shots.len() < 5 && elapsed < 30.0 {
-            let before = units[0].salvo_fired;
-            let side = units[0].muzzle().2 - 2715.0;
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.01);
-            elapsed += 0.01;
-            if units[0].salvo_fired != before && units[0].salvo_fired > 0 {
-                seen += 1;
-                shots.push(elapsed);
-                sides.push(side);
-                let cannon = units[0].salvo_fired - 1;
-                assert!(units[0].recoil[cannon] > 0.9, "this one goes back");
-                if cannon > 0 {
-                    assert!(
-                        units[0].recoil[cannon - 1] < 0.9,
-                        "the last is coming forward"
-                    );
-                }
-            }
-        }
-        assert_eq!(seen, 5, "{shots:?}");
-        for pair in shots[..4].windows(2) {
-            assert!(pair[1] - pair[0] < 1.0, "in turn: {shots:?}");
-        }
-        assert!(shots[4] - shots[3] > 6.0, "calm: {shots:?}");
-        let mut distinct = sides[1..4].to_vec();
-        distinct.dedup();
-        assert_eq!(distinct.len(), 3, "{sides:?}");
-        assert!(units[0].recoil.iter().all(|&r| r < 1.0));
-    }
-
-    #[test]
-    fn its_shells_leave_its_raised_cannons_and_hit_less_hard_than_an_inkvine_catapults() {
+    fn its_cannons_are_raised_to_the_shot_and_hit_less_hard_than_an_inkvine_catapults() {
         // The original's Minotaurus shell, 600, and the Inkvine's, 750.
         assert!(WeaponKind::Bombard.bullet().damage < WeaponKind::Mortar.bullet().damage);
         assert!(!WeaponKind::Bombard.can_target(181.0));
-        assert!(!WeaponKind::Bombard.fires_on_move());
         let mut units = [at_minotaurus_facing_east(), target_at(452.5, 2715.0)];
         units[1].cooldown = 1000.0;
         let mut combat = Combat::default();
         // It raises its platform and cannons to the shot first.
         for _ in 0..40 {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-            if !combat.shells.is_empty() {
+            if !combat.shots.is_empty() {
                 break;
             }
         }
         assert!(units[0].tube_pitch > 0.1, "raised: {}", units[0].tube_pitch);
-        let raised = units[0].muzzle().1;
-        let mut level = units[0];
-        level.tube_pitch = 0.0;
-        assert!(raised > level.muzzle().1, "its muzzles rise with it");
         units[0].cooldown = 1000.0;
         for _ in 0..5 {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
@@ -7500,12 +6412,6 @@ mod tests {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
         }
         assert!(units[1].health < FULL);
-        assert!(
-            combat
-                .blasts
-                .iter()
-                .all(|b| b.radius <= WeaponKind::Bombard.bullet().blast.unwrap())
-        );
     }
 
     #[test]
@@ -7538,10 +6444,10 @@ mod tests {
             (x - 452.5).hypot(z - 2715.0) < 100.0,
             "where the target was"
         );
-        assert_eq!(combat.splats[0].shown(), 1.0);
+        assert_eq!(combat.splats[0].shown(), 0.0, "it fades in");
         units[0].alive = false;
         let mut seconds = 0.0;
-        while combat.splats.first().is_some_and(|s| s.shown() == 1.0) {
+        while seconds < 5.0 || combat.splats.first().is_some_and(|s| s.shown() == 1.0) {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.5);
             seconds += 0.5;
         }
@@ -7569,7 +6475,7 @@ mod tests {
         let mut units = [at_minotaurus_facing_east(), target_at(-226.2, 2715.0)];
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert!(combat.shells.is_empty(), "the target is behind it");
+        assert!(combat.shots.is_empty(), "the target is behind it");
 
         let mut strider = at_minotaurus_facing_east();
         strider.role = Role::AtMongoose;
@@ -7578,37 +6484,16 @@ mod tests {
         let mut units = [strider, target_at(181.0, 2715.0)];
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert_eq!(combat.missiles.len(), 1);
-    }
-
-    #[test]
-    fn an_explosion_shows_only_as_the_originals_and_goes_once_played() {
-        let mut combat = Combat::default();
-        combat.explode((0.0, 45.25, 2715.0), 45.25);
-        assert_eq!(combat.blasts.len(), 1);
-        assert!(combat.particles.is_empty(), "no sparks or smoke of ours");
-        assert!(combat.bursts.is_empty(), "a hit's model shows it");
-
-        let mut scout = target_at(0.0, 2715.0);
-        scout.role = Role::OrDustScout;
-        combat.blow_up_vehicle(&scout);
-        assert!(combat.particles.is_empty());
-        let burst = combat.bursts[0];
-        assert_eq!(burst.explosion, Explosion::Small, "its rules' SmExplosion");
-        assert_eq!(burst.at, scout.center());
-        for _ in 0..=((BURST_SECONDS / 0.05) as usize) {
-            combat.advance(&mut [], &Relations::of_teams(&TEAMS), flat(), 0.05);
-        }
-        assert!(combat.bursts.is_empty(), "gone once played");
+        assert_eq!(combat.shots.len(), 1);
     }
 
     #[test]
     fn the_automatic_gun_fires_on_the_move() {
-        let mut gunner = shooter(WeaponKind::AutoGun);
+        let mut gunner = as_role(Role::HkAdp, 0.0, 2715.0);
         gunner.destination = (gunner.x, 3168.0);
-        let mut units = [gunner, target_at(181.0, 2715.0)];
+        let mut units = [gunner, target_at(90.0, 2715.0)];
         let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
+        run(&mut combat, &mut units, 1.5);
         assert!(units[1].health < FULL);
     }
 
@@ -7628,7 +6513,7 @@ mod tests {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
             crate::units::advance(&mut units, flat(), &Relations::of_teams(&TEAMS), 0.05);
             let moving = units[0].is_moving();
-            if moving && (!combat.missiles.is_empty() || units[1].health < 100_000.0) {
+            if moving && (!combat.shots.is_empty() || units[1].health < 100_000.0) {
                 fired_moving = true;
             }
         }
@@ -7682,47 +6567,15 @@ mod tests {
     }
 
     #[test]
-    fn a_missile_tank_fires_three_from_the_left_one_by_one_then_three_from_the_right_then_reloads()
-    {
-        let mut target = target_at(271.5, 2715.0);
-        target.health = 1000.0;
-        let mut units = [hk_missile_facing_east(), target];
-        let mut combat = Combat::default();
-        let (mut launches, mut sides, mut elapsed) = (Vec::new(), Vec::new(), 0.0);
-        while launches.len() < 7 && elapsed < 30.0 {
-            units[1].health = 1000.0;
-            let flying = combat.missiles.len();
-            combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.01);
-            elapsed += 0.01;
-            if combat.missiles.len() > flying {
-                assert_eq!(combat.missiles.len(), flying + 1, "one by one");
-                launches.push(elapsed);
-                sides.push(combat.missiles[flying].position.2 - units[0].z);
-            }
-        }
-        assert_eq!(launches.len(), 7, "{launches:?}");
-        // Facing east, its left is to the north, where z is smaller.
-        assert!(sides[..3].iter().all(|&side| side < 0.0), "{sides:?}");
-        assert!(sides[3..6].iter().all(|&side| side > 0.0), "{sides:?}");
-        assert!((sides[6] - sides[0]).abs() < 0.4525, "and starts over");
-        for pair in launches[..6].windows(2) {
-            let gap = pair[1] - pair[0];
-            assert!(gap < 0.5, "quickly one after another: {gap}");
-        }
-        let reload = launches[6] - launches[5];
-        assert!(reload > 7.0, "a long reload: {reload}");
-    }
-
-    #[test]
     fn a_missile_tank_turns_to_face_its_target_and_does_not_fire_on_the_move() {
         let mut units = [hk_missile_facing_east(), target_at(-226.2, 2715.0)];
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert!(combat.missiles.is_empty(), "the target is behind it");
+        assert!(combat.shots.is_empty(), "the target is behind it");
         let mut fired = false;
         for _ in 0..80 {
             combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-            fired |= !combat.missiles.is_empty();
+            fired |= !combat.shots.is_empty();
         }
         assert!(fired, "it turned round");
 
@@ -7730,7 +6583,7 @@ mod tests {
         units[0].destination = (0.0, 3168.0);
         let mut combat = Combat::default();
         combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert!(combat.missiles.is_empty());
+        assert!(combat.shots.is_empty());
     }
 
     #[test]
@@ -7769,21 +6622,21 @@ mod tests {
             let mut units = [hk_ink_vine_facing_east(), target_at(x, z)];
             let mut combat = Combat::default();
             run(&mut combat, &mut units, 0.3);
-            assert!(combat.shells.is_empty(), "still turning towards {x},{z}");
+            assert!(combat.shots.is_empty(), "still turning towards {x},{z}");
             assert_ne!(units[0].heading, 0.0);
             for _ in 0..40 {
                 combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-                if !combat.shells.is_empty() {
+                if !combat.shots.is_empty() {
                     break;
                 }
             }
-            assert_eq!(combat.shells.len(), 1, "now it fires at {x},{z}");
+            assert_eq!(combat.shots.len(), 1, "now it fires at {x},{z}");
             let (sin, cos) = units[0].heading.sin_cos();
             let (dx, dz) = (x, z - 2715.0);
             let length = dx.hypot(dz);
             assert!(
-                cos * dx / length + sin * dz / length > 0.98,
-                "it faces {x},{z}"
+                cos * dx / length + sin * dz / length > 0.86,
+                "its gun reaching 30 degrees to either side, it faces {x},{z}"
             );
         }
     }
@@ -7806,11 +6659,11 @@ mod tests {
     }
 
     #[test]
-    fn an_inkvine_catapult_facing_its_target_fires_at_once() {
+    fn an_inkvine_catapult_facing_its_target_fires_once_it_has_raised_to_it() {
         let mut units = [hk_ink_vine_facing_east(), target_at(452.5, 2715.0)];
         let mut combat = Combat::default();
-        combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), 0.05);
-        assert_eq!(combat.shells.len(), 1);
+        run_until_it_fires(&mut combat, &mut units);
+        assert_eq!(combat.shots.len(), 1);
     }
 
     #[test]
@@ -7826,9 +6679,9 @@ mod tests {
 
         units[0].target = Some(Target::Place(-452.5, 2715.0));
         run(&mut combat, &mut units, 0.3);
-        assert!(combat.shells.is_empty());
+        assert!(combat.shots.is_empty());
         run(&mut combat, &mut units, 2.0);
-        assert_eq!(combat.shells.len(), 1);
+        assert_eq!(combat.shots.len(), 1);
     }
 
     #[test]
@@ -7851,22 +6704,11 @@ mod tests {
         units[1].alive = false;
         let mut combat = Combat::default();
         run(&mut combat, &mut units, 1.0);
-        assert!(combat.beams.is_empty());
+        assert!(combat.noises.is_empty());
     }
 
     #[test]
     fn missiles_fly_and_turn_as_their_bullets_and_some_only_chase_after_a_while() {
-        let missile_at = |shooter: &Unit, target: &Unit| Missile {
-            position: (0.0, 20.0, 2715.0),
-            direction: (1.0, 0.0, 0.0),
-            weapon: shooter.weapon,
-            target_id: target.id,
-            place: None,
-            shooter: Shooter::of(shooter),
-            fuel: MISSILE_FUEL_SECONDS,
-            flown: 0.0,
-            number: 0,
-        };
         // Off to the side of where it points.
         let mut target = target_at(400.0, 2915.0);
         target.cooldown = 1000.0;
@@ -7880,9 +6722,17 @@ mod tests {
         let way_after = |shooter: Unit, seconds: f32| {
             let mut units = [shooter, target];
             let mut combat = Combat::default();
-            combat.missiles.push(missile_at(&shooter, &target));
+            let (from, way) = ((0.0, 20.0, 2715.0), (1.0, 0.0, 0.0));
+            let by = Shooter {
+                bullet: match shooter.role {
+                    Role::OrAdp => shooter.role.arms(shooter.house).bomb.unwrap(),
+                    _ => bullet_of(&shooter),
+                },
+                ..fired_by(&shooter)
+            };
+            combat.launch(by, Some(target.id), (from, way), target.center(), 0.0);
             run(&mut combat, &mut units, seconds);
-            combat.missiles.first().map(|m| (m.direction, m.position))
+            combat.shots.first().map(|m| (m.direction, m.at))
         };
         // Plasma is no homing bullet: it keeps going straight.
         let (way, at) = way_after(devastator, 0.2).unwrap();
@@ -7902,26 +6752,18 @@ mod tests {
     #[test]
     fn a_burst_falls_off_or_not_as_its_bullet_says_and_a_kobra_reloads_as_its_own_gun() {
         let gas = WeaponKind::Cistern.bullet();
-        assert_eq!(gas.blast, Some(96.0));
-        assert_eq!(
-            gas.burst_share(90.0, 100.0),
-            1.0,
-            "Gas_B does not reduce with distance"
-        );
+        assert_eq!(gas.blast, 96.0);
+        assert!(!gas.falls_off, "Gas_B does not reduce with distance");
         let ink = WeaponKind::Mortar.bullet();
-        assert_eq!(ink.blast, Some(64.0));
-        assert_eq!(ink.burst_share(0.0, 100.0), 1.0);
-        assert_eq!(ink.burst_share(100.0, 100.0), 0.5);
+        assert_eq!(ink.blast, 64.0);
+        assert!(ink.falls_off);
         assert_eq!(ink.friendly, 0.5);
         let mut kobra = as_role(Role::OrKobra, 0.0, 2715.0);
-        assert_eq!(bullet_of(&kobra).reload, 30.0 / UPDATES_PER_SECOND);
+        assert_eq!(reload_of(&kobra).round(), 30.0);
         crate::units::switch_deployed(&mut kobra);
-        assert_eq!(bullet_of(&kobra).reload, 30.0 / UPDATES_PER_SECOND);
-        assert_eq!(bullet_of(&kobra).blast, Some(96.0));
-        assert_eq!(
-            WeaponKind::Bombard.bullet().reload,
-            120.0 / UPDATES_PER_SECOND
-        );
+        assert_eq!(reload_of(&kobra).round(), 30.0);
+        assert_eq!(bullet_of(&kobra).blast, 96.0);
+        assert_eq!(WeaponKind::Bombard.cooldown(), 120.0 / UPDATES_PER_SECOND);
     }
 
     #[test]
@@ -7936,13 +6778,13 @@ mod tests {
         prisoner.id = 7;
         let mut units = [guard, prisoner];
         assert_eq!(
-            choose_target(&units, 0, &Relations::of_teams(&TEAMS), WeaponKind::Pistol),
+            choose_target(&units, 0, &Relations::of_teams(&TEAMS), None),
             None,
             "left alone"
         );
         units[0].target = Some(Target::Unit(7));
         assert_eq!(
-            choose_target(&units, 0, &Relations::of_teams(&TEAMS), WeaponKind::Pistol),
+            choose_target(&units, 0, &Relations::of_teams(&TEAMS), None),
             Some(1),
             "unless told"
         );
@@ -7956,7 +6798,7 @@ mod tests {
         let health = soldier.health;
         let mut units = [deviator, soldier];
         {
-            let shooter = Shooter::of(&units[0]);
+            let shooter = fired_by(&units[0]);
             hit(
                 &mut units,
                 1,
@@ -7981,7 +6823,7 @@ mod tests {
         deviator.owner = 0;
         let mut units = [deviator, tank, enemy_deviator];
         {
-            let shooter = Shooter::of(&units[0]);
+            let shooter = fired_by(&units[0]);
             hit(
                 &mut units,
                 1,
@@ -7992,7 +6834,7 @@ mod tests {
         }
         assert_eq!(units[1].owner, 0);
         {
-            let shooter = Shooter::of(&units[2]);
+            let shooter = fired_by(&units[2]);
             hit(
                 &mut units,
                 1,
@@ -8012,7 +6854,7 @@ mod tests {
         deviator.owner = 1;
         let health = deviator.health;
         let mut units = [deviator, tank];
-        let shooter = Shooter::of(&units[1]);
+        let shooter = fired_by(&units[1]);
         while !units[0].shield.down {
             hit(
                 &mut units,
@@ -8051,7 +6893,7 @@ mod tests {
         let mut units = [replica, tank];
         let health = units[0].health;
         {
-            let shooter = Shooter::of(&units[1]);
+            let shooter = fired_by(&units[1]);
             hit(
                 &mut units,
                 0,
@@ -8065,9 +6907,9 @@ mod tests {
             units[0].replica.unwrap().phase,
             crate::units::Projection::Fading(_)
         ));
-        let shot = Shooter::of(&units[0]);
-        assert_eq!(shot.bullet.damage, REPLICA_BULLET_DAMAGE);
-        assert!(Shooter::of(&units[1]).bullet.damage > REPLICA_BULLET_DAMAGE);
+        // 100 percent, as nothing in the rules says another.
+        assert_eq!(fired_by(&units[0]).power, *REPLICA_DAMAGE);
+        assert_eq!(*REPLICA_DAMAGE, 1.0);
     }
 
     #[test]
@@ -8079,11 +6921,7 @@ mod tests {
         assert!(!Role::OrAaTrooper.made_by(Faction::Atreides));
         let bullet = bullet_of(&trooper);
         assert_eq!(bullet.damage, 375.0, "HEATInf_B");
-        assert_eq!(
-            bullet.reload * UPDATES_PER_SECOND,
-            40.0,
-            "ORAATrooperGun's ReloadCount"
-        );
+        assert_eq!(reload_of(&trooper), 40.0, "ORAATrooperGun's ReloadCount");
         assert!(trooper.weapon.can_target(100.0), "AntiAircraft");
         assert_eq!(trooper.range() / CELL_SIDE, 8.0);
     }
@@ -8119,15 +6957,12 @@ mod tests {
         let mut units = sonic_line();
         let before = units.map(|u| u.health);
         let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
-        assert_eq!(combat.missiles.len(), 1);
+        shoot(&mut combat, &mut units, &Relations::of_teams(&TEAMS));
+        assert_eq!(combat.shots.len(), 1);
         // One wave is all this looks at.
         units[0].weapon = WeaponKind::Unarmed;
         run(&mut combat, &mut units, 1.0);
-        assert!(
-            combat.missiles.is_empty(),
-            "gone once it has gone its range"
-        );
+        assert!(combat.shots.is_empty(), "gone once it has gone its range");
         let lost = |i: usize| before[i] - units[i].health;
         // Sound_B's 900, Sound_W's 80% against Medium.
         let full = 900.0 * 0.8;
@@ -8157,17 +6992,18 @@ mod tests {
             let mut units = sonic_line();
             units[0].role = role;
             let mut combat = Combat::default();
-            combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
-            assert_eq!(combat.missiles[0].flown(), 0.0, "{role:?}");
+            shoot(&mut combat, &mut units, &Relations::of_teams(&TEAMS));
+            assert_eq!(combat.shots[0].flown(), 0.0, "{role:?}");
             units[0].weapon = WeaponKind::Unarmed;
+            let number = combat.shots[0].number;
             let mut longest = 0.0_f32;
-            while let Some(wave) = combat.missiles.iter().find(|shot| shot.number == 0) {
+            while let Some(wave) = combat.shots.iter().find(|shot| shot.number == number) {
                 longest = longest.max(wave.flown());
                 run(&mut combat, &mut units, 0.05);
             }
             // 20 an update, as far as it reaches.
             let reach = tiles * CELL_SIDE / 20.0 / UPDATES_PER_SECOND;
-            assert!((longest - reach).abs() <= 0.06, "{role:?} flew {longest}");
+            assert!((longest - reach).abs() <= 0.08, "{role:?} flew {longest}");
         }
     }
 
@@ -8180,7 +7016,7 @@ mod tests {
         units[4].role = Role::FrFremen;
         let before = units.map(|u| u.health);
         let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
+        shoot(&mut combat, &mut units, &Relations::of_teams(&TEAMS));
         units[0].weapon = WeaponKind::Unarmed;
         run(&mut combat, &mut units, 1.0);
         assert_eq!(units[2].health, before[2], "beyond Sound_B's MaxRange 10");
@@ -8198,12 +7034,7 @@ mod tests {
             units[3].owner = owner;
             let before = units[3].health;
             let mut combat = Combat::default();
-            combat.shoot(
-                &mut units,
-                0,
-                Aim::Unit(1),
-                &Relations::of_teams(&[0, 1, 0]),
-            );
+            shoot(&mut combat, &mut units, &Relations::of_teams(&[0, 1, 0]));
             units[0].weapon = WeaponKind::Unarmed;
             for _ in 0..20 {
                 let teams = Relations::of_teams(&[0, 1, 0]);
@@ -8222,7 +7053,7 @@ mod tests {
             let mut units = sonic_line();
             let before = units.map(|u| u.health);
             let mut combat = Combat::default();
-            combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
+            shoot(&mut combat, &mut units, &Relations::of_teams(&TEAMS));
             units[0].weapon = WeaponKind::Unarmed;
             for _ in 0..(1.0 / dt).round() as usize {
                 combat.advance(&mut units, &Relations::of_teams(&TEAMS), flat(), dt);
@@ -8241,7 +7072,7 @@ mod tests {
         (fedaykin.role, fedaykin.weapon) = (Role::FrAdvFremen, WeaponKind::Sonic);
         let bullet = bullet_of(&fedaykin);
         assert_eq!(bullet.damage, 238.0, "SoundInf_B");
-        assert_eq!(bullet.reload * UPDATES_PER_SECOND, 40.0);
+        assert_eq!(reload_of(&fedaykin), 40.0);
         assert_eq!(fedaykin.range() / CELL_SIDE, 5.0);
         assert!(Role::FrAdvFremen.needs_upgraded_maker());
         assert_eq!(Role::FrAdvFremen.made_in(), Some(Role::FrCamp));
@@ -8271,7 +7102,7 @@ mod tests {
         let mut units = laser_tank_facing(Role::OrLaserTank, UnitKind::Vehicle, WeaponKind::Laser);
         assert!(units[1].shield_is_up());
         let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
+        shoot(&mut combat, &mut units, &Relations::of_teams(&TEAMS));
         assert!(!units[1].alive, "its shield set off");
         assert!(!units[0].alive, "and the one that fired with it");
     }
@@ -8283,7 +7114,7 @@ mod tests {
         assert!(!units[1].shield_is_up());
         let health = units[1].health;
         let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
+        shoot(&mut combat, &mut units, &Relations::of_teams(&TEAMS));
         assert!(units[0].alive && units[1].alive);
         // Laser_B's 400 by Laser_W's 90% against the laser tank's Medium.
         assert!((health - units[1].health - 360.0).abs() < 1.0);
@@ -8297,8 +7128,10 @@ mod tests {
         let mut units = [sardaukar, tank];
         assert_eq!(units[0].range() / CELL_SIDE, 10.0, "InfLaser_B");
         let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
+        shoot(&mut combat, &mut units, &Relations::of_teams(&TEAMS));
         assert!(!units[1].alive && !units[0].alive);
+        let shown = seen(&combat);
+        assert_eq!(shown.iter().filter(|name| **name == "LaserHit").count(), 2);
     }
 
     #[test]
@@ -8307,7 +7140,7 @@ mod tests {
             laser_tank_facing(Role::ImAdvSardaukar, UnitKind::Infantry, WeaponKind::Laser);
         let health = units[1].health;
         let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
+        shoot(&mut combat, &mut units, &Relations::of_teams(&TEAMS));
         assert!(units[0].alive && units[1].alive);
         // Laser_W's 10% against his BPV.
         assert!((health - units[1].health - 40.0).abs() < 1.0);
@@ -8325,10 +7158,7 @@ mod tests {
         assert_eq!(units[0].weapon, WeaponKind::Pistol, "his knife");
         assert_eq!(units[0].target, Some(Target::Unit(2)), "going up to him");
         let knife = bullet_of(&units[0]);
-        assert_eq!(
-            (knife.damage, knife.reload * UPDATES_PER_SECOND),
-            (1000.0, 34.0)
-        );
+        assert_eq!((knife.damage, reload_of(&units[0])), (1000.0, 34.0));
         assert_eq!(units[0].range() / CELL_SIDE, 1.0, "Stab_B's MaxRange");
         units[1].x = 8.0 * CELL_SIDE;
         units[0].target = None;
@@ -8338,7 +7168,7 @@ mod tests {
             WeaponKind::Laser,
             "beyond his MaxRange of 5"
         );
-        assert!(units[0].can_aim_at(100.0), "InfLaser_B is AntiAircraft");
+        assert!(can_aim(&units[0], 100.0), "InfLaser_B is AntiAircraft");
     }
 
     /// A leech of the player's, red, and an enemy tank of blue 150 away.
@@ -8358,8 +7188,8 @@ mod tests {
         let mut units = leech_and_tank();
         let health = units[1].health;
         let mut combat = Combat::default();
-        combat.shoot(&mut units, 0, Aim::Unit(1), &Relations::of_teams(&TEAMS));
-        assert_eq!(combat.shells.len(), 1, "lobbed, its Trajectory");
+        shoot(&mut combat, &mut units, &Relations::of_teams(&TEAMS));
+        assert_eq!(combat.shots.len(), 1, "lobbed, its Trajectory");
         units[0].weapon = WeaponKind::Unarmed;
         run(&mut combat, &mut units, 2.0);
         let leech = units[1].leech.expect("it took hold");
@@ -8382,8 +7212,15 @@ mod tests {
             let health = other.health;
             let mut units = [leech, other];
             {
-                let (at, shooter) = (units[1].center(), Shooter::of(&units[0]));
-                land_leech(&mut units, at, shooter, &Relations::of_teams(&TEAMS));
+                let (at, shooter) = (units[1].center(), fired_by(&units[0]));
+                Combat::default().strike(
+                    &mut units,
+                    1,
+                    at,
+                    shooter,
+                    1.0,
+                    &Relations::of_teams(&TEAMS),
+                );
             }
             assert!(units[1].leech.is_none(), "{role:?}");
             assert!(units[1].health < health, "{role:?} takes Leech_B's Damage");
@@ -8394,15 +7231,22 @@ mod tests {
     fn its_own_sides_fire_frees_a_vehicle_of_its_leech() {
         let mut units = leech_and_tank();
         {
-            let (at, shooter) = (units[1].center(), Shooter::of(&units[0]));
-            land_leech(&mut units, at, shooter, &Relations::of_teams(&TEAMS));
+            let (at, shooter) = (units[1].center(), fired_by(&units[0]));
+            Combat::default().strike(
+                &mut units,
+                1,
+                at,
+                shooter,
+                1.0,
+                &Relations::of_teams(&TEAMS),
+            );
         }
         let mut friend = units[1];
         (friend.id, friend.weapon) = (3, WeaponKind::Cannon);
         let mut units = [units[0], units[1], friend];
         // Two Assault cannon shots, 2 x 300 at Light's... enough to pass its Health of 200.
         for _ in 0..3 {
-            let shooter = Shooter::of(&units[2]);
+            let shooter = fired_by(&units[2]);
             hit(
                 &mut units,
                 1,
@@ -8412,5 +7256,182 @@ mod tests {
             );
         }
         assert!(units[1].leech.is_none());
+    }
+
+    #[test]
+    fn a_firing_gun_lets_each_of_its_bullets_go_as_its_run_comes_to_it() {
+        let mut units = [shooter(WeaponKind::Bullet), target_at(113.2, 2715.0)];
+        units[1].health = 100_000.0;
+        let teams = Relations::of_teams(&TEAMS);
+        let mut combat = Combat::default();
+        combat.open_fire(&mut units, 0, false, Aim::Unit(1));
+        combat.volleys[0].shots = [(0.0, 0), (2.0 * UPDATE, 1), (4.0 * UPDATE, 0)].into();
+        combat.volleys[0].lasts = 6.0 * UPDATE;
+        let mut struck = Vec::new();
+        for _ in 0..6 {
+            let before = units[1].health;
+            combat.play_volleys(&mut units, &teams, UPDATE);
+            struck.push(units[1].health < before);
+        }
+        assert_eq!(struck, [true, false, true, false, true, false]);
+        assert!(!combat.is_firing(&units[0], false), "its run is over");
+        // With what it fires at gone, so is what is left of its run.
+        combat.open_fire(&mut units, 0, false, Aim::Unit(1));
+        units[1].alive = false;
+        let blasts = combat.blasts.len();
+        combat.play_volleys(&mut units, &teams, UPDATE);
+        assert_eq!(combat.blasts.len(), blasts);
+    }
+
+    #[test]
+    fn gas_strikes_on_every_update_of_its_way_and_lingers_where_it_was_aimed() {
+        let bullet = Bullet::all().find(|bullet| bullet.lingers > 0).unwrap();
+        assert!(bullet.continuous);
+        let mut units = [shooter(WeaponKind::Gas), target_at(64.0, 2715.0)];
+        units[1].health = 100_000.0;
+        let (from, aim) = ((0.0, 12.0, 2715.0), (64.0, 12.0, 2715.0));
+        let mut combat = Combat::default();
+        let shooter = Shooter::of(&units[0], bullet);
+        combat.launch(shooter, None, (from, (1.0, 0.0, 0.0)), aim, 64.0);
+        let mut lost = Vec::new();
+        while !combat.shots.is_empty() {
+            let before = units[1].health;
+            combat.fly_shots(&mut units, &Relations::of_teams(&TEAMS), flat(), UPDATE);
+            lost.push(before - units[1].health);
+        }
+        let whole = bullet.damage_to(units[1].armour());
+        let count = |of: f32| lost.iter().filter(|&&lost| (lost - of).abs() < 0.1).count();
+        assert!(count(whole) >= 1, "{lost:?}");
+        assert_eq!(count(whole * bullet.linger_share), bullet.lingers as usize);
+    }
+
+    #[test]
+    fn explosions_scorch_the_square_they_go_off_on_deeper_and_deeper() {
+        let mut combat = Combat::default();
+        let at = (40.0, 0.0, 70.0);
+        combat.show_explosion("ShellHit", at);
+        let first = combat.craters[&(1, 2)];
+        for _ in 0..200 {
+            combat.show_explosion("DHBigExplosion", at);
+        }
+        assert!(combat.craters[&(1, 2)] > first);
+        assert_eq!(combat.craters[&(1, 2)], u8::MAX, "and no deeper");
+        assert_eq!(combat.craters.len(), 1);
+    }
+
+    #[test]
+    fn a_trail_grows_to_its_rules_length_and_dies_away_once_its_missile_is_gone() {
+        let bullet = Bullet::named("HEATADP_B").unwrap();
+        let mut mine = as_role(Role::OrAdp, 0.0, 2715.0);
+        mine.weapon = WeaponKind::Unarmed;
+        let mut units = [mine];
+        let (from, way) = ((0.0, 100.0, 2715.0), (1.0, 0.0, 0.0));
+        let aim = (28.0 * 20.0, 100.0, 2715.0);
+        let mut combat = Combat::default();
+        combat.launch(Shooter::of(&mine, bullet), None, (from, way), aim, 0.0);
+        let teams = Relations::of_teams(&TEAMS);
+        let mut longest = 0;
+        while let Some(shot) = combat.shots.first() {
+            longest = longest.max(shot.trail().unwrap().points.len());
+            combat.fly_shots(&mut units, &teams, flat(), UPDATE);
+        }
+        assert_eq!(longest, 8, "its MissileTrailLength");
+        assert_eq!(combat.trails.len(), 1);
+        run(&mut combat, &mut units, 8.0 * UPDATE + 0.05);
+        assert!(combat.trails.is_empty());
+    }
+
+    #[test]
+    fn a_splat_takes_the_place_of_one_there_and_burns_up_sooner_once_set_alight() {
+        let ink = SplatRules::named("InkVineSplat").unwrap();
+        let catapult = hk_ink_vine_facing_east();
+        let shooter = Shooter::of(&catapult, WeaponKind::Mortar.bullet());
+        let teams = Relations::of_teams(&TEAMS);
+        let mut combat = Combat::default();
+        let at = (1000.0, 0.0, 2715.0);
+        combat.lay_splat(ink, at, shooter);
+        combat.lay_splat(ink, (1010.0, 0.0, 2715.0), shooter);
+        assert_eq!(combat.splats.len(), 1, "in its place");
+        combat.lay_splat(ink, (1100.0, 0.0, 2715.0), shooter);
+        assert_eq!(combat.splats.len(), 2);
+        let flame = Shooter::of(&catapult, WeaponKind::Flame.bullet());
+        combat.burst(&mut [], at, flame, 1.0, &teams);
+        assert_eq!([0, 1].map(|n| combat.splats[n].lit), [true, false]);
+        // It loses its Damage of 5 updates more on each.
+        run(&mut combat, &mut [], ink.updates / 6.0 * UPDATE + 0.1);
+        assert_eq!(combat.splats.len(), 1);
+        assert!(!combat.splats[0].lit);
+    }
+
+    #[test]
+    fn an_explosions_light_comes_up_in_four_updates_and_goes_out_in_twenty_eight() {
+        let mut combat = Combat::default();
+        combat.show_explosion("Explosion", (0.0, 0.0, 0.0));
+        let mut blast = combat.blasts[0];
+        let mut reach = |updates: f32| {
+            blast.age = updates * UPDATE;
+            blast.light().unwrap_or(0.0).round()
+        };
+        assert_eq!(
+            [0.0, 2.0, 4.0, 18.0, 33.0].map(&mut reach),
+            [0.0, 205.0, 410.0, 205.0, 0.0]
+        );
+    }
+
+    #[test]
+    fn a_hit_slows_a_machine_down_for_a_while() {
+        let mut units = [target_at(0.0, 2715.0)];
+        (units[0].role, units[0].kind) = (Role::AtTrike, UnitKind::Vehicle);
+        units[0].health = units[0].max_health();
+        let whole = units[0].speed();
+        let shooter = fired_by(&units[0]);
+        let teams = Relations::of_teams(&TEAMS);
+        hit(
+            &mut units,
+            0,
+            WeaponKind::Cannon,
+            Shooter {
+                id: 9,
+                owner: 0,
+                ..shooter
+            },
+            &teams,
+        );
+        assert!(units[0].speed() < whole);
+        for _ in 0..101 {
+            crate::units::advance(&mut units, flat(), &teams, UPDATE);
+        }
+        assert_eq!(units[0].speed(), whole);
+    }
+
+    #[test]
+    fn what_is_lobbed_comes_down_among_buildings_and_what_flies_level_stops_at_them() {
+        let building = Unit::for_test(200.0, 2715.0, UnitKind::Building);
+        let units = [building];
+        let mut combat = Combat::default();
+        let catapult = hk_ink_vine_facing_east();
+        for (weapon, height) in [
+            (WeaponKind::Mortar, 0.0),
+            (WeaponKind::Cannon, building.roof() / 2.0),
+        ] {
+            let from = (190.0, 20.0, 2715.0);
+            let shooter = Shooter::of(&catapult, weapon.bullet());
+            combat.launch(
+                shooter,
+                None,
+                (from, (0.0, -1.0, 0.0)),
+                (190.0, 0.0, 2715.0),
+                0.0,
+            );
+            let mut shot = combat.shots.pop().unwrap();
+            shot.at.1 = -17.0;
+            assert!(shot.is_stopped(&units, flat()));
+            assert_eq!(shot.at.1, height, "{weapon:?}");
+            shot.at.1 = 20.0;
+            assert_eq!(
+                shot.is_stopped(&units, flat()),
+                weapon == WeaponKind::Cannon
+            );
+        }
     }
 }

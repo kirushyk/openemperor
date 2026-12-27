@@ -615,6 +615,7 @@ fn main() {
     .collect();
     units::fire_from(render::original_muzzles);
     weapons::launch_from(render::original_launch_point);
+    weapons::fire_with(render::original_firing_run);
     weapons::give_off_particles_with(render::original_model_particles());
     // All the menus show and sound, and what every battle does, is read while the intro
     // plays; the menus open once it is.
@@ -756,6 +757,9 @@ fn main() {
             heard_until = now;
             for sign in game.worms.take_heard() {
                 effects.hear(render::original_wormsign_sounds(sign));
+            }
+            for explosion in game.take_blasts_heard() {
+                effects.hear(render::original_explosion_sounds(explosion));
             }
             for show in game.take_shows_heard() {
                 effects.hear(render::original_spectacle_sounds(show));

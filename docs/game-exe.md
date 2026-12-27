@@ -175,7 +175,10 @@ clear) and `0x525dc0` (pad). Before a building is placed (`0x595f60`), every squ
 whole grid, turned as the building faces, whose first or third bit is set, `b`, `d`, `p` or
 `s`, is checked to be free to build on (`0x595d70`), and at least one of them near the house's
 own buildings (`0x595c90`); squares marked `n` are not looked at. So a building's plan on the
-grid is its grid less its open ground, and not always a rectangle. Where moving units read
+grid is its grid less its open ground, and not always a rectangle. Once up, it marks the map's
+squares (`0x485e1e`): those of its first plane as built on, and of the rest those kept clear
+with `0x10` (`0x485e78`), which `0x595d70` refuses. Its open ground is left as it was, for
+another building to use. Where moving units read
 the planes (`0x485bxx`, `0x434xxx`) is not traced yet.
 
 ## Who a starport offers
@@ -287,6 +290,14 @@ added, `!Halo`, `!Veteran`, `!guard` and `!%star` laid over by their alpha. Henc
 Atreides palace's beam and the hawk over what flees, painted with `eaglebeam.tga`, whose alpha
 is nothing anywhere, and its hawk's `eaglewing.tga`, show only added.
 
+Every model's own pictures come in the same way: the model reader asks `0x421400` for each, which
+calls the loader hooked into `0x673514`, `0x54b5a0` (set at `0x4d6a37`), and that `0x54b7b0`. At
+`0x54ba85` it clears `0x200` for a name with `@` and sets it for any other, so a model's
+see-through picture without `@` is added whole. Hence the ring behind the popup a battle loads
+under shows both its halves, though its left one's `!emprings1_128.tga` has an alpha of nothing
+anywhere. Ours adds whole only such pictures of the menus' scenes; the others without `@`, the
+`%` ones among them, it still adds as much as their alpha shows.
+
 A picture marked `!` is drawn blended, with alpha testing off (`0x40ee20`): added with
 `0x200` (D3D `ONE`/`ONE`), multiplied with `0x80` (`ZERO`/`SRCCOLOR`), and otherwise laid over
 what is behind by its alpha (`SRCALPHA`/`INVSRCALPHA`). One whose file keeps no alpha, as a
@@ -376,8 +387,88 @@ Whom it reaches (`0x88750`): each unit but the one that fired it, within its `Bl
 The damage (`0x88d50`) is taken down to the `FriendlyDamageAmount` only for the shooter's own
 side (`0x89001`): an ally takes all of it.
 
+- `Trajectory` (`+0x3ab`, `0x893a0`): it is lobbed, falling by `BulletGravity` on each update, and
+  bursts where it was aimed. It comes down on the ground among buildings.
+- Any other flies straight to where it was aimed (`0x89570`), and one whose `Speed` is below 0
+  strikes there at once (`0x890d0`).
+
+One in the air stops early (`0x89b60`) where it is 16 under the ground, or 16 under the `RoofHeight` of
+a building it was neither fired from nor at, which it is put halfway up. What is not lobbed is
+aimed halfway up its target's `RoofHeight` (`0x89dd0`).
+
 So a sonic wave strikes a tank it goes straight through four or five times, for 720 each, and
 one of its own side's for 360 each, of a sonic tank's 2000 health.
+
+## What is seen of firing and damage
+
+- **Firing**: a gun's bullets leave at the frames of its model's firing run that its effects
+  block marks (kind 10), each out of the weapon end the mark numbers.
+- **Trails** (`0xeb5b0`): what has a `MissileTrail` leaves a point an update, at most its
+  `MissileTrailLength`, swung aside and up by two sines that its `…WiggleFreq` turns, its
+  `…WiggleScale` wide at first and times its `…Delta` after each. The first point is not swung. It is
+  drawn with `systemmissiletrail_32.tga`, eight columns of four texels, one for each kind, fiery at
+  the top, by the missile, and grey at the bottom.
+- **Craters** (`0xac948`): an explosion with a `DamageToTile` adds up to as much, by chance, to the
+  byte of the square it goes off on, up to 255; the byte's top two bits pick its picture.
+- **Light** (`0xac8c6`, `0xacbc0`): every explosion, a muzzle flash too, gives a light of
+  (255, 180, 39) 50 above it. Its range goes up to 410 over 4 updates and down to nothing over the
+  next 28. `d` away it is as strong as 1 / (0.00001 + 0.001 d + (33.3333 − 0.001 range) (d / range)²).
+- **Damage** (`0xf9f40`): what has less than 0.33 of its health left shows its `DamageEffect`, an
+  explosion's model that goes round, unless it is a replica.
+
+## How a unit aims, and what it fires moving
+
+Each named run of a model says which of its five animations playing at once it is of: the third
+number after the run's name (`0x564200`, `0x552126`). A gun whose `Fire N` run is of any but the
+first fires at any time, moving too; one of the first only standing. On the disc the former are
+the Buzzsaw's and the flame tank's two guns, the Devastator's rockets, the Mongoose, the sonic
+tank, the laser tank, the Ordos APC, the Deviator, the gunship, the ornithopter and the
+Harkonnen and Atreides air drones.
+
+On every update (`0x551ad0`) a gun turns towards its target by its joints'
+`TurretYRotationAngle` and `TurretXRotationAngle`, as far as their least and most let it, on the
+move too. What that leaves the body turns by its own `TurnRate`, standing (`0x551980`). It fires
+once nothing is left to turn, a joint's `AcceptableAim` counting as nothing (`0x5510b0`).
+
+With nothing to fire at, a gun that turns waits 200 updates, and then turns level towards a
+direction by chance between its least and most, for 20 to 199 updates, over and over
+(`0x5511d0`); on the move it comes back to face ahead (`0x552df0`). A turret that pops up plays
+`Deploy Gun` before it fires and `Undeploy Gun` as soon as it has nothing to fire at
+(`0x486a50`).
+
+## Who is seen
+
+What is `Stealthed`, or `StealthedWhenStill`, counts updates (`0x55f150`). Every bullet it lets
+go sets the count to `StealthDelayAfterFiring`, 10; it counts down, and at 0 the unit is hidden.
+One `StealthedWhenStill` counts up instead while it moves, and at `StealthDelay`, 30, is seen. It
+is seen besides (`0x55f070`) while it plays a run of firing, below 0.33 of its health, deployed,
+and with an enemy unit within its own `Size` in tiles (`0x55ee70`); and what has an
+`UnstealthRange` finds every enemy within so many tiles, setting its count as firing does. A
+condition of the campaign's computer sides at `0x55f076` is not read yet.
+
+## Who ducks
+
+Every hit on a unit that `CanBeSuppressed` has a chance of one in `SuppressionProb`, 5, to
+suppress it for `SuppressionDelay`, 200, and up to 39 updates more by chance, unless it is so
+already (`0x563b00`). Meanwhile it plays `Lay Down` standing, `Crawl` moving and `Lay Down Fire`
+firing (`0x563095`), and goes at the second figure of its `Speed`, or half its first if there is
+none (`0x5641a0`); it is hurt as much as ever. Told again within 10 updates to go to the same
+square, it gets up and runs (`0x55e271`).
+
+## How a repair vehicle mends
+
+With nothing to do it goes to the nearest hurt unit of its own side, not an ally's, within
+`RepairTileRange`: not a building, not in the air, and not of a kind with `CanBeRepaired = FALSE`
+(`0x5706f0`). Within a square of those that takes up (`0x4c2c80`) it turns to it at its
+`TurnRate`, plays `Repair Arms Out`, then `Repair Arms Hold` over and over, giving 5 of health on
+every update (`0x5707f0`, `0x4c2870`), and at the end `Repair Arms In`. Pads only load
+(`RearmRate`, `0x442f7b`); nothing else mends units but their own `CanSelfRepair`.
+
+## What an Eye in the Sky lets go
+
+Deployed (`0x5683d0`), it goes up in its `ExplosionType`, leaves one `ORSaboteur` where it was,
+and lets 10 of its `Resource`'s bullets go, one every 36 degrees round, level, each at a speed by
+chance from 1 to the bullet's own `Speed`, to fall by `BulletGravity`.
 
 ## Which model a building going up is drawn with
 

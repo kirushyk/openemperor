@@ -531,9 +531,26 @@ the same way round, and goes on a quarter of its `Speed` along its nose:
 2. Once it is `Speed / TurnRate` from that place, half way round, it turns by a quarter of its
    `TurnRate` instead: a circle of `Speed / TurnRate`, whose middle is the place it was sent to.
 
-What flies with nothing to do (state `0x15`, `0x0434aa`) picks a direction at random and goes to
+No flier moves to where it would touch another (`0x041bc0`): one of the two, by which is the
+higher (`0x043f10`), rises for the next 8 updates instead (`0x044000`), and so passes over it.
+Neither turns aside.
+
+A carryall or any other flier whose errand has come to nothing (state `0x15`, `0x0434aa`) picks a direction at random and goes to
 the point 8 squares that way from where it is, or 3 if it does not circle, if that is on the map;
 if not it turns by its `TurnRate` and picks again at the next update.
+
+Ours (`fly_on` in `src/units.rs`) circles the same point at the same distance, `Speed /
+TurnRate`: 6¼ squares for a carryall, 12½ for an air drone. What differs:
+
+| | The original | Ours |
+| --- | --- | --- |
+| Speed on the circle | A quarter of `Speed` | All of it |
+| Coming onto the circle | Flies over the point, then half a circle of half the size | Bears off to it from outside, never over the point |
+| Turning there | At `TurnRate` / 4, or / 2 on the small one | At up to `TurnRate` |
+| Turning on the way | At up to twice `TurnRate` | At up to `TurnRate` |
+| Setting off | Gains 0.4 of speed an update | At full speed at once |
+| Two about to touch | One rises over the other | Both bear off to their right |
+| One whose errand has come to nothing | Goes to points at random, 8 squares off, or 3 | Circles where it was sent, or lands |
 
 ## The list of a loading battle
 

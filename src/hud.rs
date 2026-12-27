@@ -79,12 +79,31 @@ const PROGRESS_SCREEN: f32 = 309.45;
 const PROGRESS_TITLE: [f32; 4] = [-384.0, -228.0, -252.0, -202.0];
 const PROGRESS_LIST: [f32; 4] = [-384.0, -139.0, -252.0, 171.0];
 const PROGRESS_BRIEFING: [f32; 4] = [-200.0, -236.0, 201.0, 148.0];
+/// How large its list's letters and its briefing's are, as `ProgressBar.txt` has their `Size`:
+/// in the popup's units for each pixel of the font's picture.
+const PROGRESS_LIST_SIZE: f32 = 0.6;
+const PROGRESS_BRIEFING_SIZE: f32 = 0.8;
+/// How far apart rows of the original's standard font are in letters of size 1, as GAME.EXE
+/// has it.
+const FONT_ROW: f32 = 30.0;
+
+/// A box of rows of text as the original's `ListBox`, on the screen.
+pub struct TextBox {
+    /// Its (x, y, w, h).
+    pub rect: (f32, f32, f32, f32),
+    /// How large its letters are, for each pixel of the font's picture.
+    pub letters: f32,
+    /// How tall each row is.
+    pub row: f32,
+    /// How many rows it shows: GAME.EXE leaves out those below that do not fit.
+    pub rows: usize,
+}
 
 /// Where the progress popup's parts stand on a screen this wide and tall, as (x, y, w, h).
 pub struct ProgressLayout {
     pub title: (f32, f32, f32, f32),
-    pub list: (f32, f32, f32, f32),
-    pub briefing: (f32, f32, f32, f32),
+    pub list: TextBox,
+    pub briefing: TextBox,
 }
 
 pub fn progress_layout(width: f32, height: f32) -> ProgressLayout {
@@ -97,10 +116,16 @@ pub fn progress_layout(width: f32, height: f32) -> ProgressLayout {
             (top - bottom) * scale,
         )
     };
+    let text = |bounds: [f32; 4], size: f32| TextBox {
+        rect: rect(bounds),
+        letters: size * scale,
+        row: FONT_ROW * size * scale,
+        rows: ((bounds[3] - bounds[1]) / (FONT_ROW * size)) as usize,
+    };
     ProgressLayout {
         title: rect(PROGRESS_TITLE),
-        list: rect(PROGRESS_LIST),
-        briefing: rect(PROGRESS_BRIEFING),
+        list: text(PROGRESS_LIST, PROGRESS_LIST_SIZE),
+        briefing: text(PROGRESS_BRIEFING, PROGRESS_BRIEFING_SIZE),
     }
 }
 
@@ -310,6 +335,17 @@ mod tests {
         (1024.0, 768.0),
         (5120.0, 1440.0),
     ];
+
+    #[test]
+    fn the_loading_screens_boxes_hold_as_many_rows_as_the_originals_and_no_more() {
+        for (width, height) in SCREENS {
+            let layout = progress_layout(width, height);
+            assert_eq!((layout.list.rows, layout.briefing.rows), (17, 16));
+            for text in [layout.list, layout.briefing] {
+                assert!(text.rows as f32 * text.row <= text.rect.3 + 0.01);
+            }
+        }
+    }
     const W: f32 = 2880.0;
     const H: f32 = 1800.0;
 

@@ -1,9 +1,10 @@
 ---
 id: TASK-392
 title: Keep the battle loading screen's text inside its left box
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T18:00:00Z'
+updated_date: '2026-12-27T21:41:00Z'
 labels: []
 dependencies: []
 ordinal: 590000

@@ -902,8 +902,8 @@ impl Terrain {
         }
     }
 
-    /// Whether someone could walk straight from one point to the other. What lies right at
-    /// either end is no matter: it may well stand beside a cliff.
+    /// Whether someone could walk straight from one point to the other. How much room there is
+    /// right at either end is no matter: it may well stand beside a cliff.
     pub fn line_is_clear(&self, going: Going, from: (f32, f32), to: (f32, f32)) -> bool {
         self.line_is_clear_on(going, self.route_grid(going), from, to)
     }
@@ -918,17 +918,16 @@ impl Terrain {
         from: (f32, f32),
         to: (f32, f32),
     ) -> bool {
-        const STEP: f32 = 9.051;
         const ENDS: f32 = 33.94;
         /// How far each side of the line the ground has to be open too.
         const ROOM: f32 = 20.36;
         let length = (to.0 - from.0).hypot(to.1 - from.1);
-        let steps = (length / STEP).ceil().max(1.0) as usize;
+        let steps = (length / LINE_STEP).ceil().max(1.0) as usize;
         let (side_x, side_z) = (
             -(to.1 - from.1) / length.max(0.004525) * ROOM,
             (to.0 - from.0) / length.max(0.004525) * ROOM,
         );
-        (1..=steps).all(|i| {
+        let has_room = |i: usize| {
             let t = i as f32 / steps as f32;
             let along = t * length;
             if along < ENDS || length - along < ENDS {
@@ -945,6 +944,20 @@ impl Terrain {
                 && [-1.0, 0.0, 1.0]
                     .iter()
                     .all(|&k| self.can_go(going, x + side_x * k, z + side_z * k))
+        };
+        self.line_is_open(going, from, to) && (1..=steps).all(has_room)
+    }
+
+    /// Whether the ground right on a line can be gone over, whatever is beside it. The cells
+    /// its ends are in are no matter.
+    fn line_is_open(&self, going: Going, from: (f32, f32), to: (f32, f32)) -> bool {
+        let (dx, dz) = (to.0 - from.0, to.1 - from.1);
+        let steps = (dx.hypot(dz) / LINE_STEP).ceil().max(1.0) as usize;
+        let ends = [from, to].map(|(x, z)| self.cell_at(x, z));
+        (1..steps).all(|i| {
+            let t = i as f32 / steps as f32;
+            let (x, z) = (from.0 + dx * t, from.1 + dz * t);
+            self.can_go(going, x, z) || ends.contains(&self.cell_at(x, z))
         })
     }
 
@@ -1207,10 +1220,18 @@ impl Terrain {
             .map(|(&walkable, &crowded)| walkable && !crowded)
             .collect();
         // The route runs from the goal back to here, so the first clear point is the farthest.
+        // With none clear it is the one after the first, or the first itself if what it starts
+        // beside is in between.
+        let first = route.len() - 1;
+        let second = first.saturating_sub(1);
         let next = route
             .iter()
             .position(|&index| self.line_is_clear_on(going, &clear, from, point(index)))
-            .unwrap_or(route.len().saturating_sub(2));
+            .unwrap_or(if self.line_is_open(going, from, point(route[second])) {
+                second
+            } else {
+                first
+            });
         Some(RouteStep {
             through: point(route[next]),
             is_last: next == 0,
@@ -2067,6 +2088,8 @@ pub fn edge_direction(mouse: (f32, f32), width: f32, height: f32) -> (f32, f32) 
     }
 }
 
+/// How far apart along a line the ground is looked at.
+const LINE_STEP: f32 = 9.051;
 /// How far in from the map's edges its land darkens, down to black at them: a square, our
 /// guess, as the disc gives no figure.
 const EDGE_FADE: f32 = CELL_SIDE;

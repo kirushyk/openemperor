@@ -13023,10 +13023,13 @@ mod tests {
     }
 
     #[test]
-    fn infantry_appears_by_the_barracks_without_touching_it() {
+    fn infantry_comes_out_of_the_barracks_and_stands_by_it_without_touching_it() {
         let mut units = base_of(0);
         let barracks = *units.iter().find(|u| u.role == Role::Barracks).unwrap();
         assert!(produce(&mut units, open_ground(), Role::Scout, 0, 50));
+        for _ in 0..60 {
+            advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
+        }
         let scout = units.last().unwrap();
         let away = (scout.x - barracks.x).hypot(scout.z - barracks.z);
         assert!(
@@ -14822,6 +14825,43 @@ mod tests {
         go(&mut units, &terrain);
         let left = (units[0].x - MAP_MIDDLE_X).hypot(units[0].z - 2534.0);
         assert!(left < 22.63, "it got there: {:?}", units[0]);
+    }
+
+    #[test]
+    fn a_soldier_goes_round_a_boulder_a_square_wide_from_wherever_he_is() {
+        let boulder = (40, 40);
+        let terrain = Terrain::blank(80, 80).with_ground(Ground::Cliff, boulder, (1, 1));
+        let middle = grid_to_world(40.5, 40.5);
+        let mut held_up = Vec::new();
+        for from in 0..48 {
+            for to in [0.8, 1.0, 1.1] {
+                for (near, far) in [(18.0, 200.0), (40.0, 200.0), (200.0, 200.0), (200.0, 30.0)] {
+                    let at = |turn: f32, away: f32| {
+                        let (sin, cos) = turn.sin_cos();
+                        (middle.0 + cos * away, middle.1 + sin * away)
+                    };
+                    let turn = from as f32 / 48.0 * TAU;
+                    let ((x, z), end) = (at(turn, near), at(turn + to * PI, far));
+                    if !terrain.can_go(Going::OnFoot, x, z)
+                        || !terrain.can_go(Going::OnFoot, end.0, end.1)
+                    {
+                        continue;
+                    }
+                    let mut soldier = unit_at(x, z, UnitKind::Infantry);
+                    soldier.destination = end;
+                    let most = (near + far + 80.0) / soldier.speed();
+                    let mut units = [soldier];
+                    for _ in 0..(most / 0.04) as usize {
+                        advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.04);
+                    }
+                    let left = (units[0].x - end.0).hypot(units[0].z - end.1);
+                    if left > ARRIVED {
+                        held_up.push(((x - middle.0, z - middle.1), to, far, left));
+                    }
+                }
+            }
+        }
+        assert!(held_up.is_empty(), "{} {held_up:?}", held_up.len());
     }
 
     #[test]
@@ -16919,7 +16959,9 @@ mod tests {
         let refinery = Role::named("GURefinery").unwrap();
         let at = grid_to_world(20.5, 20.5);
         put(&mut units, &sand, at, refinery, side, how, 1).unwrap();
-        assert_eq!((units[1].x, units[1].z), at);
+        let half = CELL_SIDE / 2.0;
+        let off = (units[1].x - at.0, units[1].z - at.1);
+        assert!(off.0.abs() <= half && off.1.abs() <= half, "{off:?}");
     }
 
     #[test]

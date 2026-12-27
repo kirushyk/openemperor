@@ -1188,20 +1188,34 @@ fn draw_loading(canvas: &mut Canvas, game: &Game) {
     let (x, y, w, h) = layout.title;
     // GAME.EXE's own words for it, `HandshakeLoad`.
     canvas.text_centered("Loading game…", x + w / 2.0, y + h / 2.0, px, GOLD);
-    let (x, mut y, w, _) = layout.list;
-    let row = (font::CAP_HEIGHT * 2.0 * px).round();
-    for line in game.loading_lines() {
-        for text in font::wrapped(line, w, px) {
-            y += row;
-            canvas.text_left(&text, x, y, px, TEXT);
-        }
-    }
-    if let Some(briefing) = game.loading_briefing() {
-        let (x, mut y, w, _) = layout.briefing;
-        for text in font::wrapped(briefing, w, px) {
-            y += row;
-            canvas.text_centered(&text, x + w / 2.0, y, px, TEXT);
-        }
+    draw_text_box(canvas, &layout.list, game.loading_lines(), 0.0);
+    draw_text_box(canvas, &layout.briefing, game.loading_briefing(), 0.5);
+}
+
+/// The lines of a box of text, wrapped to its width, as many rows from the first as it has room
+/// for. What a row leaves of the width goes `before` it by that share.
+fn draw_text_box<'a>(
+    canvas: &mut Canvas,
+    text_box: &hud::TextBox,
+    lines: impl IntoIterator<Item = &'a str>,
+    before: f32,
+) {
+    let Some(lettering) = original::lettering() else {
+        return;
+    };
+    let (x, y, w, _) = text_box.rect;
+    let scale = text_box.letters;
+    let width = |text: &str| lettering.advances(text).sum::<f32>() * scale;
+    let rows = lines
+        .into_iter()
+        .flat_map(|line| font::wrapped_while(line, |row| width(row) <= w));
+    for (n, text) in rows.take(text_box.rows).enumerate() {
+        let middle = y + (n as f32 + 0.5) * text_box.row;
+        let at = (
+            x + (w - width(&text)) * before,
+            middle + lettering.capital * scale / 2.0,
+        );
+        canvas.lay_letters((lettering, 0), &text, at, (scale, scale), TEXT);
     }
 }
 

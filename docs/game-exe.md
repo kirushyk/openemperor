@@ -482,6 +482,70 @@ and the corner.
 The picture loader reads a figure only from the two characters right after a `!`, and only if
 both are digits (`0x41c973`): `!05halfblack` has 5, while `!%01fire` and `!5flash` have none.
 
+## Where buildings and made units stand
+
+The disc's space is left-handed: a model's x runs to its left. Of the `Occupy` grid of a
+building facing +z, column `c` is so the `(w − 1 − c)`th from the least x.
+
+- **An object of a map** (`0x0e6560`, `0x0e6680`) stands with the first square across and down
+  of its whole `Occupy` grid, the `s` rows too, at its point. Its facing's number goes through
+  `0x0c33c0`: 0 is −z, 1 +x, 2 +z and 3 −x.
+- **What a script or the game puts down** (`0x1951b0`, `0x1953e0`) stands at its very point
+  (`0x194fb0`), or else at the middle of the first square round it that it fits (`0x0e5eb0`),
+  ring by ring as far as the greater side of the map. Ring `r` starts at `(r − 1, r)` and runs
+  along the greatest z towards −x, along the least x towards −z, along the least z towards +x
+  and along the greatest x towards +z. If it fits nowhere it is not made.
+- **A building** has its grid's origin (`0x087bf0`) at `floor(point / 32 − offset[facing])`,
+  the offsets worked out at `0x12aa60`. It fits (`0x196b20`, `0x195d70`) if every square it
+  takes or keeps clear (`s`) is on the map, on ground of its `Terrain`, and free.
+- **A unit made in a building** (`0x13df50`) comes out of the side's primary one once its door
+  is open. `DeployTile` gives up to three pairs of squares of its `Occupy` grid (`0x127b80`):
+  the unit appears on the first of a pair, once no other stands there, facing as the building
+  does, and is sent to the second, then to the gathering point if there is one. A barracks'
+  `2,4 2,2` is from the middle of its front to the square just out from it.
+- **With that square taken** (`0x162110`) it goes to the free one nearest it: up to 10 squares
+  off, twice as far each time none is; of those as near, the nearest to the unit; then the least
+  z, then the least x. A square is free (`0x1613f0`) if it is on the unit's `Terrain`, on the
+  same stretch of ground, without a building, and is where no other unit stands or goes to stay.
+  Those only passing over it do not count, and nobody there before is asked to move: this is how
+  soldiers come to stand in rows before a barracks.
+
+## Which faces of a model are drawn
+
+Culling is set once, as the device is made (`0x017ca0`, `0x017d80`), to `D3DCULL_CCW` and never
+again: a face shows by the order its corners are drawn in, and its normals have no say. A `?`
+at the start of a part's name (`0x0fb2ac`) leaves the part without a shadow; it is drawn.
+
+`[Shroud]`, `FogAmount` and `FogAlpha` of the art's rules (`0x11b8b0`) are for the radar alone.
+
+## How aircraft fly and circle
+
+What flies goes to a point by `0x042030`: its speed grows by 0.4 an update up to its `Speed`,
+and it turns towards the point by up to twice its `TurnRate`. Once there, what has
+`Circles = TRUE` (`Carryall`, the drones of `ATADP` and `GUNIAP`, `TLINFlyer`, `GUScavenger`,
+`StuntFrigate`) is moved by `0x041ce0` instead, which knows no goal. Each update it turns, always
+the same way round, and goes on a quarter of its `Speed` along its nose:
+
+1. As it gets there it notes the place and turns by half its `TurnRate`: a circle of
+   `Speed / TurnRate / 2`.
+2. Once it is `Speed / TurnRate` from that place, half way round, it turns by a quarter of its
+   `TurnRate` instead: a circle of `Speed / TurnRate`, whose middle is the place it was sent to.
+
+What flies with nothing to do (state `0x15`, `0x0434aa`) picks a direction at random and goes to
+the point 8 squares that way from where it is, or 3 if it does not circle, if that is on the map;
+if not it turns by its `TurnRate` and picks again at the next update.
+
+## The list of a loading battle
+
+The popup a battle loads under is `progress.xbf` with `ProgressBar.txt` over it. Each report
+(`0x119890`) moves the bar and adds its line to `MessageListBox`, at the left; a campaign's
+briefing goes in `ProgressBriefingBox`, in the middle (`0x108720`). Both are the interface's
+`ListBox` with `Wrap` (`0x0dfee0`): a line is broken at the last space before the box's width,
+or at a letter without one (`0x0df2c0`). A row is 30, the height the table of fonts (`0x1c74d8`)
+gives `Standard`, times the box's `Size`: 0.6 for the list, 0.8 for the briefing. As many rows
+are drawn as fit in the box (`0x0e0ff0`), from the first: 17 and 16. Neither has a scroll bar,
+so what comes after that is not seen.
+
 ## Saved games
 
 A saved game is a file `<name>.igs` in `SAVED_GAMES`, its name the game's. Written at

@@ -4,7 +4,7 @@ title: Walk round a small obstacle instead of pushing against it
 status: In Progress
 assignee: []
 created_date: '2026-12-27T10:29:00Z'
-updated_date: '2026-12-27T22:02:00Z'
+updated_date: '2026-12-27T22:32:00Z'
 labels: []
 dependencies: []
 ordinal: 588000
@@ -19,7 +19,7 @@ In the tutorial a soldier sent across the rock came up against a small boulder a
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 The cause is found and named
-- [ ] #2 A soldier or a machine sent past a small obstacle goes round it, from every side
+- [x] #2 A soldier or a machine sent past a small obstacle goes round it, from every side
 - [x] #3 A test covers it
 <!-- AC:END -->
 

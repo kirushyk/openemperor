@@ -1,10 +1,10 @@
 ---
 id: TASK-382
 title: Show the whole ring behind the loading popup
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T10:11:00Z'
-updated_date: '2026-12-27T10:11:00Z'
+updated_date: '2026-12-27T22:32:00Z'
 labels: []
 dependencies: []
 ordinal: 580000
@@ -18,8 +18,14 @@ The left half of the ring behind the popup a battle loads under is missing: PROG
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Both halves of the ring show on the loading screen
-- [ ] #2 Other menu scenes and cursors look as before
-- [ ] #3 A test covers it
-- [ ] #4 docs/game-exe.md says how models' pictures are loaded and blended
+- [x] #1 Both halves of the ring show on the loading screen
+- [x] #2 Other menu scenes and cursors look as before
+- [x] #3 A test covers it
+- [x] #4 docs/game-exe.md says how models' pictures are loaded and blended
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The left half's picture has an alpha of nothing throughout, which we took as see-through; GAME.EXE gives a painted picture's alpha no say there. Both halves show; the disc test of the popup checks it; docs/game-exe.md tells how pictures are loaded and blended.
+<!-- SECTION:FINAL_SUMMARY:END -->

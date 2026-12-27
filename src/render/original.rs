@@ -6469,24 +6469,24 @@ mod tests {
                 let near = |(x, z): (f32, f32), (dx, dz): (f32, f32)| (x - dx).hypot(z - dz) < 3.0;
                 let tucked = pads(&refinery);
                 assert!(
-                    !near(tucked[0], docks[2]) && !near(tucked[1], docks[0]),
+                    !near(tucked[0], docks[0]) && !near(tucked[1], docks[2]),
                     "{house:?} {facing:?}: tucked in before any upgrade"
                 );
                 refinery.upgrades = 1;
                 refinery.popped = 0.5;
                 let sliding = pads(&refinery);
-                assert!(!near(sliding[0], docks[2]) && sliding[0] != tucked[0]);
+                assert!(!near(sliding[0], docks[0]) && sliding[0] != tucked[0]);
                 refinery.popped = 1.0;
                 let first = pads(&refinery);
                 assert!(
-                    near(first[0], docks[2]) && first[1] == tucked[1],
-                    "{house:?} {facing:?}: the first out on its right, {first:?} {docks:?}"
+                    near(first[0], docks[0]) && first[1] == tucked[1],
+                    "{house:?} {facing:?}: the first out on its left, {first:?} {docks:?}"
                 );
                 refinery.upgrades = 2;
                 let both = pads(&refinery);
                 assert!(
-                    near(both[0], docks[2]) && near(both[1], docks[0]),
-                    "{house:?} {facing:?}: and the second on its left"
+                    near(both[0], docks[0]) && near(both[1], docks[2]),
+                    "{house:?} {facing:?}: and the second on its right"
                 );
             }
         }

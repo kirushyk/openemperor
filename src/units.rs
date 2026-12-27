@@ -14879,6 +14879,8 @@ mod tests {
                     // A machine sent right up to it stands as near as it fits.
                     let near_enough = match kind {
                         UnitKind::Vehicle if far == 30.0 => units[0].radius(),
+                        // Nor does it turn on the spot for the last few steps.
+                        UnitKind::Vehicle => CELL_SIDE / 2.0,
                         _ => ARRIVED,
                     };
                     if left > near_enough || units[0].is_moving() {

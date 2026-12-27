@@ -1,9 +1,10 @@
 ---
 id: TASK-389
 title: Line soldiers up out of a barracks as GAME.EXE does
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27T10:28:00Z'
+updated_date: '2026-12-27T21:35:00Z'
 labels: []
 dependencies: []
 ordinal: 587000

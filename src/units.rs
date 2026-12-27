@@ -5248,26 +5248,20 @@ fn produce_at(units: &mut Vec<Unit>, terrain: &Terrain, role: Role, maker: &Unit
             .first()
             .copied()
     });
-    // A soldier with nowhere to go stands on the square by the door, those there before him
-    // stepping a square aside for him.
-    let at_door = (role.kind() == UnitKind::Infantry && gathers_at.is_none())
+    // A soldier comes out of the middle of the front, and with nowhere to go takes the free
+    // square nearest the one by the door. None of those standing there before him moves.
+    let out_of_the_front = (role.kind() == UnitKind::Infantry)
         .then(|| door_square(maker))
         .flatten()
-        .filter(|&(x, z)| terrain.can_go(on_the_ground, x, z));
-    let stepping = at_door.map_or_else(Vec::new, |square| make_way_at_door(units, maker, square));
-    // With anyone else on it, who will not step aside, it takes the nearest free spot.
-    let room = role.radius();
-    let at_door = at_door.filter(|&(x, z)| {
-        units
-            .iter()
-            .enumerate()
-            .filter(|(i, u)| {
-                u.alive && u.altitude <= 0.0 && !u.kind.is_building() && !stepping.contains(i)
-            })
-            .all(|(_, u)| (u.x - x).hypot(u.z - z) >= room + u.radius() - 0.04525)
-    });
-    let appears_at = match at_door {
-        Some(square) => square,
+        .filter(|&(x, z)| terrain.can_go(on_the_ground, x, z))
+        .map(|(x, z)| {
+            let half = CELL_SIDE / 2.0;
+            ((x, z), (x - out_x * half, z - out_z * half))
+        });
+    let by_the_door = out_of_the_front
+        .and_then(|(square, front)| free_square_by_door(units, terrain, square, front));
+    let appears_at = match out_of_the_front {
+        Some((_, front)) => front,
         None if vehicle => door,
         None => spot,
     };
@@ -5277,7 +5271,7 @@ fn produce_at(units: &mut Vec<Unit>, terrain: &Terrain, role: Role, maker: &Unit
         if vehicle {
             new.heading = out_z.atan2(out_x);
         }
-        if let Some(way) = gathers_at.or(vehicle.then_some(spot)) {
+        if let Some(way) = gathers_at.or(by_the_door).or(vehicle.then_some(spot)) {
             new.destination = way;
         }
     }
@@ -5295,33 +5289,31 @@ fn door_square(maker: &Unit) -> Option<(f32, f32)> {
     Some(grid_to_world(u.floor() + 0.5, v.floor() + 0.5))
 }
 
-/// Those of a building's owner standing idle on the square by its door step a square aside
-/// along its front, and whoever stands idle where each steps steps aside with them. Says who
-/// is stepping.
-fn make_way_at_door(units: &mut [Unit], maker: &Unit, square: (f32, f32)) -> Vec<usize> {
-    let (aside_x, aside_z) = maker.facing.turned((CELL_SIDE, 0.0));
-    let idle_on = |units: &[Unit], (x, z): (f32, f32)| {
-        units.iter().position(|u| {
-            u.alive
-                && u.owner == maker.owner
-                && u.kind == UnitKind::Infantry
-                && !u.is_moving()
-                && u.target.is_none()
-                && (u.x - x).abs() < CELL_SIDE / 2.0
-                && (u.z - z).abs() < CELL_SIDE / 2.0
+/// The square a soldier who comes out of a building's front goes to stand on: the free one
+/// nearest the one by its door, and of those as near, the one nearest where he comes out. One is
+/// free, as the original has it, that nobody has for where they go or stay, whoever is just
+/// walking over it.
+fn free_square_by_door(
+    units: &[Unit],
+    terrain: &Terrain,
+    square: (f32, f32),
+    front: (f32, f32),
+) -> Option<(f32, f32)> {
+    /// The most squares there are as far as one another from the nearest free one.
+    const AS_NEAR: usize = 12;
+    let taken: Vec<Taken> = units
+        .iter()
+        .filter(|u| u.alive && !u.keeps_to_the_air() && !u.kind.is_building())
+        .map(|u| (u.destination, u.radius()))
+        .collect();
+    let away = |(x, z): (f32, f32), from: (f32, f32)| (x - from.0).hypot(z - from.1).round();
+    find_slots(terrain, units, square, AS_NEAR, &taken, Going::OnFoot)
+        .into_iter()
+        .min_by(|&a, &b| {
+            away(a, square)
+                .total_cmp(&away(b, square))
+                .then(away(a, front).total_cmp(&away(b, front)))
         })
-    };
-    let mut at = square;
-    let mut stepping = Vec::new();
-    while let Some(i) = idle_on(units, at).filter(|i| !stepping.contains(i)) {
-        stepping.push(i);
-        at = (at.0 + aside_x, at.1 + aside_z);
-    }
-    for &i in &stepping {
-        let (x, z) = units[i].destination;
-        units[i].destination = (x + aside_x, z + aside_z);
-    }
-    stepping
 }
 
 /// Puts a map's or a mission script's unit or building on the map for a side, and says its
@@ -11617,20 +11609,12 @@ mod tests {
     }
 
     #[test]
-    fn soldiers_out_of_the_barracks_take_its_door_square_the_earlier_stepping_aside() {
+    fn soldiers_out_of_the_barracks_fill_the_squares_by_its_door_and_none_there_moves() {
         let mut units = base_of(0);
         let barracks = *units.iter().find(|u| u.role == Role::Barracks).unwrap();
         let door = door_square(&barracks).unwrap();
-        let (aside_x, aside_z) = barracks.facing.turned((CELL_SIDE, 0.0));
-        let soldiers = |units: &[Unit]| -> Vec<(f32, f32)> {
-            units
-                .iter()
-                .filter(|u| u.role == Role::AtInfantry)
-                .map(|u| (u.x, u.z))
-                .collect()
-        };
-        let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1) < ARRIVED * 2.0;
-        for id in 0..3 {
+        let mut stood: Vec<(f32, f32)> = Vec::new();
+        for id in 0..6 {
             assert!(produce(
                 &mut units,
                 open_ground(),
@@ -11638,24 +11622,34 @@ mod tests {
                 0,
                 100 + id
             ));
-            for _ in 0..100 {
+            for _ in 0..200 {
                 advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.05);
             }
+            let stand: Vec<(f32, f32)> = units
+                .iter()
+                .filter(|u| u.role == Role::AtInfantry)
+                .map(|u| (u.x, u.z))
+                .collect();
+            for (was, is) in stood.iter().zip(&stand) {
+                let moved = (was.0 - is.0).hypot(was.1 - is.1);
+                assert!(moved < ARRIVED * 2.0, "{moved} for the one after him");
+            }
+            stood = stand;
         }
-        let stood = soldiers(&units);
-        let square = |n: f32| (door.0 + aside_x * n, door.1 + aside_z * n);
-        assert!(
-            near(stood[2], square(0.0)),
-            "the last by the door: {stood:?} {door:?}"
-        );
-        assert!(
-            near(stood[1], square(1.0)),
-            "the one before a square aside: {stood:?}"
-        );
-        assert!(
-            near(stood[0], square(2.0)),
-            "the first two squares aside: {stood:?}"
-        );
+        let (out_x, out_z) = barracks.facing.way_out();
+        let squares: Vec<(i32, i32)> = stood
+            .iter()
+            .map(|(x, z)| {
+                let (dx, dz) = (x - door.0, z - door.1);
+                let (aside, out) = (dx * out_z - dz * out_x, dx * out_x + dz * out_z);
+                let square = |far: f32| (far / CELL_SIDE).round();
+                let off = (aside / CELL_SIDE - square(aside)).hypot(out / CELL_SIDE - square(out));
+                assert!(off * CELL_SIDE < ARRIVED * 2.0, "off the grid: {stood:?}");
+                (square(aside).abs() as i32, square(out) as i32)
+            })
+            .collect();
+        // By the door, a square to either side, one out, and one out on either side.
+        assert_eq!(squares, [(0, 0), (1, 0), (1, 0), (0, 1), (1, 1), (1, 1)]);
     }
 
     #[test]

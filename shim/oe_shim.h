@@ -72,7 +72,6 @@ typedef struct {
     float r, g, b;
     float seen;
     float level;
-    float stain[3];   /* where on its unit it is, and how black it goes */
     float picture[3]; /* where on a picture of oe_set_pictures it is, and which; below 0, none */
     float team[3];    /* the house color its picture's house parts take */
     float fog[2];     /* how far into what is seen now and what was ever seen, in squares */
@@ -88,7 +87,7 @@ typedef struct {
     float place[3];
     float radius;
     float color[3];
-    float unused;
+    float blast;
 } OePointLight;
 
 enum { OE_MAX_LIGHTS = 16 };

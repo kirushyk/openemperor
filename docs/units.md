@@ -98,13 +98,13 @@ We have no models of our own: without the original's data the game does not star
 Each house has its own model of each of these.
 
 A building takes up the squares its rules' `Occupy` rows give it, front row first, and keeps
-what is on the ground off only those marked `b`. Squares marked `n` are open ground, `d` and
-`p` the decks and pads machines drive onto, and `s` room kept clear: no other building may go
-up on the rows of it in front of a building's plot, which is where harvesters come round to
-back onto a refinery's pads. Its plan, shown and checked as it is placed, is those squares
-less the open ground, as the original's: not always a rectangle. Nobody is sent to stand on a
-deck or pad. The incidental
-buildings and scenery with such rows have them too. How the original reads the letters is in
+what is on the ground off only those marked `b`. Squares marked `n` are open ground, `d` and `p`
+the decks and pads machines drive onto, and `s` room kept clear: no other building may go up
+there, in front of a refinery, say, where harvesters come round to back onto its pads. One may
+go up on the open ground, as a windtrap beside a construction yard's narrow front. Its plan,
+shown and checked as it is placed, is those squares less the open ground, as the original's: not
+always a rectangle. Nobody is sent to stand on a deck or pad. The incidental buildings and
+scenery with such rows have them too. How the original reads the letters is in
 [game-exe.md](game-exe.md).
 
 | Original | Ours | Drawn as | Notes |

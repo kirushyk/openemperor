@@ -10,6 +10,9 @@ pub struct Model {
     /// The sounds its animation plays, each at its frame, by the name of the section of the
     /// sound tables that lists it.
     pub sounds: Vec<(usize, String)>,
+    /// The frames its animation fires a weapon at, each with the number of the weapon end it
+    /// leaves from.
+    pub shots: Vec<(usize, usize)>,
     /// The pictures its animation puts on its parts as it goes.
     pub repaints: Vec<Repaint>,
     /// The frames its animation sets something off on a part at, by the part's name: a
@@ -93,6 +96,9 @@ pub struct Slide {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sequence {
     pub name: String,
+    /// Which of its model's animations playing at once it is of: 0 for the whole model's, and
+    /// more for those that go on beside it, as a gun fires while its tank drives.
+    pub slot: u32,
     pub ranges: Vec<(usize, usize)>,
 }
 
@@ -227,9 +233,10 @@ pub fn parse(data: &[u8]) -> Option<Model> {
     }
     let effects = reader.count()?;
     let effects = reader.bytes(effects)?;
-    let (sequences, slides, sounds) = (sequences(effects), slides(effects), sounds(effects));
-    let repaints = repaints(effects);
-    let cues = cues(effects);
+    let (sequences, slides) = (sequences(effects), slides(effects));
+    let timed = timed(effects);
+    let (sounds, shots) = (sounds(&timed), shots(&timed));
+    let (repaints, cues) = (repaints(&timed), cues(&timed));
     let (particle_systems, emissions) = particles(effects).unwrap_or_default();
     let names = reader.count()?;
     // Some names have a 2 in front of them; empty ones stand between the rest.
@@ -254,6 +261,7 @@ pub fn parse(data: &[u8]) -> Option<Model> {
         sequences,
         slides,
         sounds,
+        shots,
         repaints,
         cues,
         particle_systems,
@@ -492,8 +500,10 @@ fn sequences_at(effects: &[u8]) -> Option<(usize, Vec<Sequence>)> {
 /// hundred, then a bit for each thing it carries, which follow in turn.
 const EFFECT_HEAD: usize = 12;
 const EFFECT_MARK: i32 = 100;
-/// The kind of effect that plays a sound, and the kind that puts a picture on a part.
+/// The kind of effect that plays a sound, the kind that fires a weapon (GAME.EXE's
+/// `TriggerWeapon`, 0x6e258), and the kind that puts a picture on a part.
 const SOUND: i32 = 9;
+const SHOT: i32 = 10;
 const REPAINT: i32 = 6;
 /// The bits for the names an effect carries, and for its numbers with how many bytes each is.
 const NAMED: [i32; 3] = [0x02, 0x04, 0x10];
@@ -506,9 +516,16 @@ const MOST_AT_A_FRAME: u32 = 200;
 /// The most groups the effects are told in.
 const MOST_GROUPS: u32 = 64;
 
-/// The effects from `at` on, each its kind and the first name it carries, if they run right up
-/// to `end`.
-fn effect_list(effects: &[u8], mut at: usize, end: usize) -> Option<Vec<(i32, Vec<String>)>> {
+/// One of the effects a model's animation sets off: its kind, the names it carries, and its
+/// first number, if it has any.
+struct Set {
+    kind: i32,
+    names: Vec<String>,
+    number: Option<i32>,
+}
+
+/// The effects from `at` on, if they run right up to `end`.
+fn effect_list(effects: &[u8], mut at: usize, end: usize) -> Option<Vec<Set>> {
     let word = |at: usize| {
         Some(i32::from_le_bytes(
             effects.get(at..at + 4)?.try_into().ok()?,
@@ -536,37 +553,54 @@ fn effect_list(effects: &[u8], mut at: usize, end: usize) -> Option<Vec<(i32, Ve
             );
             at += length + 1;
         }
+        let numbered = NUMBERED.iter().any(|&(bit, _)| carries & bit != 0);
+        let number = if numbered { word(at) } else { None };
         at += NUMBERED
             .iter()
             .filter(|&&(bit, _)| carries & bit != 0)
             .map(|&(_, bytes)| bytes)
             .sum::<usize>();
-        list.push((kind, names));
+        list.push(Set {
+            kind,
+            names,
+            number,
+        });
     }
     (at == end).then_some(list)
 }
 
 /// The sounds a model's animation plays, each at its frame.
-fn sounds(effects: &[u8]) -> Vec<(usize, String)> {
-    timed(effects)
-        .into_iter()
-        .filter(|(_, kind, _)| *kind == SOUND)
-        .filter_map(|(frame, _, names)| Some((frame, names.into_iter().next()?)))
+fn sounds(timed: &[(usize, Set)]) -> Vec<(usize, String)> {
+    timed
+        .iter()
+        .filter(|(_, set)| set.kind == SOUND)
+        .filter_map(|(frame, set)| Some((*frame, set.names.first()?.clone())))
+        .collect()
+}
+
+/// The frames a model's animation fires a weapon at, each with the number of the weapon end.
+fn shots(timed: &[(usize, Set)]) -> Vec<(usize, usize)> {
+    timed
+        .iter()
+        .filter(|(_, set)| set.kind == SHOT)
+        .filter_map(|(frame, set)| Some((*frame, usize::try_from(set.number?).ok()?)))
         .collect()
 }
 
 /// The pictures a model's animation puts on its parts, each at its frame: the part's name and
 /// the picture's, as a Buzzsaw's blades take their blurred spinning picture as it sets off.
-fn repaints(effects: &[u8]) -> Vec<Repaint> {
-    timed(effects)
-        .into_iter()
-        .filter(|(_, kind, _)| *kind == REPAINT)
-        .filter_map(|(frame, _, names)| {
-            let [part, picture]: [String; 2] = names.try_into().ok()?;
+fn repaints(timed: &[(usize, Set)]) -> Vec<Repaint> {
+    timed
+        .iter()
+        .filter(|(_, set)| set.kind == REPAINT)
+        .filter_map(|(frame, set)| {
+            let [part, picture] = set.names.as_slice() else {
+                return None;
+            };
             Some(Repaint {
-                frame,
-                part,
-                picture,
+                frame: *frame,
+                part: part.clone(),
+                picture: picture.clone(),
             })
         })
         .collect()
@@ -574,19 +608,19 @@ fn repaints(effects: &[u8]) -> Vec<Repaint> {
 
 /// The frames a model's animation puts a picture on a part at, or sets its picture sliding,
 /// each with the part's name.
-fn cues(effects: &[u8]) -> Vec<(usize, String)> {
-    timed(effects)
-        .into_iter()
-        .filter(|(_, kind, _)| [REPAINT, SLIDES].contains(kind))
-        .filter_map(|(frame, _, names)| Some((frame, names.into_iter().next()?)))
+fn cues(timed: &[(usize, Set)]) -> Vec<(usize, String)> {
+    timed
+        .iter()
+        .filter(|(_, set)| [REPAINT, SLIDES].contains(&set.kind))
+        .filter_map(|(frame, set)| Some((*frame, set.names.first()?.clone())))
         .collect()
 }
 
-/// A model's effects, each at its frame, with its kind and the names it carries. Its effects
+/// A model's effects, each at its frame. Its effects
 /// run up to its sequences, after their groups' count and a name, and ahead of those a table
 /// of how many effects start at each frame, one after another. Those at its first frame are
 /// told apart from the rest, and each group has one more than the table says, at its end.
-fn timed(effects: &[u8]) -> Vec<(usize, i32, Vec<String>)> {
+fn timed(effects: &[u8]) -> Vec<(usize, Set)> {
     let Some((end, _)) = sequences_at(effects) else {
         return Vec::new();
     };
@@ -647,9 +681,9 @@ fn timed(effects: &[u8]) -> Vec<(usize, i32, Vec<String>)> {
         .collect();
     list.into_iter()
         .enumerate()
-        .map(|(n, (kind, names))| {
+        .map(|(n, set)| {
             let frame = frames.get(n).or(frames.last()).copied().unwrap_or(0);
-            (frame, kind, names)
+            (frame, set)
         })
         .collect()
 }
@@ -670,6 +704,7 @@ fn sequence_list(effects: &[u8], mut at: usize) -> Option<Vec<Sequence>> {
         }
         at += SEQUENCE_NAME + 4;
         let mut ranges = Vec::new();
+        let mut slot = 0;
         loop {
             let range = effects
                 .get(at..at + SEQUENCE_RANGE)
@@ -679,6 +714,9 @@ fn sequence_list(effects: &[u8], mut at: usize) -> Option<Vec<Sequence>> {
             if range[13..16] != PADDING || first > last {
                 return None;
             }
+            if ranges.is_empty() {
+                slot = frame(8);
+            }
             ranges.push((first as usize, last as usize));
             at += SEQUENCE_RANGE;
             if at >= end || effects[at].is_ascii_graphic() {
@@ -687,6 +725,7 @@ fn sequence_list(effects: &[u8], mut at: usize) -> Option<Vec<Sequence>> {
         }
         list.push(Sequence {
             name: name.iter().map(|&byte| char::from(byte)).collect(),
+            slot,
             ranges,
         });
     }
@@ -1440,6 +1479,7 @@ mod tests {
         effects.extend([0; 4]);
         let sequence = |name: &str, ranges: &[(usize, usize)]| Sequence {
             name: name.into(),
+            slot: 0,
             ranges: ranges.to_vec(),
         };
         assert_eq!(
@@ -1483,7 +1523,7 @@ mod tests {
         entry.extend([1u32, 3].map(u32::to_le_bytes).concat());
         effects.extend(entry);
         effects.extend([0; 4]);
-        let found = sounds(&effects);
+        let found = sounds(&timed(&effects));
         let named = |frame: usize, name: &str| (frame, name.to_string());
         assert_eq!(
             found,
@@ -1493,7 +1533,7 @@ mod tests {
                 named(3, "ATCrush"),
             ]
         );
-        assert!(sounds(b"FXDataHeader\0\0\0\0\0").is_empty());
+        assert!(sounds(&timed(b"FXDataHeader\0\0\0\0\0")).is_empty());
     }
 
     #[test]

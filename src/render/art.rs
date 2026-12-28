@@ -15,8 +15,9 @@ use std::sync::LazyLock;
 /// have a letter for how close they are seen, and one for how damaged.
 pub(super) const BUILDINGS: &str = "buildings\\";
 const UNITS: &str = "units\\";
-const SIGHTS: [(&str, &str); 4] = [
+const SIGHTS: [(&str, &str); 5] = [
     ("explosion\\", "ExplosionTypes"),
+    ("explosion\\", "SplatTypes"),
     ("bullets\\", "BulletTypes"),
     ("crates\\", "CrateTypes"),
     ("debris\\", "DebrisTypes"),
@@ -96,9 +97,12 @@ static OTHER_BUTTONS: LazyLock<HashMap<String, Buttons>> = LazyLock::new(|| {
         .collect()
 });
 
-/// What the art names that the disc has not got: a flame thrower's shot, and the large
+/// What the art names that the disc has not got: the shots of a flame thrower, a pistol and
+/// machine guns, and the large
 /// windtraps' buttons, which the original does not use.
-const NOT_THERE: [&str; 5] = [
+const NOT_THERE: [&str; 7] = [
+    "bullets\\lmgbullet.xbf",
+    "bullets\\ptracer.xbf",
     "bullets\\flamethrower.xbf",
     "at_upgwtrap.tga",
     "grey_at_upgwtrap.tga",

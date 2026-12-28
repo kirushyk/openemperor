@@ -4,6 +4,7 @@ title: Bullet and warhead rules we don't use, and missile trails
 status: To Do
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
+updated_date: '2026-12-27T09:00:00Z'
 labels: []
 dependencies: []
 ordinal: 151000
@@ -18,6 +19,12 @@ ordinal: 151000
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Each listed key's figure is used as its name says, or docs/not-implemented.md says why not
-- [ ] #2 Missiles leave the original's trails
-- [ ] #3 Lingering gas and fire hurt for LingerDuration at LingerDamage
+- [x] #2 Missiles leave the original's trails
+- [x] #3 Lingering gas and fire hurt for LingerDuration at LingerDamage
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Done with TASK-380: trails, linger, and of #1 all but Lifespan and AirborneMine, which are not checked.
+<!-- SECTION:NOTES:END -->

@@ -81,9 +81,6 @@ pub struct WorldVertex {
     /// its picture to what lies behind it; above 1, a model's part seen through, showing this
     /// less 1 of its picture, lit as the models are.
     pub level: f32,
-    /// Where on its unit it is, for the backend to lay black stains by, and how black they go.
-    /// Below 0, the unit is invisible to its enemies and shimmers for its own side.
-    pub stain: [f32; 3],
     /// Where on a picture given to `Platform::set_pictures` it is, and which: below 0, none,
     /// and it takes its color.
     pub picture: [f32; 3],
@@ -124,7 +121,6 @@ impl WorldVertex {
             b,
             seen: 1.0,
             level: shine,
-            stain: [0.0; 3],
             picture: NO_PICTURE,
             team: [0.0; 3],
             fog: FOG_CLEAR,
@@ -167,7 +163,8 @@ pub struct PointLight {
     pub place: [f32; 3],
     pub radius: f32,
     pub color: [f32; 3],
-    pub unused: f32,
+    /// Above 0 for an explosion's, which falls off as the original has it.
+    pub blast: f32,
 }
 
 /// How many lights the backends take. Further ones are left out.

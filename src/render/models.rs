@@ -27,44 +27,17 @@ pub struct Watchers {
 }
 
 impl Watchers {
-    /// Whether any of them sees the face of a triangle with these corners and normals. A little
-    /// past edge-on still counts, for faces whose corner normals bend around a round part.
-    fn see(&self, points: &[[f32; 3]; 3], normals: &[[f32; 3]; 3]) -> bool {
+    /// Whether the camera, or its mirror image, sees a triangle with these corners whose front
+    /// faces this way from its front.
+    fn see_front(&self, points: &[[f32; 3]; 3], front: [f32; 3]) -> bool {
         let [x, y, z] = self.eye;
-        facing(points, normals, self.sun, false)
-            || self.camera
-                && (facing(points, normals, self.eye, true)
-                    || self.mirrored && facing(points, normals, [x, -y, z], true))
+        let faces = |eye| dot(front, offset(eye, points[0], -1.0)) > 0.0;
+        self.camera && (faces(self.eye) || self.mirrored && faces([x, -y, z]))
     }
 
-    /// Whether the camera, or its mirror image, sees the front of a triangle with these
-    /// corners and normals. With no camera, nothing is seen to be hidden.
-    fn see_front(&self, points: &[[f32; 3]; 3], normals: &[[f32; 3]; 3]) -> bool {
-        let [x, y, z] = self.eye;
-        !self.camera
-            || facing(points, normals, self.eye, true)
-            || self.mirrored && facing(points, normals, [x, -y, z], true)
-    }
-}
-
-/// Whether a triangle with these corners and normals faces toward a point, or toward a way
-/// if `point` is false, a little past edge-on still counting.
-fn facing(points: &[[f32; 3]; 3], normals: &[[f32; 3]; 3], to: [f32; 3], point: bool) -> bool {
-    const SLACK: f32 = -0.05;
-    let [n0, n1, n2] = *normals;
-    let normal = unit_vector(offset(offset(n0, n1, 1.0), n2, 1.0));
-    if !point {
-        return dot(normal, to) > SLACK;
-    }
-    let [p0, p1, p2] = *points;
-    let middle = offset(offset(p0, p1, 1.0), p2, 1.0).map(|c| c / 3.0);
-    dot(normal, unit_vector(offset(to, middle, -1.0))) > SLACK
-}
-
-impl Watchers {
-    /// Whether the camera looks at the back of a triangle with these corners and normals.
-    fn sees_back(&self, points: &[[f32; 3]; 3], normals: &[[f32; 3]; 3]) -> bool {
-        self.camera && !facing(points, normals, self.eye, true)
+    /// Whether the sun shines on the front of what faces this way.
+    fn lights(&self, front: [f32; 3]) -> bool {
+        dot(front, self.sun) > 0.0
     }
 }
 
@@ -194,9 +167,11 @@ impl Place {
     }
 }
 
-/// Makes a model's triangles, into the canvas's solid objects.
+/// Makes a model's triangles, into the canvas's solid objects, or into what only casts a
+/// shadow if just the sun sees them.
 pub struct Model<'a> {
     out: &'a mut Vec<WorldVertex>,
+    casters: &'a mut Vec<WorldVertex>,
     watchers: Option<Watchers>,
     place: Place,
 }
@@ -205,6 +180,7 @@ impl<'a> Model<'a> {
     pub fn new(canvas: &'a mut Canvas, place: Place) -> Self {
         Model {
             out: &mut canvas.objects,
+            casters: &mut canvas.casters,
             watchers: canvas.watchers,
             place,
         }
@@ -214,17 +190,31 @@ impl<'a> Model<'a> {
     pub(super) fn at(&mut self, place: Place) -> Model<'_> {
         Model {
             out: self.out,
+            casters: self.casters,
             watchers: self.watchers,
             place,
         }
     }
 
-    /// Whether the front of a triangle of the model, with these corners and normals, is seen, as
-    /// it must be for one that shows only its front. With no one watching, it is.
-    pub(super) fn sees_front(&self, points: [[f32; 3]; 3], normals: [[f32; 3]; 3]) -> bool {
+    /// The way the front of a triangle in the world is turned: the side its corners go round
+    /// clockwise on in the disc's left-handed space, which is the side Direct3D shows, as
+    /// GAME.EXE has it cull (`D3DCULL_CCW`, 0x417d80).
+    fn front(&self, [a, b, c]: &[[f32; 3]; 3]) -> [f32; 3] {
+        let Place {
+            along, up, across, ..
+        } = self.place;
+        // A model comes over into the world's right-handed space as in a mirror, which a
+        // mirrored place undoes.
+        let mirrored = dot(cross(along, up), across).signum();
+        cross(offset(*b, *a, -1.0), offset(*c, *a, -1.0)).map(|v| -v * mirrored)
+    }
+
+    /// Whether the camera sees the front of a triangle of the model with these corners, as it
+    /// must for one that shows only its front. With no camera watching, it does.
+    pub(super) fn sees_front(&self, points: [[f32; 3]; 3]) -> bool {
         let points = points.map(|p| self.place.point(p));
-        let normals = normals.map(|n| self.place.normal(n));
-        self.watchers.is_none_or(|w| w.see_front(&points, &normals))
+        self.watchers
+            .is_none_or(|w| !w.camera || w.see_front(&points, self.front(&points)))
     }
 
     /// A triangle painted with a picture, where each corner is on it, with the house color for
@@ -241,17 +231,20 @@ impl<'a> Model<'a> {
     ) {
         let points = points.map(|p| self.place.point(p));
         let mut normals = normals.map(|n| self.place.normal(n));
-        if two_sided
-            && self
-                .watchers
-                .is_some_and(|w| w.sees_back(&points, &normals))
-        {
+        let front = self.front(&points);
+        let seen = self.watchers.is_none_or(|w| w.see_front(&points, front));
+        let turned = two_sided && !seen && self.watchers.is_some_and(|w| w.camera);
+        if turned {
             normals = normals.map(|n| n.map(|c| -c));
         }
-        if self.watchers.is_some_and(|w| !w.see(&points, &normals)) {
+        let out = if seen || turned {
+            &mut *self.out
+        } else if self.watchers.is_some_and(|w| two_sided || w.lights(front)) {
+            &mut *self.casters
+        } else {
             return;
-        }
-        self.out.extend((0..3).map(|i| {
+        };
+        out.extend((0..3).map(|i| {
             let [x, y, z] = points[i];
             WorldVertex {
                 picture: picture[i],

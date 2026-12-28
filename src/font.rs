@@ -17,10 +17,15 @@ pub fn text_width(text: &str) -> f32 {
 
 /// Text broken into rows at its spaces, none wider than `width` in letters `px` big.
 pub fn wrapped(text: &str, width: f32, px: f32) -> Vec<String> {
+    wrapped_while(text, |row| text_width(row) * px <= width)
+}
+
+/// Text broken into rows at its spaces, a row going on for as long as it `fits`.
+pub fn wrapped_while(text: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
     let mut rows: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
         match rows.last_mut() {
-            Some(row) if text_width(&format!("{row} {word}")) * px <= width => {
+            Some(row) if fits(&format!("{row} {word}")) => {
                 row.push(' ');
                 row.push_str(word);
             }

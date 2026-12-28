@@ -32,6 +32,10 @@ const MARKER: char = '#';
 const FLAT_SCREEN: &str = "#screen";
 /// What in front of a picture's name says it is light, added to what is behind it.
 const LIGHT: [char; 2] = ['%', '!'];
+/// What in front of a picture's name has it added whole where its alpha shows nothing of it,
+/// as GAME.EXE adds a model's picture not marked `@` (0x54ba9c): the left half of the progress
+/// popup's ring.
+const ADDED: char = '!';
 
 /// A picture of the scene as the backend has it: cut into `tiles` squares a side, each one of
 /// the backend's pictures, the first of them its `first`th, row by row from the top left.
@@ -233,7 +237,10 @@ fn build(
             let image = textures
                 .read(&format!("{TEXTURES}{name}"))
                 .and_then(|data| xbf::tga(&data));
-            image.map(|image| {
+            image.map(|mut image| {
+                if name.starts_with(ADDED) && image.pixels.iter().all(|pixel| pixel[3] == 0) {
+                    image.pixels.iter_mut().for_each(|pixel| pixel[3] = u8::MAX);
+                }
                 let tiles = (image.width / PICTURE_SIDE).clamp(1, MOST_TILES);
                 let picture = Picture {
                     first: *layers,

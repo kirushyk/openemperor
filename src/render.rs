@@ -19,7 +19,7 @@ use crate::platform::{
 };
 use crate::units::{self, Role, Target, Unit, UnitKind};
 use crate::vector::{cross, unit_vector};
-use crate::weapons::DEATH_HAND_SPLAT;
+use crate::weapons::{DEATH_HAND_SPLAT, Splat, Trail};
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
@@ -34,13 +34,15 @@ mod original;
 #[cfg(test)]
 pub use original::names_icon;
 pub use original::{
-    PICTURE_SIDE, Symbol, icon as original_icon, launch_point as original_launch_point,
-    load as load_original_models, load_land as load_original_land,
-    model_particles as original_model_particles, muzzles as original_muzzles,
-    needed as needed_originals, needed_new_units, noise_sounds as original_noise_sounds,
-    pictures as original_pictures, spectacle_sounds as original_spectacle_sounds,
-    unit_sounds as original_unit_sounds, upgrade_icon as original_upgrade_icon,
-    wash as original_wash, wormsign_sounds as original_wormsign_sounds,
+    PICTURE_SIDE, Symbol, explosion_sounds as original_explosion_sounds,
+    firing_run as original_firing_run, icon as original_icon,
+    launch_point as original_launch_point, load as load_original_models,
+    load_land as load_original_land, model_particles as original_model_particles,
+    muzzles as original_muzzles, needed as needed_originals, needed_new_units,
+    noise_sounds as original_noise_sounds, pictures as original_pictures,
+    spectacle_sounds as original_spectacle_sounds, unit_sounds as original_unit_sounds,
+    upgrade_icon as original_upgrade_icon, wash as original_wash,
+    wormsign_sounds as original_wormsign_sounds,
 };
 
 type Color = [f32; 4];
@@ -91,7 +93,6 @@ const TEXT: Color = [0.93, 0.89, 0.78, 1.0];
 const LOGO_SHARE: f32 = 0.85;
 /// How far a mini-house's logo reaches from its middle, for each of what its shape would.
 const ALLY_LOGO_SHARE: f32 = 1.4;
-const SMOKE: [f32; 3] = [0.16, 0.15, 0.14];
 pub const MAKING_DIM: Color = [0.0, 0.0, 0.0, 0.62];
 const PLACE_OK: [f32; 3] = [0.3, 1.0, 0.4];
 const PLACE_NOT: [f32; 3] = [1.0, 0.25, 0.2];
@@ -130,13 +131,7 @@ pub const ORDER_LINE: Color = [0.35, 1.0, 0.45, 0.85];
 pub const ATTACK_LINE: Color = [1.0, 0.2, 0.15, 0.85];
 pub const HEAL_LINE: Color = [0.3, 0.6, 1.0, 0.85];
 const POISON_FILL: [f32; 3] = [0.25, 0.95, 0.25];
-const LASER_GLOW: Color = [1.0, 0.25, 0.2, 0.35];
-const LASER_CORE: Color = [1.0, 0.9, 0.85, 1.0];
-const REPAIR_GLOW: Color = [0.3, 1.0, 0.5, 0.35];
-const REPAIR_CORE: Color = [0.85, 1.0, 0.9, 1.0];
 
-const GUN_STREAK: Color = [1.0, 0.93, 0.6, 1.0];
-const GUN_TRAIL: Color = [1.0, 0.8, 0.4, 0.45];
 const DEFEAT_RED: Color = [0.92, 0.22, 0.18, 1.0];
 const BOLT_GLOW: Color = [0.35, 0.55, 1.0, 0.25];
 const BOLT_HALO: Color = [0.55, 0.75, 1.0, 0.65];
@@ -159,11 +154,6 @@ pub const VERSION: &str = "v2.00";
 /// A color with this opacity.
 fn with_alpha([r, g, b]: [f32; 3], alpha: f32) -> Color {
     [r, g, b, alpha]
-}
-
-/// A color with its opacity scaled down by `life`, as it fades out.
-fn faded([r, g, b, a]: Color, life: f32) -> Color {
-    [r, g, b, a * life]
 }
 
 /// The thin border most of the interface is drawn with.
@@ -241,54 +231,11 @@ impl Canvas {
         }
     }
 
-    /// A line in the world of a thickness in pixels, hidden by whatever solid is in front of it.
-    fn deep_line(
-        &mut self,
-        view: &battlefield::View,
-        a: Point,
-        b: Point,
-        thickness: f32,
-        c: Color,
-    ) {
-        let (Some(from), Some(to)) = (
-            view.project_deep(a.0, a.1, a.2),
-            view.project_deep(b.0, b.1, b.2),
-        ) else {
-            return;
-        };
-        let (dx, dy) = (to.0 - from.0, to.1 - from.1);
-        let length = dx.hypot(dy);
-        if length == 0.0 {
-            return;
-        }
-        let (nx, ny) = (
-            -dy / length * thickness / 2.0,
-            dx / length * thickness / 2.0,
-        );
-        let corner = |(x, y, depth): (f32, f32, f32), sign: f32| {
-            EffectVertex::of(Vertex::new((x + nx * sign, y + ny * sign), c), depth)
-        };
-        let (p, q) = (corner(from, 1.0), corner(to, 1.0));
-        let (r, t) = (corner(to, -1.0), corner(from, -1.0));
-        self.effects.extend([p, q, r, p, r, t]);
-    }
-
     /// A see-through triangle in the world, each corner of its own color.
     fn deep_fill(&mut self, view: &battlefield::View, corners: [(Point, Color); 3]) {
         let placed = corners.map(|((x, y, z), color)| {
             view.project_deep(x, y, z)
                 .map(|(px, py, depth)| EffectVertex::of(Vertex::new((px, py), color), depth))
-        });
-        if let [Some(a), Some(b), Some(c)] = placed {
-            self.effects.extend([a, b, c]);
-        }
-    }
-
-    /// A triangle of light in the world, each corner of its own brightness.
-    fn deep_light(&mut self, view: &battlefield::View, corners: [(Point, [f32; 3]); 3]) {
-        let placed = corners.map(|((x, y, z), color)| {
-            view.project_deep(x, y, z)
-                .map(|(px, py, depth)| EffectVertex::of(Vertex::light((px, py), color), depth))
         });
         if let [Some(a), Some(b), Some(c)] = placed {
             self.effects.extend([a, b, c]);
@@ -803,38 +750,23 @@ const SEARCHLIGHT_REACH: f32 = 90.51;
 const SEARCHLIGHT_SPREAD: f32 = 1.5;
 pub const SEARCHLIGHT_COLOR: [f32; 3] = [1.0, 1.0, 0.92];
 
-/// What burns on the map right now and lights what is around it: explosions, the newest first;
-/// then where searchlights point.
+/// How far over an explosion its light hangs, and its color, as GAME.EXE has them (0x4ac8c0).
+const BLAST_LIGHT_ABOVE: f32 = 50.0;
+const BLAST_LIGHT_COLOR: [f32; 3] = [1.0, 180.0 / 255.0, 39.0 / 255.0];
+
+/// What lights the map right now: explosions, the newest first, and where searchlights point,
+/// which half the lights there can be are kept for.
 fn lights_of(game: &Game) -> Vec<PointLight> {
     let seen = |(x, _, z): (f32, f32, f32)| game.sight_at(x, z) == Sight::Visible;
-    let blasts = game
-        .combat
-        .blasts
-        .iter()
-        .rev()
-        .filter(|blast| seen(blast.at))
-        .map(|blast| {
-            let light = blast.life * blast.life * 1.3;
-            PointLight {
-                place: [blast.at.0, blast.at.1 + 27.15, blast.at.2],
-                radius: blast.radius * 3.0 + 67.88,
-                color: [light, light * 0.55, light * 0.2],
-                unused: 0.0,
-            }
-        });
-    let fires = game
-        .units
-        .iter()
-        .filter(|unit| unit.wear() > units::BURNS_PAST && game.shows(unit))
-        .map(|unit| {
-            let flicker = 0.8 + 0.2 * (game.battle_time() * 17.0 + unit.id as f32).sin();
-            PointLight {
-                place: [unit.x, unit.pick_height() + 22.63, unit.z],
-                radius: 135.8 + unit.radius() * 2.0,
-                color: [0.9 * flicker, 0.42 * flicker, 0.1 * flicker],
-                unused: 0.0,
-            }
-        });
+    let blasts = game.combat.blasts.iter().rev();
+    let blasts = blasts.filter(|blast| seen(blast.at)).filter_map(|blast| {
+        Some(PointLight {
+            place: [blast.at.0, blast.at.1 + BLAST_LIGHT_ABOVE, blast.at.2],
+            radius: blast.light()?,
+            color: BLAST_LIGHT_COLOR,
+            blast: 1.0,
+        })
+    });
     // Where searchlights point, a pool of their white light on the ground, as the original's
     // beams light it.
     let beams = game
@@ -851,32 +783,16 @@ fn lights_of(game: &Game) -> Vec<PointLight> {
         let away = |(p, _): &([f32; 3], f32)| (p[0] - look_x).hypot(p[2] - look_z);
         away(a).total_cmp(&away(b))
     });
+    let kept = beams.len().min(MAX_LIGHTS / 2);
     let beams = beams.into_iter().map(|([x, y, z], spread)| PointLight {
         place: [x, y + SEARCHLIGHT_ABOVE, z],
         radius: (spread * SEARCHLIGHT_SPREAD).max(SEARCHLIGHT_REACH),
         color: SEARCHLIGHT_COLOR,
-        unused: 0.0,
+        blast: 0.0,
     });
-    // Gunfire goes last: it is many and brief, and must not put out what burns on.
-    let shots = game
-        .combat
-        .flares
-        .iter()
-        .rev()
-        .filter(|flare| seen(flare.at))
-        .map(|flare| {
-            let light = flare.life * flare.size * 0.07;
-            PointLight {
-                place: [flare.at.0, flare.at.1 + 9.051, flare.at.2],
-                radius: 54.31 + flare.size * 6.336,
-                color: [light, light * 0.68, light * 0.3],
-                unused: 0.0,
-            }
-        });
     blasts
-        .chain(fires)
+        .take(MAX_LIGHTS - kept)
         .chain(beams)
-        .chain(shots)
         .take(MAX_LIGHTS)
         .collect()
 }
@@ -1272,20 +1188,34 @@ fn draw_loading(canvas: &mut Canvas, game: &Game) {
     let (x, y, w, h) = layout.title;
     // GAME.EXE's own words for it, `HandshakeLoad`.
     canvas.text_centered("Loading game…", x + w / 2.0, y + h / 2.0, px, GOLD);
-    let (x, mut y, w, _) = layout.list;
-    let row = (font::CAP_HEIGHT * 2.0 * px).round();
-    for line in game.loading_lines() {
-        for text in font::wrapped(line, w, px) {
-            y += row;
-            canvas.text_left(&text, x, y, px, TEXT);
-        }
-    }
-    if let Some(briefing) = game.loading_briefing() {
-        let (x, mut y, w, _) = layout.briefing;
-        for text in font::wrapped(briefing, w, px) {
-            y += row;
-            canvas.text_centered(&text, x + w / 2.0, y, px, TEXT);
-        }
+    draw_text_box(canvas, &layout.list, game.loading_lines(), 0.0);
+    draw_text_box(canvas, &layout.briefing, game.loading_briefing(), 0.5);
+}
+
+/// The lines of a box of text, wrapped to its width, as many rows from the first as it has room
+/// for. What a row leaves of the width goes `before` it by that share.
+fn draw_text_box<'a>(
+    canvas: &mut Canvas,
+    text_box: &hud::TextBox,
+    lines: impl IntoIterator<Item = &'a str>,
+    before: f32,
+) {
+    let Some(lettering) = original::lettering() else {
+        return;
+    };
+    let (x, y, w, _) = text_box.rect;
+    let scale = text_box.letters;
+    let width = |text: &str| lettering.advances(text).sum::<f32>() * scale;
+    let rows = lines
+        .into_iter()
+        .flat_map(|line| font::wrapped_while(line, |row| width(row) <= w));
+    for (n, text) in rows.take(text_box.rows).enumerate() {
+        let middle = y + (n as f32 + 0.5) * text_box.row;
+        let at = (
+            x + (w - width(&text)) * before,
+            middle + lettering.capital * scale / 2.0,
+        );
+        canvas.lay_letters((lettering, 0), &text, at, (scale, scale), TEXT);
     }
 }
 
@@ -1784,19 +1714,25 @@ fn draw_world(
         width,
         height,
     );
-    // The ink inkvine catapults' shells left, where the player sees it.
+    // What explosions left of the ground, and what lies on it doing harm, where the player sees
+    // it.
     let terrain = battlefield::terrain(game.battle_map);
-    for splat in &game.combat.splats {
-        let (x, _, z) = splat.at;
-        if game.sight_at(x, z) == Sight::Visible {
-            original::draw_splat(&mut canvas.decals, terrain, fog, splat);
+    let shows = |x: f32, z: f32| game.sight_at(x, z) == Sight::Visible;
+    for (&(column, row), &scorched) in &game.combat.craters {
+        let (x, z) = [column, row]
+            .map(|at| (at as f32 + 0.5) * battlefield::CELL_SIDE)
+            .into();
+        if shows(x, z)
+            && view
+                .ball_on_screen((x, terrain.height_at(x, z), z), 45.25)
+                .is_some()
+        {
+            original::draw_crater(&mut canvas.decals, terrain, fog, (column, row), scorched);
         }
     }
-    // And the radiation the Death Hand left.
-    for stain in &game.combat.stains {
-        let (x, _, z) = stain.at;
-        if game.sight_at(x, z) == Sight::Visible {
-            original::draw_stain(&mut canvas.decals, terrain, fog, stain);
+    for splat in &game.combat.splats {
+        if shows(splat.at.0, splat.at.2) {
+            original::draw_splat(&mut canvas.decals, terrain, fog, splat);
         }
     }
     draw_map_objects(canvas, game, view);
@@ -1845,18 +1781,6 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
     {
         let [r, g, b, _] = team_color(ruin.unit.color);
         original::draw_ruin(canvas, ruin, [r, g, b]);
-    }
-    for wreck in game
-        .combat
-        .wrecks
-        .iter()
-        .filter(|w| game.sight_at(w.unit.x, w.unit.z) == Sight::Visible)
-    {
-        let seen = seen_by(game, view, &wreck.unit);
-        draw_seen_model(canvas, game, &wreck.unit, seen);
-        if seen == Seen::OnScreen {
-            draw_flames(canvas, game, view, &wreck.unit);
-        }
     }
     let terrain = battlefield::terrain(game.battle_map);
     for found in game
@@ -1962,19 +1886,6 @@ fn draw_on_threads<T: Sync>(
         canvas.decals.append(&mut share.decals);
         canvas.vertices.append(&mut share.vertices);
     }
-}
-
-/// Something small in the air that shows only by its shadow on the ground.
-fn cast_only(canvas: &mut Canvas, (x, y, z): Point, half: f32) {
-    let drawn = canvas.objects.len();
-    draw_turned_box(
-        canvas,
-        (x, z, half, half, 0.0),
-        (y - half, y + half),
-        [0.0; 3],
-    );
-    let moved: Vec<WorldVertex> = canvas.objects.drain(drawn..).collect();
-    canvas.casters.extend(moved);
 }
 
 /// How far over the ground what lies on it goes, to show over it in the depth test.
@@ -2120,64 +2031,27 @@ fn draw_disc(
 
 /// Shots in the air and explosions, hidden by what is solid in front of them.
 fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
-    let s = ui_scale(game.height);
     // What happens where the player cannot see stays hidden.
     let seen = |(x, _, z): (f32, f32, f32)| game.sight_at(x, z) == Sight::Visible;
-    for beam in game
-        .combat
-        .beams
-        .iter()
-        .filter(|b| seen(b.from) || seen(b.to))
-    {
-        let (glow, core) = if beam.repair {
-            (REPAIR_GLOW, REPAIR_CORE)
-        } else {
-            (LASER_GLOW, LASER_CORE)
-        };
-        canvas.deep_line(view, beam.from, beam.to, 9.0 * s, faded(glow, beam.life));
-        let thin = (2.5 * s).max(1.0);
-        canvas.deep_line(view, beam.from, beam.to, thin, faded(core, beam.life));
+    let terrain = battlefield::terrain(game.battle_map);
+    let fog = game.fog.as_ref();
+    let trail_of = |canvas: &mut Canvas, trail: Option<&Trail>, leads_to: Option<Point>| {
+        if let Some(trail) = trail.filter(|t| t.points.back().is_some_and(|&at| seen(at))) {
+            original::draw_trail(&mut canvas.decals, terrain, fog, trail, leads_to);
+        }
+    };
+    for shot in &game.combat.shots {
+        let at = shot.position();
+        trail_of(canvas, shot.trail(), Some(at));
+        if seen(at) {
+            original::draw_shot(canvas, shot);
+        }
     }
-    for flamelet in game.combat.flamelets.iter().filter(|f| seen(f.position)) {
-        draw_flamelet(canvas, view, flamelet);
+    for piece in &game.combat.debris {
+        trail_of(canvas, piece.trail(), Some(piece.place().0));
     }
-    for streak in game.combat.streaks.iter().filter(|s| seen(s.from)) {
-        // A short bright dash racing from the gun to what it hit, with a fainter line behind.
-        let at = |t: f32| {
-            (
-                streak.from.0 + (streak.to.0 - streak.from.0) * t,
-                streak.from.1 + (streak.to.1 - streak.from.1) * t,
-                streak.from.2 + (streak.to.2 - streak.from.2) * t,
-            )
-        };
-        let head = (1.0 - streak.life) * 1.3;
-        let (front, back) = (head.min(1.0), (head - 0.4).clamp(0.0, 1.0));
-        let thick = (3.0 * s).max(1.5);
-        canvas.deep_line(
-            view,
-            at(0.0),
-            at(front),
-            thick * 0.5,
-            faded(GUN_TRAIL, streak.life),
-        );
-        canvas.deep_line(view, at(back), at(front), thick, GUN_STREAK);
-    }
-    for effect in game.combat.effects.iter().filter(|e| seen(e.at)) {
-        original::draw_effect(canvas, effect);
-    }
-    for missile in game.combat.missiles.iter().filter(|m| seen(m.position)) {
-        let flight = (missile.position, missile.direction);
-        original::draw_shot(canvas, flight, missile.gun(), missile.flown());
-        cast_only(canvas, missile.position, 2.263);
-    }
-    for shell in game.combat.shells.iter().filter(|s| seen(s.position())) {
-        let (x, y, z) = shell.position();
-        let (bx, by, bz) = shell.a_moment_ago();
-        let (dx, dy, dz) = (x - bx, y - by, z - bz);
-        let length = (dx * dx + dy * dy + dz * dz).sqrt().max(0.004525);
-        let flight = ((x, y, z), (dx / length, dy / length, dz / length));
-        original::draw_shot(canvas, flight, shell.gun(), shell.flown());
-        cast_only(canvas, (x, y, z), 3.62);
+    for trail in &game.combat.trails {
+        trail_of(canvas, Some(trail), None);
     }
     // The palaces' superweapons, as the disc has them: the Death Hand's missile on its way,
     // seen from wherever it is, and their sights.
@@ -2192,15 +2066,9 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
             .and_then(|id| game.units.iter().find(|u| u.alive && u.id == id));
         original::draw_spectacle(canvas, spectacle, palace);
     }
-    // What went up, in the rules' explosions as the disc has them.
-    for burst in game.combat.bursts.iter().filter(|b| seen(b.at)) {
-        original::draw_burst(canvas, burst);
-    }
-    for particle in game.combat.particles.iter().filter(|p| seen(p.position)) {
-        draw_particle(canvas, view, particle);
-    }
-    for wisp in game.combat.wisps.iter().filter(|w| seen(w.position)) {
-        draw_wisp(canvas, view, wisp);
+    // Muzzle flashes, hits and what went up, in the rules' explosions as the disc has them.
+    for blast in game.combat.blasts.iter().filter(|b| seen(b.at)) {
+        original::draw_blast(canvas, blast);
     }
     for mote in game.combat.motes.iter().filter(|m| seen(m.position)) {
         draw_mote(canvas, game, view, mote);
@@ -2211,7 +2079,6 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
         original::draw_frigate(canvas, frigate, [r, g, b], game.battle_time());
     }
     // The sandworms and their signs, as the disc has them.
-    let terrain = battlefield::terrain(game.battle_map);
     let ground = |(x, z): (f32, f32)| terrain.height_at(x, z);
     for sign in game
         .worms
@@ -2237,75 +2104,6 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     }
     for tornado in game.combat.tornados.iter().filter(|t| seen(t.at)) {
         original::draw_tornado(canvas, tornado, game.battle_time());
-    }
-}
-
-/// A soft round puff: a spark adds its light and shrinks as it cools, and smoke covers what is
-/// behind it and spreads as it fades.
-fn draw_particle(
-    canvas: &mut Canvas,
-    view: &battlefield::View,
-    particle: &crate::weapons::Particle,
-) {
-    let life = particle.life;
-    let grown = if particle.smoke {
-        particle.size * (2.0 - life)
-    } else {
-        particle.size * (0.4 + 0.6 * life)
-    };
-    let tint = particle.smoke.then_some(SMOKE);
-    draw_puff(canvas, view, particle.position, grown, life, tint);
-}
-
-/// A wisp of vapor or dust, spreading and thinning as it goes.
-fn draw_wisp(canvas: &mut Canvas, view: &battlefield::View, wisp: &crate::weapons::Wisp) {
-    let grown = wisp.size * (2.0 - wisp.life);
-    let opacity = 0.7 * wisp.life;
-    draw_puff(
-        canvas,
-        view,
-        wisp.position,
-        grown,
-        opacity,
-        Some(wisp.color),
-    );
-}
-
-/// A puff this big at a point: smoke of a tint covering what is behind it, or without one a
-/// spark adding its light, as strong as its life left.
-fn draw_puff(
-    canvas: &mut Canvas,
-    view: &battlefield::View,
-    (x, y, z): Point,
-    grown: f32,
-    life: f32,
-    tint: Option<[f32; 3]>,
-) {
-    let (Some((mx, my, depth)), Some(above)) =
-        (view.project_deep(x, y, z), view.project(x, y + grown, z))
-    else {
-        return;
-    };
-    const WEDGES: usize = 8;
-    let reach = (my - above.1).abs().max(1.0);
-    let rim = |i: usize| {
-        let (sin, cos) = (i as f32 / WEDGES as f32 * TAU).sin_cos();
-        (mx + reach * cos, my + reach * sin)
-    };
-    for i in 0..WEDGES {
-        let corners = [(mx, my), rim(i), rim(i + 1)];
-        let (middle, edge) = if let Some(tint) = tint {
-            let dark = Vertex::new(corners[0], with_alpha(tint, 0.85 * life));
-            (dark, with_alpha(tint, 0.0))
-        } else {
-            let glow = [life, life * (0.3 + 0.6 * life), 0.3 * life * life];
-            (Vertex::light(corners[0], glow), [0.0; 4])
-        };
-        canvas.effects.extend([
-            EffectVertex::of(middle, depth),
-            EffectVertex::of(Vertex::new(corners[1], edge), depth),
-            EffectVertex::of(Vertex::new(corners[2], edge), depth),
-        ]);
     }
 }
 
@@ -2345,9 +2143,8 @@ fn draw_mote(
             r: look.color[0],
             g: look.color[1],
             b: look.color[2],
-            seen: battlefield::edge_light(terrain.extent(), at[0], at[2]),
+            seen: terrain.edge_light(at),
             level: look.level,
-            stain: [0.0; 3],
             picture: [(across + 1.0) / 2.0, (down + 1.0) / 2.0, look.layer as f32],
             team: [0.0; 3],
             fog: battlefield::fog_at(game.fog.as_ref(), at[0], at[2]),
@@ -2356,30 +2153,6 @@ fn draw_mote(
     let [a, b, c, d] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
         .map(|(across, down)| corner(across, down));
     canvas.decals.extend([a, b, c, a, c, d]);
-}
-
-/// A flame turret's tongue of fire: yellow down the middle of the blast, then orange, and red
-/// out at its edge and as it dies away.
-fn draw_flamelet(
-    canvas: &mut Canvas,
-    view: &battlefield::View,
-    flamelet: &crate::weapons::Flamelet,
-) {
-    const CORE: [f32; 3] = [1.0, 0.85, 0.25];
-    const MIDDLE: [f32; 3] = [1.0, 0.42, 0.06];
-    const RIM: [f32; 3] = [0.85, 0.1, 0.03];
-    let mix = |from: [f32; 3], to: [f32; 3], by: f32| -> [f32; 3] {
-        std::array::from_fn(|i| from[i] + (to[i] - from[i]) * by)
-    };
-    let heat = flamelet.heat * flamelet.life.sqrt();
-    let color = if heat > 0.5 {
-        mix(MIDDLE, CORE, (heat - 0.5) * 2.0)
-    } else {
-        mix(RIM, MIDDLE, heat * 2.0)
-    };
-    let size = flamelet.size * (1.8 - flamelet.life * 0.8);
-    let glow = color.map(|c| c * flamelet.life.min(0.5) * 1.2);
-    draw_glare(canvas, view, flamelet.position, size, glow);
 }
 
 /// Around each of the player's selected things whose rules give it a `RangeIndicator`, the wall
@@ -2784,8 +2557,7 @@ fn bounds(unit: &Unit) -> (Point, f32) {
         (_, Role::AdvCarryall | Role::Carryall) => 99.56,
         (_, Role::Harvester) => 63.36,
         (UnitKind::Vehicle | UnitKind::Aircraft, _) => 22.63,
-        (UnitKind::Tower, _) => (units::TUBE_HEIGHT + 0.4) * unit.stretch()[1],
-        (UnitKind::Building, role) => role.building_top(unit.house),
+        (UnitKind::Tower | UnitKind::Building, role) => role.building_top(unit.house),
     };
     let middle = (unit.x, unit.y + unit.altitude + height / 2.0, unit.z);
     (middle, unit.radius() * 1.5 + height / 2.0)
@@ -2835,28 +2607,19 @@ fn draw_unit(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &
     let shaken_unit = is_fighting.then(|| shaken(game, unit, 2.0));
     let unit = shaken_unit.as_ref().unwrap_or(unit);
     draw_seen_model(canvas, game, unit, seen);
-    if seen == Seen::OnScreen && !unit.is_under_construction() {
-        for glint in original::glints(unit, game.battle_time()) {
-            draw_glare(canvas, view, glint, GLINT_SIZE, GLINT_COLOR);
-        }
-    }
-    if seen == Seen::OnScreen && burns_with_flames(unit) {
-        draw_flames(canvas, game, view, unit);
-    }
 }
 
-/// A unit's model with as much of it as can be seen, stained as it is: on the screen, or off
-/// it only as what casts its shadow.
+/// A unit's model with as much of it as can be seen: on the screen, or off it only as what casts its shadow.
 fn draw_seen_model(canvas: &mut Canvas, game: &Game, unit: &Unit, seen: Seen) {
-    let drawn = canvas.objects.len();
+    let (drawn, cast) = (canvas.objects.len(), canvas.casters.len());
     match seen {
         Seen::OnScreen => {
             draw_standing_model(canvas, game, unit);
-            stain_model(canvas, drawn, unit);
             if unit.is_cloaked()
                 && let Some(shimmer) = original::stealth(game.battle_time())
             {
                 cloak_model(canvas, drawn, shimmer);
+                canvas.casters.truncate(cast);
             }
         }
         Seen::ShadowOnly => {
@@ -2871,38 +2634,12 @@ fn draw_seen_model(canvas: &mut Canvas, game: &Game, unit: &Unit, seen: Seen) {
     }
 }
 
-/// A unit's model as it stands now, with what marks it as stricken.
+/// A unit's model as it stands now, with the fire it is in if badly hurt and
+/// what marks it as stricken.
 fn draw_standing_model(canvas: &mut Canvas, game: &Game, unit: &Unit) {
     draw_unit_model(canvas, game, unit);
-    if unit.is_stricken() {
-        original::draw_mark(canvas, unit, game.battle_time());
-    }
-}
-
-/// How big the glow is where a model marks a light, and its warm white.
-const GLINT_SIZE: f32 = 9.051;
-const GLINT_COLOR: [f32; 3] = [1.0, 0.92, 0.75];
-
-/// A round glow of light, brightest in its middle.
-fn draw_glare(canvas: &mut Canvas, view: &battlefield::View, at: Point, size: f32, glow: [f32; 3]) {
-    const WEDGES: usize = 8;
-    let (x, y, z) = at;
-    let (Some((mx, my, depth)), Some(above)) =
-        (view.project_deep(x, y, z), view.project(x, y + size, z))
-    else {
-        return;
-    };
-    let reach = (my - above.1).abs().max(1.0);
-    let rim = |i: usize| {
-        let (sin, cos) = (i as f32 / WEDGES as f32 * TAU).sin_cos();
-        (mx + reach * cos, my + reach * sin)
-    };
-    for i in 0..WEDGES {
-        canvas.effects.extend([
-            EffectVertex::of(Vertex::light((mx, my), glow), depth),
-            EffectVertex::of(Vertex::new(rim(i), [0.0; 4]), depth),
-            EffectVertex::of(Vertex::new(rim(i + 1), [0.0; 4]), depth),
-        ]);
+    if !unit.is_under_construction() {
+        original::draw_effects_on(canvas, unit, game.battle_time());
     }
 }
 
@@ -2915,7 +2652,6 @@ fn cloak_model(canvas: &mut Canvas, drawn: usize, shimmer: usize) {
         g: 1.0,
         b: 1.0,
         level: original::SEEN_THROUGH,
-        stain: [0.0; 3],
         team: [0.0; 3],
         picture: [vertex.picture[0], vertex.picture[1], shimmer as f32],
         ..vertex
@@ -2923,71 +2659,15 @@ fn cloak_model(canvas: &mut Canvas, drawn: usize, shimmer: usize) {
     canvas.decals.extend(painted);
 }
 
-/// Marks what was just drawn of a unit with how black it has gone, and where on the unit each
-/// corner is, so that the stains stay put on it as it moves and turns.
-fn stain_model(canvas: &mut Canvas, drawn: usize, unit: &Unit) {
-    let amount = (unit.wear() - units::STAINS_PAST) / (1.0 - units::STAINS_PAST);
-    if amount <= 0.0 {
-        return;
-    }
-    let (sin, cos) = unit.heading.sin_cos();
-    // Each unit has its own stains, from a small number that keeps the noise precise.
-    let own = (unit.id % 23) as f32 * 3.7;
-    for vertex in &mut canvas.objects[drawn..] {
-        let (dx, dy, dz) = (vertex.x - unit.x, vertex.y - unit.y, vertex.z - unit.z);
-        vertex.stain = [
-            (dx * cos + dz * sin + dy * 0.7) * 0.0221 + own,
-            (dz * cos - dx * sin - dy * 0.6) * 0.0221,
-            amount,
-        ];
-    }
-}
-
-/// Whether flames stand on it: what is badly damaged, but a building or a tower, which burns
-/// as its badly damaged model shows it, with that model's own fire, as the original's do.
-fn burns_with_flames(unit: &Unit) -> bool {
-    unit.wear() > units::BURNS_PAST && !unit.kind.is_building()
-}
-
-/// Flames standing on what is badly damaged: blades of light licking up from it, more of them
-/// on what is bigger.
-fn draw_flames(canvas: &mut Canvas, game: &Game, view: &battlefield::View, unit: &Unit) {
-    let size = unit.radius().max(18.1);
-    let count = (size * 0.08839) as usize + 2;
-    let time = game.battle_time();
-    let top = unit.pick_height();
-    for i in 0..count {
-        // Spread out over the unit by the golden angle, each flickering in its own time.
-        let seed = i as f32 * 2.4 + unit.id as f32;
-        let (sin, cos) = seed.sin_cos();
-        let out = size * 0.55 * ((i as f32 + 0.5) / count as f32).sqrt();
-        let (x, z) = (unit.x + cos * out, unit.z + sin * out);
-        let tall = (0.35 + 0.25 * (time * 11.0 + seed).sin()) * (31.68 + size * 0.5);
-        let half = 4.073 + 0.05 * size;
-        let tip = (x + 2.715 * (time * 7.0 + seed).sin(), top + tall, z);
-        let hot = [0.75, 0.32, 0.05];
-        canvas.deep_light(
-            view,
-            [
-                ((x - half, top - 4.525, z), hot),
-                ((x + half, top - 4.525, z), hot),
-                (tip, [0.0; 3]),
-            ],
-        );
-        canvas.deep_light(
-            view,
-            [
-                ((x, top - 4.525, z - half), hot),
-                ((x, top - 4.525, z + half), hot),
-                (tip, [0.0; 3]),
-            ],
-        );
-    }
-}
-
 /// A unit's model, a projector's replica's made to look like one.
 fn draw_unit_model(canvas: &mut Canvas, game: &Game, unit: &Unit) {
-    let drawn = [&canvas.objects, &canvas.decals, &canvas.screens].map(Vec::len);
+    let drawn = [
+        &canvas.objects,
+        &canvas.decals,
+        &canvas.screens,
+        &canvas.casters,
+    ]
+    .map(Vec::len);
     let [r, g, b, _] = team_color(unit.looks());
     original::draw(canvas, unit, [r, g, b], game.battle_time());
     if unit.is_replica() {
@@ -2995,18 +2675,18 @@ fn draw_unit_model(canvas: &mut Canvas, game: &Game, unit: &Unit) {
     }
 }
 
-/// Makes what was drawn since there were this many corners of objects, decals and screens look
-/// a replica: unshaded, at its pictures' own brightness, as GAME.EXE draws one, its corners
+/// Makes what was drawn since there were this many corners of objects, decals, screens and
+/// casters look a replica: unshaded, at its pictures' own brightness, as GAME.EXE draws one, its corners
 /// white with no normals to light them by (0x4f8260, 0x411fad), and swelling or shrinking as it
 /// comes or fades.
-fn show_as_replica(canvas: &mut Canvas, drawn: [usize; 3], unit: &Unit) {
+fn show_as_replica(canvas: &mut Canvas, drawn: [usize; 4], unit: &Unit) {
     let scale = unit.projection_scale();
     let place = |vertex: &mut WorldVertex| {
         vertex.x = unit.x + (vertex.x - unit.x) * scale;
         vertex.y = unit.y + (vertex.y - unit.y) * scale;
         vertex.z = unit.z + (vertex.z - unit.z) * scale;
     };
-    let [objects, decals, screens] = drawn;
+    let [objects, decals, screens, casters] = drawn;
     for vertex in &mut canvas.objects[objects..] {
         vertex.level = original::UNSHADED;
         place(vertex);
@@ -3017,6 +2697,7 @@ fn show_as_replica(canvas: &mut Canvas, drawn: [usize; 3], unit: &Unit) {
         place(vertex);
     }
     canvas.screens[screens..].iter_mut().for_each(place);
+    canvas.casters[casters..].iter_mut().for_each(place);
 }
 
 /// A box turned to any heading: (x, z, half length, half width, heading). The air reaches its
@@ -4008,16 +3689,15 @@ fn draw_minimap(canvas: &mut Canvas, game: &Game) {
 fn draw_battle_minimap(canvas: &mut Canvas, game: &Game) {
     let rect = hud::minimap_rect(game.width, game.height);
     draw_map_diamond(canvas, game, game.battle_map, game.fog.as_ref(), rect);
-    for stain in game
-        .combat
-        .stains
-        .iter()
-        .filter(|z| game.sight_at(z.at.0, z.at.2) == Sight::Visible)
-    {
-        let (x, y) = battlefield::world_to_minimap(rect, game.map_extent(), stain.at.0, stain.at.2);
-        let half = DEATH_HAND_SPLAT.size * battlefield::CELL_SIDE / 2.0;
-        let radius = half / battlefield::minimap_span(game.map_extent()) * rect.2;
-        canvas.circle(x, y, radius, with_alpha(POISON_FILL, 0.45 * stain.shown()));
+    let is_radiation = |splat: &&Splat| Some(splat.kind) == *DEATH_HAND_SPLAT;
+    for splat in game.combat.splats.iter().filter(is_radiation) {
+        let (at_x, _, at_z) = splat.at;
+        if game.sight_at(at_x, at_z) == Sight::Visible {
+            let (x, y) = battlefield::world_to_minimap(rect, game.map_extent(), at_x, at_z);
+            let half = splat.kind.size * battlefield::CELL_SIDE / 2.0;
+            let radius = half / battlefield::minimap_span(game.map_extent()) * rect.2;
+            canvas.circle(x, y, radius, with_alpha(POISON_FILL, 0.45 * splat.shown()));
+        }
     }
     let dot = (3.0 * ui_scale(game.height)).round().max(2.0);
     let enemies_on_radar = game.has_outpost();
@@ -4321,30 +4001,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_badly_damaged_building_burns_only_with_its_models_own_fire() {
-        let mut factory = Unit::for_test(0.0, 0.0, UnitKind::Building);
-        factory.role = Role::Factory;
-        let mut tank = Unit::for_test(0.0, 0.0, UnitKind::Vehicle);
-        for unit in [&mut factory, &mut tank] {
-            unit.health = unit.max_health() * 0.1;
-        }
-        assert!(!burns_with_flames(&factory));
-        assert!(burns_with_flames(&tank));
-        // Its badly damaged model, `_h2`, gives off its own `!fire`.
-        let disc = std::path::Path::new("/Volumes/EMPEROR1");
-        let Some(index) =
-            crate::archive::from_cabinet(&disc.join("INSTALL/Game1.cab"), "\\data\\3DDATA0001.RFH")
-        else {
-            return;
-        };
-        let data = disc.join("INSTALL/DATA/3DDATA0001.RFD");
-        let archive = crate::archive::Archive::open(&index, &data).unwrap();
-        let model = crate::xbf::parse(&archive.read("Buildings\\at_Factory_h2.xbf").unwrap());
-        let systems = model.unwrap().particle_systems;
-        assert!(systems.iter().any(|system| system.picture == "!fire"));
-    }
-
-    #[test]
     fn each_side_has_a_colour_of_its_own_from_the_discs_art() {
         let colors = TEAM_COLORS.map(team_color);
         for (at, color) in colors.iter().enumerate() {
@@ -4483,7 +4139,7 @@ mod tests {
             left: 100.0,
             fresh: false,
         });
-        show_as_replica(&mut canvas, [1, 0, 0], &tank);
+        show_as_replica(&mut canvas, [1, 0, 0, 0], &tank);
         assert_eq!(
             canvas.objects[0],
             corner(0.3),

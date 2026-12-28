@@ -666,6 +666,18 @@ impl Terrain {
         )
     }
 
+    /// How much of its light the land lets out at a point: all of it but near the map's
+    /// edges, where it fades smoothly to none. The darkness lies on the ground: what stands
+    /// up from it is as light as the ground that much further in, which it is seen against,
+    /// so that no rock by an edge is a black shape over lit land.
+    pub fn edge_light(&self, [x, y, z]: [f32; 3]) -> f32 {
+        let (right, bottom) = self.extent();
+        let inside = x.min(right - x).min(z).min(bottom - z);
+        let above = (y - self.height_at(x, z)).max(0.0);
+        let t = ((inside + above) / EDGE_FADE).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
     /// Where the sides may start, as world points.
     pub fn starts(&self) -> &[(f32, f32)] {
         &self.starts
@@ -890,8 +902,8 @@ impl Terrain {
         }
     }
 
-    /// Whether someone could walk straight from one point to the other. What lies right at
-    /// either end is no matter: it may well stand beside a cliff.
+    /// Whether someone could walk straight from one point to the other. How much room there is
+    /// right at either end is no matter: it may well stand beside a cliff.
     pub fn line_is_clear(&self, going: Going, from: (f32, f32), to: (f32, f32)) -> bool {
         self.line_is_clear_on(going, self.route_grid(going), from, to)
     }
@@ -906,17 +918,16 @@ impl Terrain {
         from: (f32, f32),
         to: (f32, f32),
     ) -> bool {
-        const STEP: f32 = 9.051;
         const ENDS: f32 = 33.94;
         /// How far each side of the line the ground has to be open too.
         const ROOM: f32 = 20.36;
         let length = (to.0 - from.0).hypot(to.1 - from.1);
-        let steps = (length / STEP).ceil().max(1.0) as usize;
+        let steps = (length / LINE_STEP).ceil().max(1.0) as usize;
         let (side_x, side_z) = (
             -(to.1 - from.1) / length.max(0.004525) * ROOM,
             (to.0 - from.0) / length.max(0.004525) * ROOM,
         );
-        (1..=steps).all(|i| {
+        let has_room = |i: usize| {
             let t = i as f32 / steps as f32;
             let along = t * length;
             if along < ENDS || length - along < ENDS {
@@ -933,6 +944,20 @@ impl Terrain {
                 && [-1.0, 0.0, 1.0]
                     .iter()
                     .all(|&k| self.can_go(going, x + side_x * k, z + side_z * k))
+        };
+        self.line_is_open(going, from, to) && (1..=steps).all(has_room)
+    }
+
+    /// Whether the ground right on a line can be gone over, whatever is beside it. The cells
+    /// its ends are in are no matter.
+    pub fn line_is_open(&self, going: Going, from: (f32, f32), to: (f32, f32)) -> bool {
+        let (dx, dz) = (to.0 - from.0, to.1 - from.1);
+        let steps = (dx.hypot(dz) / LINE_STEP).ceil().max(1.0) as usize;
+        let ends = [from, to].map(|(x, z)| self.cell_at(x, z));
+        (1..steps).all(|i| {
+            let t = i as f32 / steps as f32;
+            let (x, z) = (from.0 + dx * t, from.1 + dz * t);
+            self.can_go(going, x, z) || ends.contains(&self.cell_at(x, z))
         })
     }
 
@@ -1195,10 +1220,18 @@ impl Terrain {
             .map(|(&walkable, &crowded)| walkable && !crowded)
             .collect();
         // The route runs from the goal back to here, so the first clear point is the farthest.
+        // With none clear it is the one after the first, or the first itself if what it starts
+        // beside is in between.
+        let first = route.len() - 1;
+        let second = first.saturating_sub(1);
         let next = route
             .iter()
             .position(|&index| self.line_is_clear_on(going, &clear, from, point(index)))
-            .unwrap_or(route.len().saturating_sub(2));
+            .unwrap_or(if self.line_is_open(going, from, point(route[second])) {
+                second
+            } else {
+                first
+            });
         Some(RouteStep {
             through: point(route[next]),
             is_last: next == 0,
@@ -2055,17 +2088,11 @@ pub fn edge_direction(mouse: (f32, f32), width: f32, height: f32) -> (f32, f32) 
     }
 }
 
+/// How far apart along a line the ground is looked at.
+const LINE_STEP: f32 = 9.051;
 /// How far in from the map's edges its land darkens, down to black at them: a square, our
 /// guess, as the disc gives no figure.
 const EDGE_FADE: f32 = CELL_SIDE;
-
-/// How much of its light the land lets out at a place on a map reaching this far: all of it
-/// but near the edges, where it fades smoothly to none.
-pub fn edge_light((right, bottom): (f32, f32), x: f32, z: f32) -> f32 {
-    let inside = x.min(right - x).min(z).min(bottom - z);
-    let t = (inside / EDGE_FADE).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
 
 /// How far into what is seen now and what was ever seen a place lies, for a corner of the
 /// ground to be shaded by: all clear with no fog.
@@ -2108,8 +2135,8 @@ mod tests {
 
     #[test]
     fn the_land_fades_smoothly_to_black_at_the_maps_edges() {
-        let extent = (2048.0, 3584.0);
-        let light = |x, z| edge_light(extent, x, z);
+        let terrain = Terrain::blank(64, 112);
+        let light = |x, z| terrain.edge_light([x, terrain.height_at(x, z), z]);
         assert_eq!(light(1024.0, 1792.0), 1.0, "in the middle");
         assert_eq!(light(1024.0, EDGE_FADE), 1.0);
         for edge in [
@@ -2127,6 +2154,18 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[1] > pair[0] && pair[1] - pair[0] < 0.15)
         );
+    }
+
+    #[test]
+    fn a_rock_standing_by_the_maps_edge_is_as_light_as_the_ground_behind_it() {
+        let terrain = Terrain::blank(64, 112);
+        let (x, z) = (1024.0, 3584.0 - EDGE_FADE / 4.0);
+        let ground = terrain.height_at(x, z);
+        let light = |z, above| terrain.edge_light([x, ground + above, z]);
+        for above in [EDGE_FADE / 4.0, EDGE_FADE / 2.0, EDGE_FADE] {
+            assert_eq!(light(z, above), light(z - above, 0.0), "{above} up");
+        }
+        assert_eq!(light(z, -EDGE_FADE), light(z, 0.0), "under the ground");
     }
 
     const W: f32 = 2880.0;

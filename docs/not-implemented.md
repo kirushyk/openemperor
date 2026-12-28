@@ -4,6 +4,19 @@ What the original game has that we don't do yet, or do only partly. Which units 
 we are missing is in [units.md](units.md). This list is about everything else. Where each of
 these is in the original's executable is in [game-exe.md](game-exe.md).
 
+## Fire and damage
+
+Shots, explosions, craters, trails and damage go by the rules and the discs' models as GAME.EXE has
+them (see [game-exe.md](game-exe.md#how-a-bullet-flies-and-whom-it-hurts)). Still our own:
+
+- **An anti-aircraft mine**: which way its rockets set off, and how near it is set off, for which
+  we take its bullet's `MinRange`.
+- **When the campaign's computer sides are seen** though stealthy: GAME.EXE has a condition of
+  theirs (`0x55f076`) that we have not read.
+- **The `MissileTrail` of units** (the trike, the drone and the mine, the laser tank and the
+  Ordos APC): we have not found what GAME.EXE does with it, and draw none.
+- **Particles of a second gun's firing run** are not given off, only its bullets and flash.
+
 ## Models and their effects
 
 - **Effect helpers in the models**: the parts whose names start with `?` or `#` are not
@@ -39,6 +52,9 @@ these is in the original's executable is in [game-exe.md](game-exe.md).
   GAME.EXE makes it shows, where GAME.EXE lays it over by that alpha: as faint, never
   darkening. These are the `@!%Engine` flares on the Ordos buildings, the smelters and the
   Ordos hangar.
+- **The menu scenes' pictures without `@`**: GAME.EXE adds these whole (see
+  [game-exe.md](game-exe.md#how-pictures-are-blended)); ours, the `%` ones and the cursors' `!`
+  ones among them, are added only as much as their alpha shows, so they are fainter.
 - **How the effects block is laid out**: the particle systems and the table of what the
   animation sets off at each frame are read as GAME.EXE reads them. The sounds, new pictures
   and slides are still found by a guess at the table that puts each one frame later than the
@@ -54,13 +70,11 @@ these is in the original's executable is in [game-exe.md](game-exe.md).
 - **Animation runs not played**:
   - starting and stopping ("Move Start", "Move Stop");
   - "Leeched", on 17 machines;
-  - soldiers lying down and crawling ("Lay Down", "Lay Down Fire", "Crawl", "StandToLayDown",
-    "LayDownToStand");
+  - soldiers getting down and up again ("StandToLayDown", "LayDownToStand"), a frame each;
   - aircraft between flying and hovering ("FlyToHover", "HoverToFly");
   - the carryall's pick-up ("StartPickup", "Pickup", "EndPickup");
   - sinking into and coming up out of the sand ("Sink", "SinkHold", "Surface") and "Move
     Special", on the trike, the buzzsaw and the dust scout;
-  - the repair vehicle's arms ("Repair Arms Out", "Hold", "In");
   - the Kobra's "Fire 2", the contaminator's "Born".
 - **What a wound comes from**: the last weapon that hurt the soldier; mines, the superweapon
   and the saw count as shots.

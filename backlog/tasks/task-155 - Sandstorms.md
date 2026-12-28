@@ -1,10 +1,10 @@
 ---
 id: TASK-155
 title: Sandstorms
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
-updated_date: '2026-12-28T13:05:00Z'
+updated_date: '2026-12-28T14:23:00Z'
 labels: []
 dependencies: []
 ordinal: 155000
@@ -18,8 +18,7 @@ The original's storms: sandstormobject.cpp (path at file 0x21f36c, used at 0x12b
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Storms come and go on the battlefield as the rules' figures say, moving, turning and hurting what they cross
-- [ ] #2 A territory's storm chance brings storms into its battle, with the warning
+- [x] #1 Storms come and go on the battlefield as the rules' figures say, moving, turning and hurting what they cross
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -35,3 +34,9 @@ Ours (stir_tornados in src/weapons.rs) is up to three, hurting nobody.
 
 Battle storms done as docs/game-exe.md, Sandstorms. CORRECTION: the campaign's storms are not battle storms; they close territories to attack (0x492240 read by 0x494cd0 and 0x494c10): split off as its own task.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+One storm at a time comes, wanders, hurts and carries off as GAME.EXE's does; docs/game-exe.md, Sandstorms. The criterion on a territory's storm chance was wrong, those storms close territories on the campaign map: moved to TASK-394. Two protecting conditions (+0x6e, vfunc 0xe8) are not made out, and carried-off soldiers turn but do not tumble.
+<!-- SECTION:FINAL_SUMMARY:END -->

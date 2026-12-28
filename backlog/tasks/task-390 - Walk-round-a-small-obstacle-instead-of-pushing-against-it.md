@@ -1,10 +1,10 @@
 ---
 id: TASK-390
 title: Walk round a small obstacle instead of pushing against it
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27T10:29:00Z'
-updated_date: '2026-12-27T22:32:00Z'
+updated_date: '2026-12-28T07:42:00Z'
 labels: []
 dependencies: []
 ordinal: 588000

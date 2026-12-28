@@ -1049,7 +1049,7 @@ impl Default for SkirmishConfig {
             superweapons: true,
             prebuilt_base: false,
             living_world: true,
-            crates: false,
+            crates: true,
             fog_of_war: false,
         };
         config.assign_opponent_colors(0, config.ai_players as usize);

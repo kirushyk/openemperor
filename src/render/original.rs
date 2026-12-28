@@ -6852,7 +6852,7 @@ mod tests {
             unit.role = role;
             unit.heading = 0.0;
             // Firing again every second and a half, as long as it sprays.
-            let units: Vec<Unit> = (0..120)
+            let units: Vec<Unit> = (0..160)
                 .map(|n| {
                     let mut firing = unit;
                     firing.fired = (n % 40) as f32 * 0.04;

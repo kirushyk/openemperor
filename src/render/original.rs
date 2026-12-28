@@ -3175,9 +3175,14 @@ fn frame(shape: &Shape, unit: &Unit, time: f32) -> usize {
     {
         return frame;
     }
+    if let Some(held) = unit.gripping()
+        && let Some(ranges) = find("Pickup")
+    {
+        return looped(ranges, (held * FRAMES_PER_SECOND) as usize);
+    }
     let moving = unit.is_moving();
     let names: &[&str] = match unit.harvest {
-        _ if unit.kind == UnitKind::Aircraft && unit.altitude > 0.0 && moving => &["Fly", "Move"],
+        _ if unit.kind == UnitKind::Aircraft && unit.is_up() && moving => &["Fly", "Move"],
         _ if unit.kind == UnitKind::Aircraft && unit.altitude > 0.0 => &["Hover", "Stationary"],
         Harvest::Dumping(_) if unit.role == Role::Harvester => &["Harv Unload Hold"],
         _ if unit.deployed => &["Deployed Idle 0", "Deploy Gun Hold"],
@@ -5294,7 +5299,7 @@ mod tests {
         let mut orni = Unit::for_test(0.0, 0.0, UnitKind::Aircraft);
         (orni.role, orni.id) = (Role::AtOrni, 0);
         let (_, up) = {
-            orni.altitude = 90.5;
+            orni.altitude = 225.0;
             orni.destination = (orni.x, orni.z);
             orni.landing().unwrap()
         };
@@ -6897,7 +6902,7 @@ mod tests {
         }
         let mut carryall = Unit::for_test(1000.0, 1000.0, UnitKind::Aircraft);
         carryall.role = Role::Carryall;
-        carryall.altitude = 181.0;
+        carryall.altitude = 450.0;
         let cues = cues_over((0..20).map(|n| Posing::Unit(&carryall, n as f32 * 0.04)));
         let shape = shape_of(&carryall).unwrap();
         let engines: Vec<&str> = cues

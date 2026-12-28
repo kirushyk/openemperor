@@ -147,9 +147,9 @@ impl UnitKind {
         }
     }
 
-    /// Its height above the ground. High enough for its sphere to clear everything down there.
+    /// Its height above the ground, at the map's level.
     fn altitude(self) -> f32 {
-        if self.flies() { CRUISE_ALTITUDE } else { 0.0 }
+        if self.flies() { FLIES_AT } else { 0.0 }
     }
 
     /// What a unit made for a test with nothing but its kind can take: as much as the role
@@ -341,20 +341,18 @@ const DRIVE_OUT: f32 = 113.1;
 const BUILDINGS_BEHIND: f32 = 250.0;
 #[cfg(test)]
 const BUILDING_SPREAD: f32 = 208.2;
-/// How high aircraft fly, in world units.
-const CRUISE_ALTITUDE: f32 = 181.0;
-/// World units per second that whatever lands goes up and comes down.
-const CLIMB_SPEED: f32 = 113.1;
+/// How high over the map's level aircraft fly, whatever the ground is below (0x5c4e44).
+const FLIES_AT: f32 = 450.0;
+/// How far over ground as high as that they go: ours do not fly through a mountain, as the
+/// original's do.
+const SKIMS: f32 = 16.0;
 /// How near right above a vehicle a carryall must be to pick it up.
 const LIFT_REACH: f32 = 13.58;
-/// World units per second a carried vehicle is pulled up or let down, and how high it hangs.
-const WINCH_SPEED: f32 = 135.8;
-/// How far under a carryall the top of what it carries hangs, so that it clears it, and how far
-/// under it even the lowest vehicle's feet are.
-const HANGS_CLEAR: f32 = 12.22;
-const HANGS_BELOW: f32 = 27.15;
-/// How long an enemy vehicle fights a carryall that has hold of it before it can be lifted: the
-/// rules' `AdvCarryallPickupEnemyDelay` of 60 updates, which GAME.EXE counts over it.
+/// How long a carryall takes to take hold of something or to let go of it, down on it: its
+/// model's `Pickup` run, 8 frames for every house's.
+const GRIP_SECONDS: f32 = 8.0 / UPDATES_PER_SECOND;
+/// How much longer an enemy vehicle fights a carryall that has hold of it before it can be
+/// lifted: the rules' `AdvCarryallPickupEnemyDelay` of 60 updates, which GAME.EXE counts over it.
 pub static STRUGGLE_SECONDS: LazyLock<f32> =
     LazyLock::new(|| seconds("AdvCarryallPickupEnemyDelay"));
 /// How many times what it leans by in an update an aircraft leans at most, and how far to its
@@ -2389,12 +2387,12 @@ impl Role {
         self != Role::Carryall
     }
 
-    /// Its height above the ground when it first appears.
-    fn starting_altitude(self) -> f32 {
-        if self.lands() {
-            0.0
+    /// Its height above the ground, which is this high, when it first appears.
+    fn starting_altitude(self, ground: f32) -> f32 {
+        if self.kind().flies() && !self.lands() {
+            (FLIES_AT - ground).max(SKIMS)
         } else {
-            self.kind().altitude()
+            0.0
         }
     }
 
@@ -2421,8 +2419,11 @@ impl Role {
     }
 }
 
-/// How fast a soldier comes down by parachute.
-const PARACHUTE_SPEED: f32 = 54.31;
+/// How a saboteur leaves an Eye in the Sky (0x571281): it is thrown up by this much in the first
+/// update, by one less in each after it, for this long. Then its parachute brings it down.
+const JUMPS_BY: f32 = 20.0;
+const JUMP_SECONDS: f32 = 25.0 / UPDATES_PER_SECOND;
+const PARACHUTE_SPEED: f32 = 5.0 * UPDATES_PER_SECOND;
 /// How many soldiers an APC has room for.
 pub const APC_ROOM: usize = 5;
 /// How near a soldier has to come to the edge of an APC to get in.
@@ -2931,6 +2932,9 @@ pub struct Unit {
     alerted: bool,
     /// Whether a carryall holds a vehicle.
     pub carrying: bool,
+    /// For a carryall coming down to take hold of something or let go of it, how many seconds
+    /// it has been down on it.
+    grip: Option<f32>,
     /// Whether a carryall is to put down what it holds when it gets where it is going.
     unloading: bool,
     blocked_for: f32,
@@ -3200,8 +3204,45 @@ impl Unit {
     /// For what lands, whether it is coming down rather than going up, and how far up it is
     /// as a share of its cruising height, while it is between the ground and that height.
     pub fn landing(&self) -> Option<(bool, f32)> {
-        let between = self.role.lands() && self.altitude > 0.0 && self.altitude < CRUISE_ALTITUDE;
-        between.then(|| (self.is_settling(), self.altitude / CRUISE_ALTITUDE))
+        let between = self.role.lands() && self.altitude > 0.0 && !self.is_up();
+        between.then(|| (self.is_settling(), self.altitude / self.cruising_altitude()))
+    }
+
+    /// How far above the ground below it it flies. What lands sits as far over the ground as
+    /// its model needs, which counts too.
+    fn cruising_altitude(&self) -> f32 {
+        let sits_at = if self.role.lands() {
+            self.role.height_offset()
+        } else {
+            0.0
+        };
+        (FLIES_AT - sits_at - self.y).max(SKIMS)
+    }
+
+    /// Puts it over ground this high, up as high as it was over the map's level if it flies.
+    fn keep_height_over(&mut self, ground: f32) {
+        if self.kind.flies() && self.altitude > 0.0 && !self.is_on_pad() {
+            let least = self.altitude.min(SKIMS);
+            self.altitude = (self.altitude + self.y - ground).max(least);
+        }
+        self.y = ground;
+    }
+
+    /// How long a carryall has been taking hold of something or letting go of it, down on it.
+    pub fn gripping(&self) -> Option<f32> {
+        self.grip.filter(|&held| held > 0.0)
+    }
+
+    /// Whether it is as high as it flies, or higher.
+    pub fn is_up(&self) -> bool {
+        /// It does not tell heights nearer than this apart.
+        const NEAR_ENOUGH: f32 = 0.01;
+        self.altitude >= self.cruising_altitude() - NEAR_ENOUGH
+    }
+
+    /// How far above the ground a carryall comes down to take hold of this or let go of it.
+    fn down_on(&self, load: &Unit) -> f32 {
+        self.role.height_offset() + load.roof()
     }
 
     /// Whether it is up in the air but would rather sit, having nothing to go after.
@@ -3219,7 +3260,7 @@ impl Unit {
         self.alive
             && self.kind.flies()
             && self.altitude > 0.0
-            && (!self.role.lands() || self.altitude >= CRUISE_ALTITUDE && !self.is_settling())
+            && (!self.role.lands() || self.is_up() && !self.is_settling())
     }
 
     /// Whether it is going round where it was sent, or its target.
@@ -3235,6 +3276,7 @@ impl Unit {
         self.is_aloft()
             && self.target.is_none()
             && !self.unloading
+            && self.grip.is_none()
             && (self.is_circling() || !self.is_moving())
     }
 
@@ -3256,16 +3298,12 @@ impl Unit {
 
     /// Whether it is low down with a fight within reach, and must go up to fire.
     fn is_rising_to_fight(&self) -> bool {
-        self.alive
-            && self.role.lands()
-            && self.altitude < CRUISE_ALTITUDE
-            && self.has_a_fight()
-            && !self.is_moving()
+        self.alive && self.role.lands() && !self.is_up() && self.has_a_fight() && !self.is_moving()
     }
 
     /// Whether it is high enough to fire. What lands cannot launch anything until it is up.
     pub fn can_launch(&self) -> bool {
-        (!self.role.lands() || self.altitude >= CRUISE_ALTITUDE)
+        (!self.role.lands() || self.is_up())
             && !self.is_setting_up_or_packing()
             && !self.is_half_there()
     }
@@ -4526,6 +4564,7 @@ impl Unit {
             wound: Wound::Shot,
             alerted: false,
             carrying: false,
+            grip: None,
             unloading: false,
             blocked_for: 0.0,
             best_remaining: f32::INFINITY,
@@ -4759,6 +4798,7 @@ fn place_unit(
     id: u32,
 ) {
     let kind = role.kind();
+    let y = terrain.height_at(x, z);
     units.push(Unit {
         role,
         experience: 0,
@@ -4771,9 +4811,9 @@ fn place_unit(
         rocket_reload: 0.0,
         let_out: f32::INFINITY,
         charge_left: f32::INFINITY,
-        altitude: role.starting_altitude(),
+        altitude: role.starting_altitude(y),
         x,
-        y: terrain.height_at(x, z),
+        y,
         z,
         owner,
         color,
@@ -4800,6 +4840,7 @@ fn place_unit(
         wound: Wound::Shot,
         alerted: false,
         carrying: false,
+        grip: None,
         unloading: false,
         blocked_for: 0.0,
         best_remaining: f32::INFINITY,
@@ -6842,6 +6883,7 @@ pub fn release_eyes(units: &mut Vec<Unit>, terrain: &Terrain, next_id: &mut u32)
         *next_id += 1;
         if let Some(jumper) = units.last_mut() {
             jumper.altitude = eye.altitude;
+            jumper.rising = JUMP_SECONDS;
             jumper.house = eye.house;
             jumper.heading = eye.heading;
             jumper.selected = eye.selected;
@@ -7414,7 +7456,7 @@ fn separate(units: &mut [Unit], terrain: &Terrain) {
                 let over = |flier: &Unit, other: &Unit| {
                     flier.kind.flies()
                         && flier.altitude > 0.0
-                        && (other.kind.is_building() || other.is_aloft())
+                        && (other.kind.is_building() || other.is_aloft() || !flier.role.lands())
                 };
                 // And so are a machine and the pad it is using, and a harvester and the
                 // refinery whose pad it is going to, which lies within the refinery's sphere.
@@ -7476,7 +7518,7 @@ fn separate(units: &mut [Unit], terrain: &Terrain) {
                 // Infantry cannot shove something heavy: it takes the whole push itself. Nothing
                 // shoves a building, or what is sitting or coming down.
                 let solid = |unit: &Unit| {
-                    let going_up_or_down = unit.role.lands() && unit.altitude < CRUISE_ALTITUDE;
+                    let going_up_or_down = unit.role.lands() && !unit.is_up();
                     (
                         unit.kind.is_building()
                             || unit.deployed
@@ -7850,11 +7892,17 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
         if units[i].is_settling() {
             settle(&mut units[i], terrain, dt);
         } else if units[i].is_rising_to_fight() {
-            units[i].altitude = (units[i].altitude + CLIMB_SPEED * dt).min(CRUISE_ALTITUDE);
+            climb(&mut units[i], dt);
         }
         if units[i].is_parachuting() {
             let unit = &mut units[i];
-            unit.altitude = (unit.altitude - PARACHUTE_SPEED * dt).max(0.0);
+            if unit.rising > 0.0 {
+                let updates = (JUMP_SECONDS - unit.rising) * UPDATES_PER_SECOND;
+                unit.altitude += (JUMPS_BY - updates.floor()) * UPDATES_PER_SECOND * dt;
+                unit.rising -= dt;
+            } else {
+                unit.altitude = (unit.altitude - PARACHUTE_SPEED * dt).max(0.0);
+            }
             continue;
         }
         if units[i].is_aloft() {
@@ -7862,6 +7910,15 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
             lean_to(&mut units[i], to, dt);
             if units[i].rising > 0.0 {
                 rise(units, i, terrain, dt);
+                continue;
+            }
+            if units[i].grip.is_some() {
+                continue;
+            }
+            if !units[i].is_up() {
+                let mut higher = units[i];
+                climb(&mut higher, dt);
+                go_to_height(units, i, higher.altitude, terrain, dt);
                 continue;
             }
             sink(units, i, terrain, dt);
@@ -7922,7 +7979,7 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
             }
             // It goes straight up, then sets off.
             UnitKind::Aircraft => {
-                unit.altitude = (unit.altitude + CLIMB_SPEED * dt).min(CRUISE_ALTITUDE);
+                climb(unit, dt);
                 unit.blocked_for = 0.0;
             }
             UnitKind::Tower | UnitKind::Building => {}
@@ -7949,17 +8006,19 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
             unit.stand_down();
         }
         held_back[i] |= unit.target.is_some() && barely && !unit.kind.flies();
-        unit.y = terrain.height_at(unit.x, unit.z);
-        if unit.kind.flies() {
-            // What flies keeps above the land's level over a pit.
-            unit.y = unit.y.max(0.0);
-        }
+        unit.keep_height_over(terrain.height_at(unit.x, unit.z));
         settle_lean(unit, terrain, dt);
         give_up_if_stuck(unit, held_back[i], dt);
         if !unit.kind.flies() {
             watch_for_stall(unit, dt);
         }
     }
+}
+
+/// Goes on up to the height it flies at, by its `Speed` each update as whatever flies goes up
+/// and comes down (0x4439cc).
+fn climb(unit: &mut Unit, dt: f32) {
+    unit.altitude = (unit.altitude + unit.speed() * dt).min(unit.cruising_altitude());
 }
 
 /// Comes down to sit, if the ground right below it can take it. Otherwise it stays up.
@@ -7970,7 +8029,7 @@ fn settle(unit: &mut Unit, terrain: &Terrain, dt: f32) {
             .pad
             .is_some_and(|pad| (pad.x - unit.x).hypot(pad.z - unit.z) < OVER_PAD);
         let lowest = if is_over_pad { pad_top() } else { 0.0 };
-        unit.altitude = (unit.altitude - CLIMB_SPEED * dt).max(lowest);
+        unit.altitude = (unit.altitude - unit.speed() * dt).max(lowest);
         if is_over_pad {
             // Coming down, it lines itself up with the deck, whichever way round is nearer.
             let deck = unit.pad.map_or(0.0, |pad| pad.deck);
@@ -8319,27 +8378,37 @@ fn fly_off_some_way(unit: &mut Unit, terrain: &Terrain, dt: f32) {
 /// Goes on up to let another aircraft by, going nowhere else meanwhile (0x444000).
 fn rise(units: &mut [Unit], index: usize, terrain: &Terrain, dt: f32) {
     let unit = units[index];
-    let altitude = unit.altitude + unit.speed() * dt;
-    match flier_in_the_way(units, index, (unit.x, unit.z), altitude) {
-        Some(other) => make_room_in_the_air(units, index, other, terrain, dt),
-        None => {
-            units[index].altitude = altitude;
-            units[index].rising -= dt;
-        }
+    if go_to_height(units, index, unit.altitude + unit.speed() * dt, terrain, dt) {
+        units[index].rising -= dt;
     }
 }
 
 /// Comes back down to the height it flies at, unless another is in its way (0x441f40).
 fn sink(units: &mut [Unit], index: usize, terrain: &Terrain, dt: f32) {
     let unit = units[index];
-    if unit.altitude <= CRUISE_ALTITUDE {
-        return;
+    let cruising = unit.cruising_altitude();
+    if unit.altitude > cruising {
+        let altitude = (unit.altitude - unit.speed() * SINK_SPEED * dt).max(cruising);
+        go_to_height(units, index, altitude, terrain, dt);
     }
-    let altitude = (unit.altitude - unit.speed() * SINK_SPEED * dt).max(CRUISE_ALTITUDE);
-    match flier_in_the_way(units, index, (unit.x, unit.z), altitude) {
-        Some(other) => make_room_in_the_air(units, index, other, terrain, dt),
-        None => units[index].altitude = altitude,
+}
+
+/// Moves an aircraft up or down to a height unless another is there, which one of them then
+/// makes room for. Whether it got there.
+fn go_to_height(
+    units: &mut [Unit],
+    index: usize,
+    altitude: f32,
+    terrain: &Terrain,
+    dt: f32,
+) -> bool {
+    let here = (units[index].x, units[index].z);
+    if let Some(other) = flier_in_the_way(units, index, here, altitude) {
+        make_room_in_the_air(units, index, other, terrain, dt);
+        return false;
     }
+    units[index].altitude = altitude;
+    true
 }
 
 /// Leans an aircraft a little more to the side its goal is on, this far round from its nose, or
@@ -8375,19 +8444,18 @@ fn give_up_if_stuck(unit: &mut Unit, held_back: bool, dt: f32) {
     }
 }
 
-/// A vehicle on its way up or down under a carryall, or hanging there. It is out of the battle
-/// meanwhile: nothing can hit it, and it does nothing.
+/// A vehicle under a carryall. It is out of the battle meanwhile: nothing can hit it, and it
+/// does nothing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Carried {
     pub carrier: u32,
-    /// Its `y` is how high it hangs right now, for drawing.
+    /// Its `y` is how high it is right now, for drawing.
     pub vehicle: Unit,
-    /// How far above the ground.
-    height: f32,
 }
 
-/// Picks up vehicles that carryalls have reached, moves those carried along, and puts them
-/// down where they were sent. A vehicle whose carryall is gone is left marked as not alive.
+/// Has carryalls come down on the vehicles they have reached, take hold of them and go up with
+/// them (0x44367b), moves those carried along, and puts them down where they were sent
+/// (0x443b1b). A vehicle whose carryall is gone is left marked as not alive.
 pub fn carry(
     units: &mut Vec<Unit>,
     carried: &mut Vec<Carried>,
@@ -8396,78 +8464,42 @@ pub fn carry(
     dt: f32,
 ) {
     for i in 0..units.len() {
-        let Some(Target::Unit(id)) = units[i].target else {
+        let carrier = units[i];
+        if !carrier.alive || carrier.carrying {
+            continue;
+        }
+        let Some(load) = to_pick_up(units, &carrier, teams) else {
+            units[i].grip = None;
             continue;
         };
-        let carrier = units[i];
-        let in_reach = |u: &Unit| (u.x - carrier.x).hypot(u.z - carrier.z) <= LIFT_REACH;
-        if let Some(index) = units
-            .iter()
-            .position(|u| u.id == id && carrier.can_steal(u, teams) && in_reach(u))
-        {
-            let vehicle = &mut units[index];
-            vehicle.theft = Some(Theft {
-                carrier: carrier.id,
-                struggle: *STRUGGLE_SECONDS,
-            });
-            vehicle.selected = false;
-            vehicle.target = None;
-            vehicle.stand_down();
-            units[i].carrying = true;
-            units[i].stand_down();
+        let (spot, heading) = ((units[load].x, units[load].z), units[load].heading);
+        let low = carrier.down_on(&units[load]);
+        if come_down(units, i, (spot, heading), low, terrain, dt) {
+            take_hold(units, i, load, carried, teams);
+            // Taking it out of the battle has moved everyone after it down one.
             break;
         }
-        let Some(index) = units.iter().position(|u| {
-            u.id == id && carrier.can_lift(u, teams) && {
-                (u.x - carrier.x).hypot(u.z - carrier.z) <= LIFT_REACH
-            }
-        }) else {
-            continue;
-        };
-        let mut vehicle = units.remove(index);
-        vehicle.selected = false;
-        vehicle.target = None;
-        carried.push(Carried {
-            carrier: carrier.id,
-            vehicle,
-            height: 0.0,
-        });
-        // Everything after the removed vehicle has moved down one.
-        let carrier = units
-            .iter_mut()
-            .find(|u| u.id == carrier.id)
-            .expect("the carrier is not the vehicle");
-        carrier.carrying = true;
-        carrier.stand_down();
-        break;
     }
     let mut still_carried = Vec::with_capacity(carried.len());
     for mut load in std::mem::take(carried) {
         let carrier = units
-            .iter_mut()
-            .find(|u| u.id == load.carrier)
-            .filter(|u| u.alive);
-        let Some(carrier) = carrier else {
+            .iter()
+            .position(|u| u.id == load.carrier)
+            .filter(|&c| units[c].alive);
+        let Some(c) = carrier else {
             load.vehicle.alive = false;
             load.vehicle.selected = false;
             units.push(load.vehicle);
             continue;
         };
-        let spot = (carrier.x, carrier.z);
-        move_to_ground(carrier, terrain);
-        let lowering =
-            carrier.unloading && !carrier.is_moving() && terrain.can_walk(spot.0, spot.1);
+        let height = haul(units, c, &load.vehicle, 0.0, terrain, dt);
+        let carrier = &units[c];
         let vehicle = &mut load.vehicle;
-        (vehicle.x, vehicle.z, vehicle.heading) = (spot.0, spot.1, carrier.heading);
-        let winch = if lowering { -WINCH_SPEED } else { WINCH_SPEED };
-        load.height = winched(load.height + winch * dt, vehicle, carrier);
-        vehicle.y = carrier.y + load.height;
-        if lowering && load.height <= 0.0 {
-            carrier.carrying = false;
-            carrier.unloading = false;
-            vehicle.y = terrain.height_at(spot.0, spot.1);
+        (vehicle.x, vehicle.z, vehicle.heading) = (carrier.x, carrier.z, carrier.heading);
+        vehicle.y = terrain.height_at(vehicle.x, vehicle.z) + height.unwrap_or(0.0);
+        if height.is_none() {
             vehicle.lean = lean_on(terrain, vehicle);
-            vehicle.destination = spot;
+            vehicle.destination = (vehicle.x, vehicle.z);
             vehicle.reset_progress();
             units.push(load.vehicle);
         } else {
@@ -8476,6 +8508,119 @@ pub fn carry(
     }
     *carried = still_carried;
     work_on_thefts(units, terrain, dt);
+}
+
+/// The vehicle this carryall is right over and is to pick up, if any.
+fn to_pick_up(units: &[Unit], carrier: &Unit, teams: &Relations) -> Option<usize> {
+    let wanted = |u: &Unit| match (carrier.lift, carrier.target) {
+        (Some(Lift::Fetch { harvester, .. }), _) => {
+            u.id == harvester && could_be_lifted(u, carrier.owner)
+        }
+        (_, Some(Target::Unit(id))) => {
+            u.id == id && (carrier.can_lift(u, teams) || carrier.can_steal(u, teams))
+        }
+        _ => false,
+    };
+    units
+        .iter()
+        .position(|u| wanted(u) && (u.x - carrier.x).hypot(u.z - carrier.z) <= LIFT_REACH)
+}
+
+/// Lowers a carryall by its `Speed` onto this spot, its nose coming round to this heading,
+/// until it is this low over the ground. Whether it is.
+fn come_down(
+    units: &mut [Unit],
+    index: usize,
+    ((x, z), heading): ((f32, f32), f32),
+    low: f32,
+    terrain: &Terrain,
+    dt: f32,
+) -> bool {
+    let carrier = &mut units[index];
+    if carrier.rising > 0.0 {
+        return false;
+    }
+    let most = carrier.role.turn_rate() * dt;
+    carrier.heading += turn_between(carrier.heading, heading).clamp(-most, most);
+    (carrier.x, carrier.z) = (x, z);
+    carrier.keep_height_over(terrain.height_at(x, z));
+    carrier.grip.get_or_insert(0.0);
+    let lower = (carrier.altitude - carrier.speed() * dt).max(low);
+    carrier.altitude <= low
+        || go_to_height(units, index, lower, terrain, dt) && units[index].altitude <= low
+}
+
+/// Has a carryall that is down on a vehicle take hold of it. An own or a friend's one it was
+/// sent for is out of the battle from then on.
+fn take_hold(
+    units: &mut Vec<Unit>,
+    carrier: usize,
+    load: usize,
+    carried: &mut Vec<Carried>,
+    teams: &Relations,
+) {
+    let vehicle = &mut units[load];
+    vehicle.selected = false;
+    vehicle.target = None;
+    vehicle.stand_down();
+    let vehicle = *vehicle;
+    let holder = &mut units[carrier];
+    let id = holder.id;
+    let fetches = if let Some(Lift::Fetch { to, .. }) = holder.lift {
+        holder.unloading = true;
+        holder.destination = to;
+        holder.lift = Some(Lift::Deliver { then_leaves: false });
+        true
+    } else {
+        holder.stand_down();
+        false
+    };
+    let steals = holder.can_steal(&vehicle, teams);
+    holder.carrying = true;
+    if fetches || steals {
+        units[load].theft = Some(Theft {
+            carrier: id,
+            struggle: if steals { *STRUGGLE_SECONDS } else { 0.0 },
+        });
+    } else {
+        units.remove(load);
+        carried.push(Carried {
+            carrier: id,
+            vehicle,
+        });
+    }
+}
+
+/// Has a carryall go on with a vehicle it has hold of, which fights it for this much longer:
+/// it goes up with it once it holds it fast, and where it is to put it down, down with it
+/// again. How high over the ground the vehicle then is, or nothing once it has let go of it.
+fn haul(
+    units: &mut [Unit],
+    index: usize,
+    load: &Unit,
+    fights: f32,
+    terrain: &Terrain,
+    dt: f32,
+) -> Option<f32> {
+    move_to_ground(&mut units[index], terrain);
+    let carrier = units[index];
+    let here = (carrier.x, carrier.z);
+    let low = carrier.down_on(load);
+    if carrier.unloading && !carrier.is_moving() && terrain.can_walk(here.0, here.1) {
+        if come_down(units, index, (here, carrier.heading), low, terrain, dt) {
+            let carrier = &mut units[index];
+            let held = carrier.grip.unwrap_or(0.0) + dt;
+            carrier.grip = Some(held);
+            if held >= GRIP_SECONDS {
+                (carrier.carrying, carrier.unloading, carrier.grip) = (false, false, None);
+                return None;
+            }
+        }
+    } else if let Some(held) = carrier.grip {
+        let holds_on = carrier.altitude <= low && (held < GRIP_SECONDS || fights > 0.0);
+        units[index].grip = holds_on.then_some(held + dt);
+    }
+    Some((units[index].altitude - low).max(0.0))
 }
 
 /// Sends a carryall that has stopped to put its load down where no machine can stand, on a
@@ -8491,9 +8636,8 @@ fn move_to_ground(carrier: &mut Unit, terrain: &Terrain) {
     }
 }
 
-/// Holds stolen vehicles to their carryalls: fighting at first, the carryall staying where it is
-/// as it winches the vehicle up off the ground, then along with it until it puts them down,
-/// when they are free again. A
+/// Holds stolen vehicles, and harvesters given a lift, to their carryalls: on the ground while
+/// they fight, then along with them until they put them down, when they are free again. A
 /// vehicle whose carryall is gone goes with it, and a carryall whose vehicle is gone has its
 /// hands free.
 fn work_on_thefts(units: &mut [Unit], terrain: &Terrain, dt: f32) {
@@ -8509,41 +8653,25 @@ fn work_on_thefts(units: &mut [Unit], terrain: &Terrain, dt: f32) {
             continue;
         };
         if !units[i].alive {
-            units[c].carrying = false;
-            units[c].unloading = false;
+            (units[c].carrying, units[c].unloading) = (false, false);
+            units[c].grip = None;
             units[i].theft = None;
             continue;
         }
-        if theft.struggle > 0.0 {
-            // Neither can go anywhere yet, whatever they have been told.
-            theft.struggle -= dt;
-            let spot = (units[i].x, units[i].z);
-            (units[c].x, units[c].z) = spot;
-            units[c].destination = spot;
-            units[c].unloading = false;
-            let height = winched(units[i].altitude + WINCH_SPEED * dt, &units[i], &units[c]);
-            units[i].altitude = height;
-            units[i].destination = spot;
-            units[i].theft = Some(theft);
-            continue;
+        let load = units[i];
+        let height = haul(units, c, &load, theft.struggle, terrain, dt);
+        if units[c].grip.is_some_and(|held| held >= GRIP_SECONDS) {
+            theft.struggle = (theft.struggle - dt).max(0.0);
         }
-        let spot = (units[c].x, units[c].z);
-        move_to_ground(&mut units[c], terrain);
-        let lowering =
-            units[c].unloading && !units[c].is_moving() && terrain.can_walk(spot.0, spot.1);
-        let winch = if lowering { -WINCH_SPEED } else { WINCH_SPEED };
-        let height = winched(units[i].altitude + winch * dt, &units[i], &units[c]);
-        let heading = units[c].heading;
+        let carrier = units[c];
         let vehicle = &mut units[i];
-        (vehicle.x, vehicle.z, vehicle.heading) = (spot.0, spot.1, heading);
-        vehicle.y = terrain.height_at(spot.0, spot.1);
-        vehicle.altitude = height;
-        vehicle.destination = spot;
-        if lowering && height <= 0.0 {
-            vehicle.theft = None;
+        (vehicle.x, vehicle.z, vehicle.heading) = (carrier.x, carrier.z, carrier.heading);
+        vehicle.y = terrain.height_at(vehicle.x, vehicle.z);
+        vehicle.altitude = height.unwrap_or(0.0);
+        vehicle.destination = (vehicle.x, vehicle.z);
+        vehicle.theft = height.map(|_| theft);
+        if height.is_none() {
             vehicle.reset_progress();
-            units[c].carrying = false;
-            units[c].unloading = false;
         }
     }
 }
@@ -9254,12 +9382,13 @@ const WAIT_FOR_LIFT: f32 = 135.8;
 const PAST_THE_EDGE: f32 = 271.5;
 
 /// Whether this carryall would get this harvester where it is going sooner than it would drive
-/// there itself, counting flying over for it and winching it up and down.
+/// there itself, counting flying over for it, picking it up and putting it down.
 fn lift_is_quicker(carrier: &Unit, harvester: &Unit) -> bool {
     let away = (harvester.x - carrier.x).hypot(harvester.z - carrier.z);
     let way = harvester.remaining();
-    let winching = 2.0 * hang_height(harvester) / WINCH_SPEED;
-    (away + way) / carrier.speed() + winching < way / harvester.speed()
+    // Down to it and up with it, and down and up again.
+    let lifting = 4.0 * FLIES_AT / carrier.speed() + 2.0 * GRIP_SECONDS;
+    (away + way) / carrier.speed() + lifting < way / harvester.speed()
 }
 
 /// Whether this harvester of this owner's has a long way to go, wherever it is going, and could
@@ -9276,23 +9405,6 @@ fn could_be_lifted(unit: &Unit, owner: usize) -> bool {
         && unit.role == Role::Harvester
         && unit.theft.is_none()
         && !unit.harvest.is_docked()
-}
-
-/// How high above the ground a vehicle hangs under a carryall.
-fn hang_height(vehicle: &Unit) -> f32 {
-    let [_, height, _] = vehicle.role.original_size(vehicle.house);
-    CRUISE_ALTITUDE - (height + HANGS_CLEAR).max(HANGS_BELOW)
-}
-
-/// How high a vehicle is that would be winched to this height: no lower than the ground, and
-/// all the way up it goes with its carryall, higher than usual while that lets another by.
-fn winched(height: f32, vehicle: &Unit, carrier: &Unit) -> f32 {
-    let hangs = hang_height(vehicle);
-    if height < hangs {
-        height.max(0.0)
-    } else {
-        hangs + (carrier.altitude - CRUISE_ALTITUDE).max(0.0)
-    }
 }
 
 /// The ids of the harvesters carryalls are on their way to pick up.
@@ -9363,19 +9475,8 @@ pub fn tend_carryalls(units: &mut Vec<Unit>, terrain: &Terrain) {
                         let to = units[h].destination;
                         units[i].lift = Some(Lift::Fetch { harvester, to });
                     }
-                } else if near > LIFT_REACH {
-                    units[h].destination = over;
                 } else {
-                    units[h].theft = Some(Theft {
-                        carrier: carrier.id,
-                        struggle: 0.0,
-                    });
-                    units[h].selected = false;
-                    units[h].stand_down();
-                    let carrier = &mut units[i];
-                    (carrier.carrying, carrier.unloading) = (true, true);
-                    carrier.destination = to;
-                    carrier.lift = Some(Lift::Deliver { then_leaves: false });
+                    units[h].destination = over;
                 }
             }
             Some(Lift::Deliver { then_leaves }) if !carrier.carrying => {
@@ -9493,7 +9594,7 @@ pub fn deliver_by_carryall(
     });
     carried.join_house(house);
     carried.heading = carrier.heading;
-    carried.altitude = hang_height(carried);
+    carried.altitude = carrier.altitude - carrier.down_on(carried);
     carried.theft = Some(Theft {
         carrier: ids.0,
         struggle: 0.0,
@@ -10077,8 +10178,15 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32
     drive_the_stricken(units, terrain, teams);
     chase_targets(units, terrain, teams);
     // Spheres only start to overlap when something moves.
-    let moves =
-        |u: &Unit| u.is_moving() || u.is_settling() || u.is_rising_to_fight() || u.sortie.is_some();
+    let moves = |u: &Unit| {
+        u.is_moving()
+            || u.is_settling()
+            || u.is_rising_to_fight()
+            || u.sortie.is_some()
+            || u.grip.is_some()
+            || u.is_aloft() && !u.is_up()
+            || u.is_parachuting()
+    };
     if !units.iter().any(moves) {
         return;
     }
@@ -10305,15 +10413,12 @@ pub fn lightning_points(
         .collect()
 }
 
-/// The starport's frigate, as the rules' `[Frigate]` has it: its `Speed` and `TurnRate`, and
-/// its `HeightOffset`, as many times higher than the carryalls' as it flies.
+/// The starport's frigate, as the rules' `[Frigate]` has it: its `Speed`, which it goes up and
+/// comes down by too, and its `TurnRate`.
 static FRIGATE_SPEED: LazyLock<f32> =
     LazyLock::new(|| figure("Frigate", "Speed") * UPDATES_PER_SECOND);
 static FRIGATE_TURN: LazyLock<f32> =
     LazyLock::new(|| figure("Frigate", "TurnRate") * UPDATES_PER_SECOND);
-static FRIGATE_ALTITUDE: LazyLock<f32> = LazyLock::new(|| {
-    CRUISE_ALTITUDE * figure("Frigate", "HeightOffset") / Role::Carryall.height_offset()
-});
 /// How long the stages of its visit its model plays take, at 25 frames a second: `FlyToHover`
 /// and `HoverToFly` 10 frames, `Land` and `Takeoff` 21.
 const FRIGATE_SLOWING_SECONDS: f32 = 0.4;
@@ -10426,7 +10531,7 @@ impl Frigate {
         let away = nearest_way_off(terrain, (deck[0], deck[2]));
         let heading = (deck[2] - away.1).atan2(deck[0] - away.0);
         Frigate {
-            at: [away.0, deck[1].max(*FRIGATE_ALTITUDE), away.1],
+            at: [away.0, deck[1].max(FLIES_AT), away.1],
             heading,
             flight: Flight::Coming,
             stage: 0.0,
@@ -10451,7 +10556,7 @@ impl Frigate {
     pub fn seconds_to_land(&self) -> f32 {
         let (dx, dz) = (self.deck[0] - self.at[0], self.deck[2] - self.at[2]);
         let coming = (dx.hypot(dz) - self.slowing_distance()).max(0.0) / *FRIGATE_SPEED;
-        let down = (self.at[1] - self.deck[1]).max(0.0) / CLIMB_SPEED;
+        let down = (self.at[1] - self.deck[1]).max(0.0) / *FRIGATE_SPEED;
         coming + FRIGATE_SLOWING_SECONDS + down + FRIGATE_LANDING_SECONDS
     }
 
@@ -10514,7 +10619,7 @@ impl Frigate {
             }
             Flight::Descending => {
                 self.head_for(self.deck_heading, dt);
-                self.at[1] = (self.at[1] - CLIMB_SPEED * dt).max(self.deck[1]);
+                self.at[1] = (self.at[1] - *FRIGATE_SPEED * dt).max(self.deck[1]);
                 if self.at[1] <= self.deck[1] {
                     self.heading = self.deck_heading;
                     next(self, Flight::Landing);
@@ -10539,8 +10644,8 @@ impl Frigate {
             Flight::Climbing => {
                 let (dx, dz) = (self.away.0 - self.at[0], self.away.1 - self.at[2]);
                 self.head_for(dz.atan2(dx), dt);
-                self.at[1] = (self.at[1] + CLIMB_SPEED * dt).min(*FRIGATE_ALTITUDE);
-                if self.at[1] >= *FRIGATE_ALTITUDE {
+                self.at[1] = (self.at[1] + *FRIGATE_SPEED * dt).min(FLIES_AT);
+                if self.at[1] >= FLIES_AT {
                     next(self, Flight::Speeding);
                 }
             }
@@ -11284,7 +11389,7 @@ crate::save::saved! {
     enum Sortie { Loop { leg, left, way }, Place { place, there, spent, way } }
     enum Target { Unit(a), Forced(a), Place(a, b), Rescue(a), RunOver(a) }
     enum Wound { Shot, BlownUp, Burnt, Gassed, RunOver, Eaten }
-    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, tube_pitch, making, queue, gathering, stride, bank, circling, sortie, rising, lean, wound, slowed, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, fired, hidden, seen, made_stealthy, promoted, suppressed, ordered, attacked_by, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, looks, mending, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
+    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, tube_pitch, making, queue, gathering, stride, bank, circling, sortie, rising, lean, wound, slowed, alerted, carrying, grip, unloading, blocked_for, best_remaining, way, rockets_fired, pad, fired, hidden, seen, made_stealthy, promoted, suppressed, ordered, attacked_by, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, looks, mending, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
     struct Passenger { role, id, health, experience, house }
     enum Lift { Fetch { harvester, to }, Deliver { then_leaves }, Leave }
     enum Harvest { Idle, Seeking, Collecting, Returning, ToPad(a), Turning(a), Backing(a), Dumping(a) }
@@ -11294,7 +11399,7 @@ crate::save::saved! {
     struct Stall { at, wait, looks, got_nearer, rethink }
     struct Pad { id, x, z, deck }
     struct Way { through, to, aside }
-    struct Carried { carrier, vehicle, height }
+    struct Carried { carrier, vehicle }
     struct Crate { x, z, kind, gift, left }
     enum Gift { Money(a), Unit(a, b), AnyUnit, Stealth, Bomb, Sight, Promotion }
     enum CrateKind { Plain, Money, Sardaukar, EliteSardaukar, Contaminator, Infiltrator, Leech }
@@ -11872,11 +11977,7 @@ mod tests {
             .filter(|u| u.kind == UnitKind::Aircraft)
             .collect();
         assert!(!planes.is_empty());
-        assert!(
-            planes
-                .iter()
-                .all(|u| u.altitude == CRUISE_ALTITUDE && !u.heavy)
-        );
+        assert!(planes.iter().all(|u| u.altitude == FLIES_AT && !u.heavy));
         assert!(
             planes
                 .iter()
@@ -12285,7 +12386,7 @@ mod tests {
     fn the_platform_and_the_drone_stay_in_the_air() {
         for role in [Role::HkAdp, Role::AtAdp] {
             assert_eq!(role.kind(), UnitKind::Aircraft);
-            assert_eq!(produced(role).altitude, CRUISE_ALTITUDE);
+            assert_eq!(produced(role).altitude, FLIES_AT);
         }
     }
 
@@ -12924,7 +13025,7 @@ mod tests {
             assert!(off < circle * 0.05, "{off} off the circle");
             turned -= turn_between(before.heading, units[0].heading);
         }
-        assert_eq!(units[0].altitude, CRUISE_ALTITUDE, "it cannot land");
+        assert!(units[0].is_up(), "it cannot land");
     }
 
     #[test]
@@ -12977,9 +13078,9 @@ mod tests {
             let apart = (units[0].x - units[1].x).hypot(units[0].altitude - units[1].altitude);
             assert!(apart >= units[0].radius() * 2.0 - 0.01, "{apart}");
         }
-        assert!(highest > CRUISE_ALTITUDE + units[0].radius());
+        assert!(highest > FLIES_AT + units[0].radius());
         assert_eq!([units[0].x, units[1].x], [east, west]);
-        assert!(units.iter().all(|unit| unit.altitude == CRUISE_ALTITUDE));
+        assert!(units.iter().all(|unit| unit.altitude == FLIES_AT));
     }
 
     #[test]
@@ -13100,14 +13201,14 @@ mod tests {
         assert!(units[0].altitude > 0.0);
         assert!(!units[0].can_be_repaired());
         assert_eq!((units[0].x, units[0].heading), (MAP_MIDDLE_X, heading));
-        while units[0].altitude < CRUISE_ALTITUDE {
+        while !units[0].is_up() {
             assert_eq!(units[0].x, MAP_MIDDLE_X, "not off yet");
             advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
         }
         // Then it turns to where it goes, off as soon as that is within a quarter turn.
         advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
         assert_ne!(units[0].heading, heading);
-        assert_eq!(units[0].altitude, CRUISE_ALTITUDE);
+        assert!(units[0].is_up());
         // Then there, and down.
         for _ in 0..200 {
             advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
@@ -13131,7 +13232,7 @@ mod tests {
         for _ in 0..60 {
             advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.05);
         }
-        assert_eq!(units[0].altitude, CRUISE_ALTITUDE, "the target is in reach");
+        assert!(units[0].is_up(), "the target is in reach");
         assert!(units[0].reaches(&units[1]), "from its place about it");
         assert!(units[0].can_launch());
         units[1].alive = false;
@@ -13154,7 +13255,7 @@ mod tests {
         for _ in 0..60 {
             advance(&mut units, terrain, &Relations::of_teams(&teams), 0.05);
         }
-        assert_eq!(units[0].altitude, CRUISE_ALTITUDE, "up to fight");
+        assert!(units[0].is_up(), "up to fight");
         assert!(units[0].can_launch());
         assert_eq!(units[0].target, None, "by itself, with no order");
         assert_eq!(units[0].x, MAP_MIDDLE_X, "and it stays where it is");
@@ -13212,7 +13313,7 @@ mod tests {
         for _ in 0..60 {
             advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.05);
         }
-        assert_eq!(units[0].altitude, CRUISE_ALTITUDE);
+        assert!(units[0].is_up());
         assert!(units[0].reaches(&units[1]));
     }
 
@@ -13226,11 +13327,8 @@ mod tests {
         };
         let reach = soldier.range();
         let reaches = |role, away, altitude| soldier.reaches(&at(role, (away, 0.0), altitude));
-        assert!(
-            reaches(Role::AtOrni, reach + 31.0, CRUISE_ALTITUDE),
-            "2 wide"
-        );
-        assert!(!reaches(Role::AtOrni, reach + 33.0, CRUISE_ALTITUDE));
+        assert!(reaches(Role::AtOrni, reach + 31.0, FLIES_AT), "2 wide");
+        assert!(!reaches(Role::AtOrni, reach + 33.0, FLIES_AT));
         assert!(!reaches(Role::AtOrni, reach + 33.0, 0.0));
         assert!(reaches(Role::AtInfantry, reach + 15.0, 0.0), "1 wide");
         assert!(!reaches(Role::AtInfantry, reach + 17.0, 0.0));
@@ -13248,7 +13346,7 @@ mod tests {
     fn attacker(role: Role, away: f32) -> [Unit; 2] {
         let mut machine = ornithopter_at(MAP_MIDDLE_X, MAP_MIDDLE_Z);
         (machine.role, machine.weapon) = (role, produced(role).weapon);
-        (machine.id, machine.altitude, machine.heading) = (1, CRUISE_ALTITUDE, 0.0);
+        (machine.id, machine.altitude, machine.heading) = (1, FLIES_AT, 0.0);
         let mut enemy = enemy_at(MAP_MIDDLE_X + away, MAP_MIDDLE_Z, UnitKind::Vehicle);
         (enemy.id, enemy.health, enemy.weapon) = (9, 1e7, WeaponKind::Unarmed);
         machine.target = Some(Target::Unit(9));
@@ -13400,7 +13498,7 @@ mod tests {
         let flier = |id: u32, x: f32, heading: f32, to: f32| {
             let mut carryall = Unit::for_test(x, 2715.0, UnitKind::Aircraft);
             (carryall.id, carryall.role, carryall.heading) = (id, Role::Carryall, heading);
-            carryall.altitude = CRUISE_ALTITUDE;
+            carryall.altitude = FLIES_AT;
             carryall.destination = (to, 2715.0);
             carryall
         };
@@ -13422,7 +13520,7 @@ mod tests {
     }
 
     #[test]
-    fn a_carryall_takes_hold_of_an_enemy_vehicle_and_fights_it_up_in_the_air() {
+    fn a_carryall_takes_hold_of_an_enemy_vehicle_and_goes_up_with_it_once_it_has_fought_it() {
         let terrain = open_map();
         let units = theft_scene();
         assert_eq!(units[0].target, Some(Target::Unit(units[1].id)));
@@ -13430,35 +13528,87 @@ mod tests {
         assert!(units[0].carrying);
         let spot = (units[1].x, units[1].z);
         run_theft(&mut units, &terrain, *STRUGGLE_SECONDS - 0.5);
-        assert!(units[1].altitude > 0.0, "up it goes as they fight");
+        assert_eq!(units[1].altitude, 0.0, "down there as they fight");
         assert!(units[1].theft.is_some_and(|theft| theft.struggle > 0.0));
         assert_eq!((units[1].x, units[1].z), spot, "going nowhere meanwhile");
         run_theft(&mut units, &terrain, 2.0);
+        assert!(units[1].altitude > 0.0, "and then up");
         assert!(units[1].alive);
         assert_eq!(units[1].owner, 1, "it is still the enemy's");
     }
 
     #[test]
-    fn what_a_carryall_carries_hangs_with_its_top_under_it_however_tall_it_is() {
-        for role in [
-            Role::HkDevastator,
-            Role::Harvester,
-            Role::Mcv,
-            Role::AtTrike,
-        ] {
+    fn a_carryall_comes_down_on_what_it_takes_and_holds_it_right_under_it_all_the_way() {
+        for role in [Role::HkDevastator, Role::AtTrike] {
             let (mut units, mut carried) = carry_scene();
-            (units[1].role, units[1].house) = (role, Faction::Harkonnen);
-            units[0].altitude = CRUISE_ALTITUDE;
+            units[1].role = role;
             (units[1].x, units[1].z) = (units[0].x, units[0].z);
             units[0].target = Some(Target::Unit(units[1].id));
-            run_carry(&mut units, &mut carried, 3.0);
-            let [load] = carried[..] else {
-                panic!("{role:?} was not picked up");
-            };
-            let [_, height, _] = role.original_size(Faction::Harkonnen);
-            assert!(load.height > 0.0);
-            assert!(load.height + height < CRUISE_ALTITUDE, "{role:?}: {load:?}");
+            let low = units[0].down_on(&units[1]);
+            assert_eq!(low, 8.0 + units[1].roof());
+            let step = 1.0 / UPDATES_PER_SECOND;
+            let mut lowest = f32::INFINITY;
+            let (mut coming_down, mut taking_hold) = (0, 0);
+            while !units[0].carrying || units[0].altitude < FLIES_AT {
+                advance(&mut units, &open_map(), &Relations::of_teams(&[0]), step);
+                carry(
+                    &mut units,
+                    &mut carried,
+                    &open_map(),
+                    &Relations::of_teams(&[0]),
+                    step,
+                );
+                lowest = lowest.min(units[0].altitude);
+                coming_down += i32::from(!units[0].carrying);
+                taking_hold += i32::from(units[0].carrying && units[0].altitude == low);
+                if let [load] = carried[..] {
+                    let top = load.vehicle.y + load.vehicle.roof() + 8.0;
+                    assert!((top - units[0].altitude).abs() < 0.01, "{role:?}");
+                }
+                assert!(coming_down + taking_hold < 100);
+            }
+            assert_eq!(lowest, low);
+            let updates = ((FLIES_AT - low) / (units[0].speed() * step)).ceil() as i32;
+            assert!(
+                (updates - 1..=updates).contains(&coming_down),
+                "{coming_down}"
+            );
+            assert!((8..=10).contains(&taking_hold), "{taking_hold}");
         }
+    }
+
+    #[test]
+    fn aircraft_keep_their_height_whatever_the_ground_does_below() {
+        let terrain = Terrain::open().with_rise_east(1.0);
+        let mut plane = unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Aircraft);
+        plane.role = Role::AdvCarryall;
+        plane.y = terrain.height_at(plane.x, plane.z);
+        plane.altitude = plane.cruising_altitude();
+        plane.destination = (MAP_MIDDLE_X + 600.0, 2715.0);
+        let ground = plane.y;
+        let mut units = [plane];
+        for _ in 0..60 {
+            advance(&mut units, &terrain, &Relations::of_teams(&[0]), 0.04);
+            assert!((units[0].y + units[0].altitude - FLIES_AT).abs() < 0.01);
+        }
+        assert!(units[0].y > ground + 15.0, "over higher ground");
+    }
+
+    #[test]
+    fn whoever_jumps_from_an_eye_goes_up_first_and_then_comes_down_by_parachute() {
+        let mut jumper = Unit::for_test(MAP_MIDDLE_X, MAP_MIDDLE_Z, UnitKind::Infantry);
+        (jumper.altitude, jumper.rising) = (FLIES_AT, JUMP_SECONDS);
+        let mut units = [jumper];
+        let step = 1.0 / UPDATES_PER_SECOND;
+        let mut heights = Vec::new();
+        while units[0].altitude > 0.0 {
+            advance(&mut units, &open_map(), &Relations::of_teams(&[0]), step);
+            heights.push(units[0].altitude);
+            assert!(heights.len() < 400);
+        }
+        let highest = heights.iter().copied().fold(0.0, f32::max);
+        assert!((205.0..=215.0).contains(&(highest - FLIES_AT)), "{highest}");
+        assert!((heights[40] - heights[41] - 5.0).abs() < 0.01);
     }
 
     #[test]
@@ -13606,7 +13756,7 @@ mod tests {
         assert_eq!(units[0].weapon, Role::AdvCarryall.weapon());
         order_attack(&mut units, 1, &Relations::of_teams(&[0]));
         assert_eq!(units[0].target, Some(Target::Unit(2)));
-        run_carry(&mut units, &mut carried, 2.0);
+        run_carry(&mut units, &mut carried, 3.5);
         assert_eq!(units.len(), 1, "out of the battle");
         assert_eq!(carried.len(), 1);
         assert!(units[0].carrying && units[0].target.is_none());
@@ -14784,7 +14934,6 @@ mod tests {
         eye.role = Role::OrEits;
         eye.house = Faction::Ordos;
         eye.selected = true;
-        eye.altitude = 181.0;
         let mut units = vec![eye];
         toggle_deploy(&mut units, open_ground());
         let mut next_id = 10;
@@ -14799,9 +14948,9 @@ mod tests {
         assert!(jumper.selected && jumper.is_parachuting());
         units[1].destination = (MAP_MIDDLE_X + 226.3, 2715.0);
         advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 1.0);
-        assert!(units[1].altitude > 0.0 && units[1].altitude < 181.0);
+        assert!(units[1].altitude > FLIES_AT, "it jumps up first");
         assert_eq!(units[1].x, MAP_MIDDLE_X, "it cannot go anywhere yet");
-        for _ in 0..40 {
+        for _ in 0..70 {
             advance(&mut units, open_ground(), &Relations::of_teams(&[0]), 0.1);
         }
         assert!(!units[1].is_parachuting());
@@ -15375,7 +15524,7 @@ mod tests {
         machine.role = role;
         machine.weapon = role.weapon();
         machine.id = 1;
-        machine.altitude = CRUISE_ALTITUDE;
+        machine.altitude = FLIES_AT;
         machine.rockets_fired = role.rocket_load().unwrap();
         let mut pad = unit_at(MAP_MIDDLE_X + 362.0, 2263.0, UnitKind::Building);
         pad.role = Role::Helipad;
@@ -17244,7 +17393,7 @@ mod tests {
         let mut carryall = unit_at(x, z, UnitKind::Aircraft);
         carryall.role = Role::Carryall;
         carryall.weapon = WeaponKind::Unarmed;
-        carryall.altitude = CRUISE_ALTITUDE;
+        carryall.altitude = FLIES_AT;
         carryall.id = id;
         carryall
     }
@@ -17946,7 +18095,7 @@ mod tests {
         let cargo = vec![Role::AtTrike, Role::AtMongoose];
         let mut frigate = Frigate::bound_for(&starport, cargo, terrain);
         assert!(frigate.at[2] < 0.0, "off the map's near edge, the nearest");
-        assert_eq!(frigate.at[1], *FRIGATE_ALTITUDE);
+        assert_eq!(frigate.at[1], FLIES_AT);
         let mut seconds = 0.0;
         let dt = 0.04;
         while frigate.flight != Flight::Down {

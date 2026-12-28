@@ -659,9 +659,24 @@ up to 10 times that, and back once it is less than 0.1 off their nose (`0x041810
 an ornithopter 0.1. One that circles makes for a point to its inner side, only so that it leans
 in. The air drones (`unitADF.cpp`) do not lean.
 
-Ours does the same (`fly_on`, `circle` and `make_room_in_the_air` in `src/units.rs`). What still
-differs is the height all this is at: the original's is 450 over the map's level, wherever the
-ground is, ours `CRUISE_ALTITUDE` over the ground below.
+Whatever flies does so 450 over the map's level (`0x1c4e44`), wherever the ground is. It goes up to
+that (state `0x1c`, `0x0439cc`) and comes down by its `Speed` each update, going nowhere meanwhile,
+and rests its `HeightOffset` over the ground. The starport's frigate does the same (`0x169301`).
+
+A carryall right over what it takes (state `0x17`, `0x04367b`) turns to its heading and comes down
+until it is its own `HeightOffset` and the other's `RoofHeight` over the ground. If that is still
+right under it, it takes hold, for as long as its `Pickup` run plays, 8 frames, and for an enemy's
+the `AdvCarryallPickupEnemyDelay` more (`0x042d87`), and goes up with it. The other is held just as
+far below it all the way (`0x041a0c`): there are no cables. Where it is to leave it, it comes down
+(`0x043b1b`), plays `Pickup` again, lets go (`0x042df5`) and goes up.
+
+A saboteur leaving an Eye in the Sky goes up by 20 in the first update, by one less in each of the
+24 after it (`0x171281`), and then comes down by 5 an update (`0x171318`).
+
+Ours does the same (`fly_on`, `circle`, `make_room_in_the_air`, `climb` and `carry` in
+`src/units.rs`). What differs: some maps have mountains higher than 450, which ours go over and the
+original's go through; what sits on pads goes up and down past others without making room; and ours
+is let go of only where a machine can stand.
 
 ## The list of a loading battle
 

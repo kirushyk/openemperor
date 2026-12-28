@@ -12,6 +12,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, PI, SQRT_2, TAU};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 
 /// About how tall a unit stands, in world units.
@@ -2940,6 +2941,8 @@ pub struct Unit {
     /// moves, until it is seen (0x55f150).
     hidden: bool,
     seen: f32,
+    /// Whether it found the means to go invisible in a crate.
+    pub made_stealthy: bool,
     /// Seconds more a soldier keeps down under fire, and since he was last told to go
     /// somewhere.
     pub suppressed: f32,
@@ -4063,10 +4066,11 @@ impl Unit {
     }
 
     /// Whether it can go invisible: a scout, an Atreides APC, and what its levels make
-    /// stealthy, as a sniper with all three medals.
+    /// stealthy, as a sniper with all three medals; and whoever found it in a crate.
     pub fn can_cloak(&self) -> bool {
         let figures = self.figures();
-        figures.stealthed
+        self.made_stealthy
+            || figures.stealthed
             || figures.stealthed_when_still
             || self.levels().iter().any(|level| level.stealthed)
     }
@@ -4477,6 +4481,7 @@ impl Unit {
             fired: f32::INFINITY,
             hidden: true,
             seen: 0.0,
+            made_stealthy: false,
             suppressed: 0.0,
             ordered: f32::INFINITY,
             attacked_by: None,
@@ -4748,6 +4753,7 @@ fn place_unit(
         fired: f32::INFINITY,
         hidden: true,
         seen: 0.0,
+        made_stealthy: false,
         suppressed: 0.0,
         ordered: f32::INFINITY,
         attacked_by: None,
@@ -9261,21 +9267,71 @@ pub struct Crate {
     pub left: f32,
 }
 
-/// What a crate holds: credits, or a unit that steps out of it for whoever opened it.
+/// What a crate holds for whoever opens it, as GAME.EXE has it (0x49f110).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gift {
     Money(i32),
-    Unit(Role),
+    /// A unit that steps out of it, of its own house, or with none of the great ones, its
+    /// opener's.
+    Unit(Role, Option<Faction>),
+    /// One of the units the rules give a `CrateGift`, by chance.
+    AnyUnit,
+    /// Its opener can go invisible from then on.
+    Stealth,
+    /// Nothing: the rules' `[Crate]` has the bomb it held, its `Resource`, taken out.
+    Bomb,
+    /// The whole map seen.
+    Sight,
+    /// Its opener raised a level, or money for one with no level above.
+    Promotion,
+}
+
+impl Gift {
+    /// The unit the rules call by this name.
+    pub fn unit(name: &str) -> Option<Self> {
+        let (role, _) = Role::named(name)?;
+        Some(Gift::Unit(role, great_house(section_named(name))))
+    }
+
+    /// One of the six kinds of gift, each as likely (0x49ee0d).
+    pub fn by_chance(random: &mut u32) -> Self {
+        const KINDS: [Gift; 6] = [
+            Gift::Money(CRATE_MONEY),
+            Gift::Stealth,
+            Gift::AnyUnit,
+            Gift::Bomb,
+            Gift::Sight,
+            Gift::Promotion,
+        ];
+        KINDS[crate::battlefield::xorshift(random) as usize % KINDS.len()]
+    }
+
+    /// One of the units the rules give a `CrateGift`, each as likely (0x49f283).
+    pub fn unit_by_chance(random: &mut u32) -> Option<Self> {
+        static UNITS: LazyLock<Vec<Gift>> = LazyLock::new(|| {
+            rules()
+                .list("UnitTypes")
+                .filter(|name| section_named(name).is("CrateGift"))
+                .filter_map(Gift::unit)
+                .collect()
+        });
+        let at = crate::battlefield::xorshift(random) as usize;
+        UNITS.get(at % UNITS.len().max(1)).copied()
+    }
 }
 
 /// The kinds of crate the original's rules have, each looking as it does and holding its own
-/// gift. A leech's and a NIAB tank's are left out, having no units of ours to hold.
+/// gift. A NIAB tank's is left out, no map having one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CrateKind {
+    /// The rules' own `[Crate]`, holding whatever it is put down with.
+    Plain,
     /// A bunch of boxes of credits.
     Money,
     /// An Imperial sarcophagus with a Sardaukar in it.
     Sardaukar,
+    /// The same with one of the elite in it.
+    EliteSardaukar,
     /// A Tleilaxu egg with a contaminator in it.
     Contaminator,
     /// An Ixian pod with an infiltrator in it.
@@ -9284,14 +9340,17 @@ pub enum CrateKind {
     Leech,
 }
 
+/// What a crate of money holds whose kind has no `CrateGiftObject`, as `[Crate]` has none
+/// (0x49f445).
+pub const CRATE_MONEY: i32 = 1000;
+
 impl CrateKind {
     /// Each kind with the rules' names for crates of it.
-    const NAMED: [(CrateKind, &'static [&'static str]); 5] = [
+    const NAMED: [(CrateKind, &'static [&'static str]); 7] = [
+        (CrateKind::Plain, &["Crate"]),
         (CrateKind::Money, &["MoneyCrate"]),
-        (
-            CrateKind::Sardaukar,
-            &["SardaukarCrate", "ADVSardaukarCrate"],
-        ),
+        (CrateKind::Sardaukar, &["SardaukarCrate"]),
+        (CrateKind::EliteSardaukar, &["ADVSardaukarCrate"]),
         (CrateKind::Contaminator, &["ContaminatorCrate"]),
         // The rules hand a projector's crate an infiltrator too.
         (
@@ -9309,54 +9368,104 @@ impl CrateKind {
             .map(|(kind, _)| kind)
     }
 
+    /// What the rules call it, the first of its names.
+    pub fn name(self) -> &'static str {
+        Self::NAMED
+            .into_iter()
+            .find(|&(kind, _)| kind == self)
+            .map_or("", |(_, names)| names[0])
+    }
+
     /// What one of the map's own holds, as the rules' `CrateGiftObject` says: a unit, or so many
-    /// credits, as a money crate's `CASH2000`.
-    pub fn gift(self) -> Gift {
-        let crates = Self::NAMED.into_iter().filter(|&(kind, _)| kind == self);
-        let gift = crates
-            .flat_map(|(_, names)| names)
-            .find_map(|name| section_named(name).text("CrateGiftObject"))
-            .and_then(|gift| gift.split_whitespace().next())
-            .unwrap_or_default();
+    /// credits, as a money crate's `CASH2000`. None for a plain one, which holds anything.
+    pub fn gift(self) -> Option<Gift> {
+        let gift = section_named(self.name()).text("CrateGiftObject")?;
+        let gift = gift.split_whitespace().next()?;
         match gift.strip_prefix("CASH") {
-            Some(credits) => Gift::Money(credits.parse().unwrap_or(0)),
-            None => Role::named(gift).map_or(Gift::Money(0), |(role, _)| Gift::Unit(role)),
+            Some(credits) => Some(Gift::Money(credits.parse().ok()?)),
+            None => Gift::unit(gift),
         }
     }
 }
 
-/// How near a unit on the ground has to come to a crate to pick it up.
-const CRATE_REACH: f32 = 36.2;
+/// How much less than its `Size` across a crate is, and a unit, when it comes to the squares
+/// they are on, in world units (0x595670, 0x55cda0).
+const CRATE_LESS: f32 = 0.2;
+const UNIT_LESS: f32 = 0.2 * CELL_SIDE;
 
-/// Opens the crates that a unit on the ground has reached, paying each one's money to that
-/// unit's owner, and takes away those left lying too long. Returns the crates opened and by
-/// whose unit, in turn, for what else is in them to be let out.
-pub fn open_crates(
-    units: &[Unit],
-    crates: &mut Vec<Crate>,
-    money: &mut [i32],
-    dt: f32,
-) -> Vec<(usize, Crate)> {
+/// The squares something this far across is on, from the first to the last along x and z.
+fn squares_on((x, z): (f32, f32), across: f32) -> [RangeInclusive<i32>; 2] {
+    [x, z].map(|at| {
+        let square = |at: f32| (at / CELL_SIDE).floor() as i32;
+        square(at - across / 2.0)..=square(at + across / 2.0)
+    })
+}
+
+impl Crate {
+    /// One put down here, to lie its kind's `Lifespan`, or with none until found.
+    pub fn new(kind: CrateKind, (x, z): (f32, f32), gift: Gift) -> Self {
+        let lifespan = section_named(kind.name()).number("Lifespan");
+        Crate {
+            x,
+            z,
+            kind,
+            gift,
+            left: lifespan.map_or(f32::INFINITY, |updates| updates / UPDATES_PER_SECOND),
+        }
+    }
+
+    /// One of a map's own, holding what the rules give its kind, or anything.
+    pub fn holding_its_own(kind: CrateKind, at: (f32, f32), random: &mut u32) -> Self {
+        let gift = kind.gift().unwrap_or_else(|| Gift::by_chance(random));
+        Self::new(kind, at, gift)
+    }
+
+    fn squares(&self) -> [RangeInclusive<i32>; 2] {
+        let size = section_named(self.kind.name())
+            .number("Size")
+            .unwrap_or(1.0);
+        squares_on((self.x, self.z), size * (CELL_SIDE - CRATE_LESS))
+    }
+
+    /// Whether it may be scattered where it is: on sand or rock, with nobody there (0x596c40).
+    pub fn has_room(&self, units: &[Unit], terrain: &Terrain) -> bool {
+        let [columns, rows] = self.squares();
+        columns.into_iter().all(|u| {
+            rows.clone().all(|v| {
+                let (x, z) = grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
+                matches!(terrain.ground_at(x, z), Ground::Sand | Ground::Rock)
+                    && is_unoccupied(units, (u, v))
+            })
+        })
+    }
+
+    /// Whether this unit opens it: on the ground, on any of its squares.
+    fn is_reached_by(&self, unit: &Unit) -> bool {
+        let meet = |a: &RangeInclusive<i32>, b: &RangeInclusive<i32>| {
+            a.start() <= b.end() && b.start() <= a.end()
+        };
+        let across = unit.figures().size.unwrap_or(1.0) * CELL_SIDE - UNIT_LESS;
+        let theirs = squares_on((unit.x, unit.z), across);
+        unit.alive
+            && matches!(unit.kind, UnitKind::Infantry | UnitKind::Vehicle)
+            && unit.theft.is_none()
+            && self.squares().iter().zip(&theirs).all(|(a, b)| meet(a, b))
+    }
+}
+
+/// Opens the crates that a unit on the ground has reached, and takes away those left lying too
+/// long. Returns the crates opened, each with its opener's place among the units, for what is
+/// in them to be given.
+pub fn open_crates(units: &[Unit], crates: &mut Vec<Crate>, dt: f32) -> Vec<(usize, Crate)> {
     let mut opened = Vec::new();
     crates.retain_mut(|found| {
         found.left -= dt;
         if found.left <= 0.0 {
             return false;
         }
-        let finder = units.iter().find(|u| {
-            u.alive
-                && matches!(u.kind, UnitKind::Infantry | UnitKind::Vehicle)
-                && u.theft.is_none()
-                && (u.x - found.x).hypot(u.z - found.z) <= CRATE_REACH + u.radius()
-        });
-        let Some(finder) = finder else {
-            return true;
-        };
-        if let (Gift::Money(credits), Some(money)) = (found.gift, money.get_mut(finder.owner)) {
-            *money += credits;
-        }
-        opened.push((finder.owner, *found));
-        false
+        let finder = units.iter().position(|unit| found.is_reached_by(unit));
+        opened.extend(finder.map(|finder| (finder, *found)));
+        finder.is_none()
     });
     opened
 }
@@ -9753,7 +9862,7 @@ fn hide_and_show(units: &mut [Unit], teams: &Relations, dt: f32) {
             unit.show_itself();
         } else if bumped || hurt || unit.deployed {
             unit.hidden = false;
-        } else if unit.role.stealthed_when_still() && unit.is_moving() {
+        } else if unit.role.stealthed_when_still() && !unit.made_stealthy && unit.is_moving() {
             unit.seen = (unit.seen + dt).min(*STEALTH_DELAY);
             if unit.seen >= *STEALTH_DELAY {
                 unit.hidden = false;
@@ -10281,7 +10390,7 @@ static SURFACE_WORM_HUNTS: LazyLock<f32> =
     LazyLock::new(|| 4.0 * figure("SurfaceWorm", "ViewRange") * CELL_SIDE);
 /// How far ahead a surface worm drawn one way looks for sand to go to: from 4 squares up to
 /// 15, the first it can be on (0x451a00).
-const WORM_STEPS: std::ops::RangeInclusive<u8> = 4..=15;
+const WORM_STEPS: RangeInclusive<u8> = 4..=15;
 /// How many squares across the worms that come up from below are: `[BigWorm]`, and
 /// `[SmallWorm]` where the big one has no room. Only the big one has an `ExplosionType`, its
 /// `WormSign3`; the original calls up no small one by itself, and one a script calls up
@@ -10916,7 +11025,7 @@ crate::save::saved! {
     struct Circling { about, turn_out }
     enum Target { Unit(a), Forced(a), Place(a, b), Rescue(a), RunOver(a) }
     enum Wound { Shot, BlownUp, Burnt, Gassed, RunOver, Eaten }
-    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, tube_pitch, making, queue, gathering, stride, bank, circling, rising, lean, wound, slowed, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, fired, hidden, seen, suppressed, ordered, attacked_by, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, looks, mending, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
+    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, tube_pitch, making, queue, gathering, stride, bank, circling, rising, lean, wound, slowed, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, fired, hidden, seen, made_stealthy, suppressed, ordered, attacked_by, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, looks, mending, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
     struct Passenger { role, id, health, experience, house }
     enum Lift { Fetch { harvester, to }, Deliver { then_leaves }, Leave }
     enum Harvest { Idle, Seeking, Collecting, Returning, ToPad(a), Turning(a), Backing(a), Dumping(a) }
@@ -10928,8 +11037,8 @@ crate::save::saved! {
     struct Way { through, to, aside }
     struct Carried { carrier, vehicle, height }
     struct Crate { x, z, kind, gift, left }
-    enum Gift { Money(a), Unit(a) }
-    enum CrateKind { Money, Sardaukar, Contaminator, Infiltrator, Leech }
+    enum Gift { Money(a), Unit(a, b), AnyUnit, Stealth, Bomb, Sight, Promotion }
+    enum CrateKind { Plain, Money, Sardaukar, EliteSardaukar, Contaminator, Infiltrator, Leech }
     enum Flight { Coming, Slowing, Descending, Landing, Down, TakingOff, Climbing, Speeding, Leaving }
     struct Frigate { at, heading, flight, stage, cargo, starport, owner, color, deck, deck_heading, away, slowing_from, release_in }
     enum WormDoing { Surfacing, Roaming, Biting, Sinking }
@@ -14268,6 +14377,49 @@ mod tests {
     }
 
     #[test]
+    fn a_crates_chances_are_six_and_its_units_those_the_rules_say() {
+        let mut random = 7;
+        let mut seen: Vec<Gift> = Vec::new();
+        let mut kinds = Vec::new();
+        for _ in 0..2000 {
+            let gift = Gift::by_chance(&mut random);
+            if !seen.contains(&gift) {
+                seen.push(gift);
+            }
+            let Some(Gift::Unit(role, house)) = Gift::unit_by_chance(&mut random) else {
+                panic!("the rules give some");
+            };
+            if !kinds.contains(&(role, house)) {
+                kinds.push((role, house));
+            }
+        }
+        assert_eq!(seen.len(), 6);
+        assert!(kinds.contains(&(Role::HkDevastator, Some(Faction::Harkonnen))));
+        assert!(kinds.contains(&(Role::Mcv, None)));
+        assert!(!kinds.iter().any(|(role, _)| *role == Role::HkFlameTurret));
+    }
+
+    #[test]
+    fn a_unit_opens_a_crate_from_any_square_it_shares_with_it() {
+        let middle = grid_to_world(20.5, 20.5);
+        let crates = vec![Crate::new(CrateKind::Plain, middle, Gift::Stealth)];
+        let opens = |squares: f32| {
+            let mut soldier = unit_at(middle.0, middle.1, UnitKind::Infantry);
+            soldier.x += squares * CELL_SIDE;
+            !open_crates(&[soldier], &mut crates.clone(), 0.04).is_empty()
+        };
+        assert!(opens(0.0) && opens(1.0), "it is three squares across");
+        assert!(!opens(3.0));
+        let mut flying = unit_at(middle.0, middle.1, UnitKind::Aircraft);
+        flying.altitude = 50.0;
+        assert!(open_crates(&[flying], &mut crates.clone(), 0.04).is_empty());
+        assert!(open_crates(&[], &mut crates.clone(), 0.04).is_empty());
+        let mut left = crates;
+        open_crates(&[], &mut left, 400.0);
+        assert!(left.is_empty(), "gone after its Lifespan");
+    }
+
+    #[test]
     fn a_deployed_eye_in_the_sky_is_gone_and_its_soldier_comes_down_by_parachute() {
         let mut eye = Unit::for_test(MAP_MIDDLE_X, 2715.0, UnitKind::Aircraft);
         eye.role = Role::OrEits;
@@ -17019,55 +17171,25 @@ mod tests {
 
     #[test]
     fn the_rules_crates_hold_their_gifts() {
-        let gift = |name: &str| CrateKind::named(name).map(CrateKind::gift);
+        let gift = |name: &str| CrateKind::named(name).and_then(CrateKind::gift);
         assert_eq!(gift("MoneyCrate"), Some(Gift::Money(2000)));
-        assert_eq!(gift("SardaukarCrate"), Some(Gift::Unit(Role::ImSardaukar)));
+        assert_eq!(
+            gift("SardaukarCrate"),
+            Some(Gift::Unit(Role::ImSardaukar, None))
+        );
         assert_eq!(
             gift("ADVSardaukarCrate"),
-            Some(Gift::Unit(Role::ImSardaukar))
+            Some(Gift::Unit(Role::ImAdvSardaukar, None))
         );
         assert_eq!(
             gift("ContaminatorCrate"),
-            Some(Gift::Unit(Role::TlContaminator))
+            Some(Gift::Unit(Role::TlContaminator, None))
         );
         assert_eq!(
             gift("ProjectorCrate"),
-            Some(Gift::Unit(Role::IxInfiltrator))
+            Some(Gift::Unit(Role::IxInfiltrator, None))
         );
-        assert_eq!(gift("LeechCrate"), Some(Gift::Unit(Role::TlLeech)));
-    }
-
-    #[test]
-    fn a_crate_pays_whoever_reaches_it_on_the_ground() {
-        let mut crates = vec![Crate {
-            x: MAP_MIDDLE_X,
-            z: 2715.0,
-            kind: CrateKind::Money,
-            gift: Gift::Money(500),
-            left: 10.0,
-        }];
-        let mut money = [0, 0];
-        let mut flier = carryall_at(MAP_MIDDLE_X, 2715.0, 0);
-        flier.owner = 1;
-        let far = unit_at(MAP_MIDDLE_X + 226.3, 2715.0, UnitKind::Infantry);
-        assert!(open_crates(&[flier, far], &mut crates, &mut money, 1.0).is_empty());
-        let near = unit_at(MAP_MIDDLE_X + 13.58, 2715.0, UnitKind::Vehicle);
-        let opened = open_crates(&[near], &mut crates, &mut money, 1.0);
-        assert_eq!(opened.len(), 1);
-        assert_eq!((opened[0].0, opened[0].1.gift), (0, Gift::Money(500)));
-        assert_eq!((money, crates.len()), ([500, 0], 0));
-
-        let mut crates = vec![Crate {
-            x: MAP_MIDDLE_X,
-            z: 2715.0,
-            kind: CrateKind::Money,
-            gift: Gift::Money(500),
-            left: 10.0,
-        }];
-        assert!(open_crates(&[far], &mut crates, &mut money, 9.0).is_empty());
-        assert_eq!(crates.len(), 1);
-        assert!(open_crates(&[far], &mut crates, &mut money, 1.5).is_empty());
-        assert!(crates.is_empty(), "left too long, it is gone");
+        assert_eq!(gift("LeechCrate"), Some(Gift::Unit(Role::TlLeech, None)));
     }
 
     #[test]

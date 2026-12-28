@@ -25,7 +25,7 @@
 use crate::battlefield::{Terrain, next_random};
 use crate::game::Faction;
 use crate::rules::Section;
-use crate::units::{self, BuildTerms, Relations, Role, Unit, UnitKind};
+use crate::units::{self, BuildTerms, Crate, CrateKind, Relations, Role, Unit, UnitKind};
 use std::sync::OnceLock;
 
 /// Updates in a second of battle, as the AI's delays count them.
@@ -534,6 +534,8 @@ pub struct OriginalAi {
     /// Ids of those it keeps home in defence.
     pub defence: Vec<u32>,
     pub tactics: Vec<Tactic>,
+    /// Those it has sent after a crate, by id, and where to.
+    fetching: Vec<(u32, (f32, f32))>,
     random: u32,
 }
 
@@ -554,6 +556,7 @@ impl OriginalAi {
             home: None,
             defence: Vec::new(),
             tactics: Vec::new(),
+            fetching: Vec::new(),
             random: owner as u32 * 7 + 3,
         }
     }
@@ -569,7 +572,7 @@ impl OriginalAi {
 
     /// Plays on: works on its base, paying out of `money`, and returns a building once one
     /// is done and has room; starts units; and leads its army, all but those `held` to a
-    /// script's orders.
+    /// script's orders, some of it after the `crates` it may have.
     #[allow(clippy::too_many_arguments)]
     pub fn play(
         &mut self,
@@ -578,6 +581,7 @@ impl OriginalAi {
         teams: &Relations,
         money: &mut i32,
         held: &[u32],
+        crates: &[Crate],
         dt: f32,
         id: u32,
     ) -> Option<Unit> {
@@ -596,7 +600,7 @@ impl OriginalAi {
                 middle(mine)
             });
             self.make_units(units, *money);
-            self.lead(units, terrain, teams, held);
+            self.lead(units, terrain, teams, held, crates);
         }
         built
     }
@@ -875,7 +879,14 @@ impl OriginalAi {
     }
 
     /// Its army: the defence it keeps home, its tactics, and the rest home with the defence.
-    fn lead(&mut self, units: &mut [Unit], terrain: &Terrain, teams: &Relations, held: &[u32]) {
+    fn lead(
+        &mut self,
+        units: &mut [Unit],
+        terrain: &Terrain,
+        teams: &Relations,
+        held: &[u32],
+        crates: &[Crate],
+    ) {
         let Some(home) = self.home else {
             return;
         };
@@ -898,10 +909,24 @@ impl OriginalAi {
         };
         let army: Vec<u32> = units.iter().filter(|u| soldier(u)).map(|u| u.id).collect();
         let busy = |ai: &Self, id: u32| {
-            ai.tactics
-                .iter()
-                .any(|t| t.members.iter().any(|m| m.contains(&id)))
+            ai.fetching.iter().any(|&(fetcher, _)| fetcher == id)
+                || ai
+                    .tactics
+                    .iter()
+                    .any(|t| t.members.iter().any(|m| m.contains(&id)))
         };
+        self.fetching
+            .retain(|&(id, at)| alive(units, id) && crates.iter().any(|c| (c.x, c.z) == at));
+        if let Some(at) = self.crate_to_fetch(units, crates) {
+            let fast = set_roles(data(), "fast");
+            let free = units
+                .iter()
+                .position(|u| soldier(u) && fast.contains(&u.role) && !busy(self, u.id));
+            if let Some(i) = free {
+                self.fetching.push((units[i].id, at));
+                units::send_to_spot(units, i, at, terrain);
+            }
+        }
 
         // Defence: its share of the army, of the kinds the tech level lets defend.
         let tech = self.settings.tech;
@@ -961,6 +986,7 @@ impl OriginalAi {
             .tactics
             .iter()
             .flat_map(|t| t.members.concat())
+            .chain(self.fetching.iter().map(|&(id, _)| id))
             .collect();
         let free: Vec<u32> = army
             .into_iter()
@@ -971,6 +997,25 @@ impl OriginalAi {
             self.carry_out(tactic, units, terrain, teams, home, &free, &mut taken)
         });
         self.tactics = tactics;
+    }
+
+    /// Where the first of the crates lies that hold anything, if it is to send someone there
+    /// now: having enough things of its own, by a chance each update, and with none of its own
+    /// going near there already (0x4504f0).
+    fn crate_to_fetch(&mut self, units: &[Unit], crates: &[Crate]) -> Option<(f32, f32)> {
+        const LEAST_THINGS: usize = 10;
+        /// Its difficulty, in a skirmish, over 350.
+        const CHANCE_EACH_UPDATE: f32 = 8.0 / 350.0;
+        const APART: f32 = 8.0 * crate::battlefield::CELL_SIDE;
+        let found = crates.iter().find(|c| c.kind == CrateKind::Plain)?;
+        let gone_for = self
+            .fetching
+            .iter()
+            .any(|&(_, (x, z))| (x - found.x).abs() <= APART && (z - found.z).abs() <= APART);
+        let not_once = (1.0 - CHANCE_EACH_UPDATE).powf(THINK_SECONDS * TICKS_PER_SECOND);
+        let sends =
+            self.count(units, |_| true) >= LEAST_THINGS && !gone_for && self.chance() >= not_once;
+        sends.then_some((found.x, found.z))
     }
 
     /// Picks a script to run once it may: by its tech level and house, at random by their
@@ -1366,7 +1411,7 @@ crate::save::saved! {
     struct Settings { values, tech }
     struct Values(a)
     struct Tactic { script, members, started_with, step, waited, places, things }
-    struct OriginalAi { owner, settings, terms, played, think_in, building_in, unit_in, script_in, building, started, home, defence, tactics, random }
+    struct OriginalAi { owner, settings, terms, played, think_in, building_in, unit_in, script_in, building, started, home, defence, tactics, fetching, random }
 }
 
 #[cfg(test)]
@@ -1384,7 +1429,8 @@ pub(crate) mod tests {
     const SETS: &str = "OBJECTSET\nName=Infantry\nObject=ATInfantry\nObject=HKLightInf\nENDOBJECTSET\n\
         OBJECTSET\nName= Tanks\nObject=ATTrike \nObject=HKAssault\nENDOBJECTSET\n\
         OBJECTSET\nName=DefenceTUnitsB4\nObject=HKLightInf\nObject=ATInfantry\nENDOBJECTSET\n\
-        OBJECTSET\nName=OREITS\nObject= =OREITS\nENDOBJECTSET\n";
+        OBJECTSET\nName=OREITS\nObject= =OREITS\nENDOBJECTSET\n\
+        OBJECTSET\nName=fast\nObject=ATTrike\nENDOBJECTSET\n";
     pub const SCRIPT: &str = "STRATEGY\nDESCRIPTION\nName=InfantryThreatAttackT1\nfrequency=1\n\
         mintech=1\nmaxtech=1\nhouse=all\nlosses=200\nreactive=0\nENDDESCRIPTION\n\
         TEAM\nname InfantryTeam\nteamtype Infantry\nminunits 4\nmaxunits 10\nENDTEAM\n\
@@ -1433,7 +1479,16 @@ pub(crate) mod tests {
         let teams = Relations::of_teams(&[0, 1]);
         let mut money = 0;
         for _ in 0..seconds {
-            ai.play(units, terrain, &teams, &mut money, &[], THINK_SECONDS, 99);
+            ai.play(
+                units,
+                terrain,
+                &teams,
+                &mut money,
+                &[],
+                &[],
+                THINK_SECONDS,
+                99,
+            );
         }
     }
 
@@ -1492,6 +1547,33 @@ pub(crate) mod tests {
         assert!(sent.guard.is_some(), "fighting on the way");
         let home = units.iter().find(|u| u.id == ai.defence[0]).unwrap();
         assert!(home.destination.0 < 2000.0, "the defence stays home");
+    }
+
+    #[test]
+    fn one_fast_unit_goes_after_a_crate_and_no_other_while_it_does() {
+        let trike = |x| (Role::AtTrike, UnitKind::Vehicle, 1, (x, 1000.0));
+        let mut units = at(&(0..10)
+            .map(|n| trike(1000.0 + 50.0 * n as f32))
+            .collect::<Vec<_>>());
+        let terrain = crate::battlefield::terrain(0);
+        let at = (3000.0, 1000.0);
+        let lying = [Crate::new(CrateKind::Plain, at, units::Gift::Bomb)];
+        let mut ai = computer(1);
+        let mut lead = |units: &mut [Unit], crates: &[Crate]| {
+            ai.home = Some((1000.0, 1000.0));
+            for _ in 0..60 {
+                ai.lead(units, terrain, &Relations::of_teams(&[0, 1]), &[], crates);
+            }
+            ai.fetching.clone()
+        };
+        assert!(lead(&mut units[..9], &lying).is_empty(), "too few things");
+        let [(id, to)] = lead(&mut units, &lying)[..] else {
+            panic!("one goes");
+        };
+        assert_eq!(to, at);
+        let sent = units.iter().find(|u| u.id == id).unwrap();
+        assert!((sent.destination.0 - at.0).abs() < 100.0);
+        assert!(lead(&mut units, &[]).is_empty(), "done once it is gone");
     }
 
     #[test]

@@ -293,16 +293,6 @@ fn building_order(house: Faction) -> impl Iterator<Item = Role> {
 fn harvester_replacement_seconds() -> f32 {
     units::seconds("HarvReplacementDelay")
 }
-/// With crates on, the most seconds between one crate dropping somewhere and the next, how long
-/// one lies before it is gone, the most lying about at once, and the most and least money in
-/// one, in steps of the least.
-const CRATE_SECONDS: f32 = 40.0;
-const CRATE_LASTS: f32 = 60.0;
-/// What a crate of money a script puts down holds: GAME.EXE's 1000 for a crate whose kind gives
-/// no `CrateGiftObject`, as the script's plain `Crate` does not (0x49f445).
-const SCRIPT_CRATE_MONEY: i32 = 1000;
-const CRATES_AT_MOST: usize = 6;
-const CRATE_MONEY: (i32, i32) = (250, 1500);
 
 /// What opponents make before anything else, while they have fewer than this many of each for
 /// each of their refineries: harvesters to bring in money, carryalls to help them, and, where
@@ -1059,7 +1049,7 @@ impl Default for SkirmishConfig {
             superweapons: true,
             prebuilt_base: false,
             living_world: true,
-            crates: true,
+            crates: false,
             fog_of_war: false,
         };
         config.assign_opponent_colors(0, config.ai_players as usize);
@@ -1907,24 +1897,21 @@ impl mission::Battle for Game {
         Some(ids.1)
     }
 
-    fn new_crate(&mut self, (x, z): (f32, f32), unit: Option<u16>) {
-        let gift = match unit {
-            Some(kind) => {
-                let Some((role, _)) = campaign::kind_name(kind).and_then(Role::named) else {
+    fn new_crate(&mut self, at: (f32, f32), holds: mission::CrateHolds) {
+        let gift = match holds {
+            mission::CrateHolds::Unit(kind) => {
+                let Some(gift) = campaign::kind_name(kind).and_then(units::Gift::unit) else {
                     return;
                 };
-                units::Gift::Unit(role)
+                gift
             }
-            None => units::Gift::Money(SCRIPT_CRATE_MONEY),
+            mission::CrateHolds::Bomb => units::Gift::Bomb,
+            mission::CrateHolds::Stealth => units::Gift::Stealth,
+            mission::CrateHolds::Cash => units::Gift::Money(units::CRATE_MONEY),
+            mission::CrateHolds::Sight => units::Gift::Sight,
         };
-        self.crates.push(units::Crate {
-            x,
-            z,
-            kind: units::CrateKind::Money,
-            gift,
-            // The rules' `[Crate]` `Lifespan`.
-            left: rules::figure("Crate", "Lifespan") / units::UPDATES_PER_SECOND,
-        });
+        self.crates
+            .push(units::Crate::new(units::CrateKind::Plain, at, gift));
     }
 
     fn gifting_message(&mut self) {
@@ -2915,7 +2902,7 @@ pub struct Game {
     /// Money lying about the battlefield, with crates on.
     pub crates: Vec<units::Crate>,
     /// Seconds until the next crate drops.
-    crate_wait: f32,
+    crate_since: f32,
     /// Where crates' places and money come from.
     crate_random: u32,
     /// Newest last, at most `hud::CHAT_LINES`.
@@ -3094,7 +3081,7 @@ impl Game {
             refineries_served: Vec::new(),
             short_of_harvesters: Vec::new(),
             crates: Vec::new(),
-            crate_wait: 0.0,
+            crate_since: 0.0,
             crate_random: 1,
             chat: Vec::new(),
             reported_defeated: Vec::new(),
@@ -4145,33 +4132,83 @@ impl Game {
         }
     }
 
-    /// With crates on in a skirmish, drops one now and then somewhere on the ground nobody
-    /// stands on; and in any battle pays whoever reaches one what is in it.
-    fn drop_crates(&mut self, dt: f32) {
+    /// With crates on in a skirmish, scatters them; and in any battle gives whoever reaches one
+    /// what is in it.
+    fn run_crates(&mut self, dt: f32) {
         if self.battle_kind == BattleKind::Skirmish && self.skirmish.crates {
-            self.drop_crate(dt);
+            self.scatter_crates(dt);
         }
-        let opened = units::open_crates(&self.units, &mut self.crates, &mut self.money, dt);
-        for (owner, found) in opened {
-            let what = match found.gift {
-                units::Gift::Money(money) => format!("${money}"),
-                units::Gift::Unit(role) => {
-                    self.let_out(owner, role, (found.x, found.z));
-                    role.name().to_string()
+        for (finder, found) in units::open_crates(&self.units, &mut self.crates, dt) {
+            let owner = self.units[finder].owner;
+            // Outside a skirmish a side the computer runs opens them for nothing (0x49f18c).
+            if self.battle_kind != BattleKind::Skirmish && self.ai_runs(owner) {
+                continue;
+            }
+            let gift = match found.gift {
+                units::Gift::AnyUnit => units::Gift::unit_by_chance(&mut self.crate_random),
+                units::Gift::Promotion if !self.units[finder].raise_rank() => {
+                    Some(units::Gift::Money(units::CRATE_MONEY))
                 }
+                gift => Some(gift),
             };
-            if owner == self.player {
-                self.post_chat(format!("Crate: {what}"));
+            if let Some(gift) = gift {
+                self.give(finder, &found, gift);
             }
         }
     }
 
+    /// Gives what was in a crate to the unit that opened it, or its side, and shows it.
+    fn give(&mut self, finder: usize, found: &units::Crate, gift: units::Gift) {
+        /// How far over a crate what shows its gift is.
+        const OVER: f32 = 30.0;
+        let at = (found.x, found.z);
+        if self.sight_at(found.x, found.z) == Sight::Visible {
+            self.ui_sounds.push("StepOnCrate");
+        }
+        let unit = &mut self.units[finder];
+        let owner = unit.owner;
+        let shown = match gift {
+            units::Gift::Money(credits) => {
+                if let Some(money) = self.money.get_mut(owner) {
+                    *money += credits;
+                }
+                "CashCrate"
+            }
+            units::Gift::Unit(role, house) => {
+                self.let_out(owner, (role, house), at);
+                return;
+            }
+            units::Gift::Stealth => {
+                unit.made_stealthy = true;
+                "StealthCrate"
+            }
+            units::Gift::Sight => {
+                if owner == self.player
+                    && let Some(fog) = &mut self.fog
+                {
+                    fog.see_everything();
+                }
+                "UnShroudCrate"
+            }
+            units::Gift::Promotion => {
+                let on = (unit.x, unit.y, unit.z);
+                self.ui_sounds.push("VeteranUpgrade");
+                self.combat.show_explosion("VetLevelFX", on);
+                return;
+            }
+            units::Gift::AnyUnit | units::Gift::Bomb => return,
+        };
+        let y = battlefield::terrain(self.battle_map).height_at(found.x, found.z);
+        self.combat
+            .show_explosion(shown, (found.x, y + OVER, found.z));
+    }
+
     /// Lets a unit out of a crate for its opener, at the free spot nearest it.
-    fn let_out(&mut self, owner: usize, role: Role, at: (f32, f32)) {
+    fn let_out(&mut self, owner: usize, (role, house): (Role, Option<Faction>), at: (f32, f32)) {
         let Some(color) = self.stats_rows().get(owner).map(|row| row.color) else {
             return;
         };
-        let house = self.faction_of(owner);
+        let house = house.unwrap_or(self.faction_of(owner));
         let terrain = battlefield::terrain(self.battle_map);
         let id = self.next_unit_id;
         let side = (owner, color);
@@ -4190,29 +4227,30 @@ impl Game {
         }
     }
 
-    /// Drops a crate now and then somewhere on the ground nobody stands on.
-    fn drop_crate(&mut self, dt: f32) {
-        const CLEAR: f32 = 200.0;
+    /// Puts down a crate now and then on a square by chance, as GAME.EXE does (0x593d30): none
+    /// with more than three about, and the less often the more there are.
+    fn scatter_crates(&mut self, dt: f32) {
+        const MOST_LEFT: usize = 3;
+        const UPDATES_BETWEEN: u32 = 200;
+        const UPDATES_MORE_FOR_EACH: u32 = 1000;
         let terrain = battlefield::terrain(self.battle_map);
-        self.crate_wait -= dt;
-        if self.crate_wait <= 0.0 {
+        let (columns, rows) = terrain.cells();
+        self.crate_since += dt * units::UPDATES_PER_SECOND;
+        while self.crate_since >= 1.0 {
+            self.crate_since -= 1.0;
+            let lying = self.crates.len();
+            let between = UPDATES_BETWEEN + UPDATES_MORE_FOR_EACH * lying as u32;
             let random = &mut self.crate_random;
-            self.crate_wait = CRATE_SECONDS * (0.3 + 0.7 * battlefield::next_random(random));
-            let (x, z) = terrain.random_point(random);
-            let (least, most) = CRATE_MONEY;
-            let steps = (battlefield::next_random(random) * (most / least) as f32) as i32;
-            let clear = self
-                .units
-                .iter()
-                .all(|u| (u.x - x).hypot(u.z - z) > CLEAR + u.radius());
-            if self.crates.len() < CRATES_AT_MOST && terrain.can_walk(x, z) && clear {
-                self.crates.push(units::Crate {
-                    x,
-                    z,
-                    kind: units::CrateKind::Money,
-                    gift: units::Gift::Money(least * (1 + steps)),
-                    left: CRATE_LASTS,
-                });
+            if lying > MOST_LEFT || !battlefield::xorshift(random).is_multiple_of(between) {
+                continue;
+            }
+            let [u, v] = [columns, rows]
+                .map(|squares| battlefield::xorshift(random) as usize % squares.max(1));
+            let at = battlefield::grid_to_world(u as f32 + 0.5, v as f32 + 0.5);
+            let kind = units::CrateKind::Plain;
+            let scattered = units::Crate::holding_its_own(kind, at, random);
+            if scattered.has_room(&self.units, terrain) {
+                self.crates.push(scattered);
             }
         }
     }
@@ -5719,13 +5757,8 @@ impl Game {
             .filter(|u| !u.alive)
             .filter_map(|u| {
                 let kind = u.role.crate_when_gone()?;
-                Some(units::Crate {
-                    x: u.x,
-                    z: u.z,
-                    kind,
-                    gift: kind.gift(),
-                    left: f32::INFINITY,
-                })
+                let random = &mut self.crate_random;
+                Some(units::Crate::holding_its_own(kind, (u.x, u.z), random))
             })
             .collect();
         self.crates.extend(left_behind);
@@ -6379,13 +6412,9 @@ impl Game {
             let (column, row) = object.cell;
             let at = battlefield::grid_to_world(column as f32 + 0.5, row as f32 + 0.5);
             if let Some(kind) = units::CrateKind::named(&object.name) {
-                self.crates.push(units::Crate {
-                    x: at.0,
-                    z: at.1,
-                    kind,
-                    gift: kind.gift(),
-                    left: f32::INFINITY,
-                });
+                let random = &mut self.crate_random;
+                self.crates
+                    .push(units::Crate::holding_its_own(kind, at, random));
                 continue;
             }
             let Some((role, house)) = Role::named(&object.name) else {
@@ -6682,7 +6711,7 @@ impl Game {
         self.refineries_served.clear();
         self.short_of_harvesters = vec![harvester_replacement_seconds(); self.money.len()];
         self.crates.clear();
-        self.crate_wait = CRATE_SECONDS / 2.0;
+        self.crate_since = 0.0;
         self.crate_random = map as u32 * 2 + 7;
         self.chat.clear();
         let colors: Vec<TeamColor> = self.stats_rows().iter().map(|row| row.color).collect();
@@ -8431,7 +8460,7 @@ impl Game {
                     game.follow_build_tabs();
                 });
                 self.deliver_harvesters(dt);
-                self.drop_crates(dt);
+                self.run_crates(dt);
             }
         }
     }
@@ -8439,6 +8468,11 @@ impl Game {
     /// Has GAME.EXE's own computer play each side it runs.
     fn run_original_ais(&mut self, terrain: &battlefield::Terrain, dt: f32) {
         let held = self.on_script_orders();
+        // Only in a skirmish does it go after crates (0x450502).
+        let crates: &[units::Crate] = match self.battle_kind {
+            BattleKind::Skirmish => &self.crates,
+            _ => &[],
+        };
         for i in 0..self.original_ais.len() {
             let owner = i + 1;
             if !self.ai_runs(owner) {
@@ -8450,6 +8484,7 @@ impl Game {
                 &self.teams,
                 &mut self.money[owner],
                 &held,
+                crates,
                 dt,
                 self.next_unit_id,
             );
@@ -9464,7 +9499,7 @@ battle_state! {
         opponent_random, placing_facing, wall_plan, start_random, home, strategies, original_ais, combat,
         routes, market, health_seen, was_short_of_power, constructing_seen, retreat_armed,
         recharges, control_groups, next_unit_id, build_tab, money, refineries_served,
-        short_of_harvesters, crates, crate_wait, crate_random, chat, reported_defeated, fog,
+        short_of_harvesters, crates, crate_since, crate_random, chat, reported_defeated, fog,
         battle_time, cash_due, side_starts, reinforcements,
     ],
     not: [
@@ -10619,13 +10654,9 @@ mod tests {
             .copied()
             .unwrap();
         let kind = units::CrateKind::named("SardaukarCrate").unwrap();
-        game.crates.push(units::Crate {
-            x: finder.x,
-            z: finder.z,
-            kind,
-            gift: kind.gift(),
-            left: f32::INFINITY,
-        });
+        let at = (finder.x, finder.z);
+        game.crates
+            .push(units::Crate::holding_its_own(kind, at, &mut 1));
         let sardaukar = |game: &Game| {
             game.units
                 .iter()
@@ -13083,51 +13114,87 @@ mod tests {
     }
 
     #[test]
-    fn with_crates_on_they_drop_now_and_then_and_pay_whoever_reaches_one() {
+    fn with_crates_on_up_to_four_are_scattered_about_and_none_with_them_off() {
         let mut game = in_battle();
-        assert!(game.skirmish.crates);
-        for _ in 0..(CRATE_SECONDS * 4.0) as usize {
-            game.update(1.0);
+        game.units.retain(|u| u.kind.is_building());
+        game.skirmish.crates = true;
+        let mut most = 0;
+        for _ in 0..1200 {
+            game.scatter_crates(1.0);
+            most = most.max(game.crates.len());
         }
-        assert!(!game.crates.is_empty());
-        let found = game.crates[0];
+        assert_eq!(most, 4);
         let terrain = battlefield::terrain(game.battle_map);
-        assert!(terrain.can_walk(found.x, found.z));
-        let units::Gift::Money(money) = found.gift else {
-            panic!("a dropped crate holds money");
-        };
-        assert!((CRATE_MONEY.0..=CRATE_MONEY.1).contains(&money));
-        let vehicle = game
-            .units
-            .iter()
-            .position(|u| u.owner == 0 && u.kind == UnitKind::Vehicle)
-            .unwrap();
-        let before = game.player_money();
-        (game.units[vehicle].x, game.units[vehicle].z) = (found.x, found.z);
-        game.units[vehicle].destination = (found.x, found.z);
-        game.update(0.01);
-        assert!(game.crates.iter().all(|c| (c.x, c.z) != (found.x, found.z)));
-        assert!(game.player_money() >= before + money);
-        let line = format!("Crate: ${money}");
-        assert!(game.chat.iter().any(|l| l.text == line));
-
-        let lying = game.crates.clone();
-        for _ in 0..CRATE_LASTS as usize {
-            game.update(1.0);
+        for found in &game.crates {
+            assert_eq!(found.kind, units::CrateKind::Plain);
+            assert_eq!(found.left, 400.0, "the rules' Lifespan");
+            assert!(found.has_room(&game.units, terrain));
         }
-        assert!(
-            lying
-                .iter()
-                .all(|old| game.crates.iter().all(|c| (c.x, c.z) != (old.x, old.z))),
-            "those nobody reached are gone"
-        );
 
-        let mut game = in_battle();
+        game.crates.clear();
         game.skirmish.crates = false;
-        for _ in 0..(CRATE_SECONDS * 4.0) as usize {
-            game.update(1.0);
+        for _ in 0..1200 {
+            game.run_crates(1.0);
         }
         assert!(game.crates.is_empty(), "none with crates off");
+    }
+
+    /// A battle in which the player has one vehicle and no one else but buildings, and its
+    /// place among the units.
+    fn with_one_vehicle() -> (Game, usize) {
+        let mut game = in_battle();
+        let mine = |u: &Unit| u.owner == 0 && u.kind == UnitKind::Vehicle;
+        let id = game.units.iter().find(|u| mine(u)).unwrap().id;
+        let stays = |u: &Unit| u.id == id || u.owner != 0 || u.kind.is_building();
+        game.units.retain(stays);
+        let finder = game.units.iter().position(|u| u.id == id).unwrap();
+        (game, finder)
+    }
+
+    /// The same once that vehicle has opened a crate with this in it.
+    fn having_opened(gift: units::Gift) -> (Game, usize) {
+        let (mut game, finder) = with_one_vehicle();
+        let at = (game.units[finder].x, game.units[finder].z);
+        let kind = units::CrateKind::Plain;
+        game.crates.push(units::Crate::new(kind, at, gift));
+        game.run_crates(0.04);
+        assert!(game.crates.is_empty());
+        (game, finder)
+    }
+
+    #[test]
+    fn each_gift_does_as_the_originals() {
+        use units::Gift;
+        let (before, _) = with_one_vehicle();
+        let (game, finder) = having_opened(Gift::Stealth);
+        assert!(!before.units[finder].can_cloak() && game.units[finder].can_cloak());
+
+        let (game, finder) = having_opened(Gift::Promotion);
+        assert_eq!(game.units[finder].rank(), before.units[finder].rank() + 1);
+        assert_eq!(game.player_money(), before.player_money());
+
+        let (game, _) = having_opened(Gift::AnyUnit);
+        assert_eq!(game.units.len(), before.units.len() + 1);
+        assert_eq!(game.units.last().unwrap().owner, 0);
+
+        let (game, _) = having_opened(Gift::Bomb);
+        assert_eq!(game.units.len(), before.units.len());
+        assert_eq!(game.player_money(), before.player_money());
+    }
+
+    #[test]
+    fn a_crate_of_sight_shows_the_whole_map_to_whoever_opens_it() {
+        let mut game = in_fog_battle();
+        let corner = (16.0, 16.0);
+        game.fog.as_mut().unwrap().cover(corner, 100.0);
+        assert_eq!(game.sight_at(corner.0, corner.1), Sight::Unexplored);
+        let mine = game.units.iter().position(|u| u.owner == 0).unwrap();
+        let theirs = game.units.iter().position(|u| u.owner == 1).unwrap();
+        let found = units::Crate::new(units::CrateKind::Plain, corner, units::Gift::Sight);
+        game.give(theirs, &found, units::Gift::Sight);
+        assert_eq!(game.sight_at(corner.0, corner.1), Sight::Unexplored);
+        game.give(mine, &found, units::Gift::Sight);
+        assert_eq!(game.sight_at(corner.0, corner.1), Sight::Visible);
     }
 
     #[test]
@@ -13935,13 +14002,13 @@ mod tests {
             .unwrap();
         let at = (finder.x, finder.z);
         let before = game.player_money();
-        game.new_crate(at, None);
+        game.new_crate(at, mission::CrateHolds::Cash);
         assert_eq!(
             game.crates.last().unwrap().left,
             400.0,
             "the rules' Lifespan"
         );
-        game.drop_crates(0.05);
+        game.run_crates(0.05);
         assert_eq!(game.player_money(), before + 1000);
     }
 
@@ -15873,7 +15940,7 @@ mod tests {
         assert_eq!(tleilaxu.crate_when_gone(), Some(units::CrateKind::Leech));
         assert_eq!(
             units::CrateKind::Leech.gift(),
-            units::Gift::Unit(Role::TlLeech)
+            Some(units::Gift::Unit(Role::TlLeech, None))
         );
         assert_eq!(
             units::CrateKind::named("LeechCrate"),

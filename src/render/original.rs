@@ -101,12 +101,14 @@ const DEBRIS: [(Debris, &str); 3] = [
     (Debris::Medium, "DebrisMedium"),
     (Debris::Small, "DebrisSmall"),
 ];
-const CRATES: [(CrateKind, &str); 5] = [
-    (CrateKind::Money, "MoneyCrate"),
-    (CrateKind::Sardaukar, "SardaukarCrate"),
-    (CrateKind::Contaminator, "ContaminatorCrate"),
-    (CrateKind::Infiltrator, "InfiltratorCrate"),
-    (CrateKind::Leech, "LeechCrate"),
+const CRATES: [CrateKind; 7] = [
+    CrateKind::Plain,
+    CrateKind::Money,
+    CrateKind::Sardaukar,
+    CrateKind::EliteSardaukar,
+    CrateKind::Contaminator,
+    CrateKind::Infiltrator,
+    CrateKind::Leech,
 ];
 /// The picture of the wall round a selected tower's range, which GAME.EXE paints it with
 /// (0x51d5c1).
@@ -1038,7 +1040,7 @@ fn model_names() -> Vec<&'static str> {
         .into_iter()
         .chain(WORMSIGNS)
         .chain(DEBRIS.map(|(_, name)| name))
-        .chain(CRATES.map(|(_, name)| name))
+        .chain(CRATES.map(CrateKind::name))
         .chain(SPLATS.map(|(name, _)| name))
         .chain(Explosion::all().map(|explosion| explosion.name))
         .chain(Bullet::all().map(|bullet| bullet.name));
@@ -4387,11 +4389,7 @@ pub fn wormsign_sounds(sign: usize) -> Vec<(f32, String)> {
 
 /// Draws the original's model of a crate of this kind lying here, if it has been read.
 pub(super) fn draw_crate(canvas: &mut Canvas, kind: CrateKind, at: [f32; 3], time: f32) -> bool {
-    let Some(shape) = CRATES
-        .iter()
-        .find(|&&(of, _)| of == kind)
-        .and_then(|&(_, name)| shape_named(name))
-    else {
+    let Some(shape) = shape_named(kind.name()) else {
         return false;
     };
     let played = (time * FRAMES_PER_SECOND) as usize;
@@ -5803,7 +5801,7 @@ mod tests {
             return;
         };
         let _ = ORIGINAL.set(original);
-        for (kind, _) in CRATES {
+        for kind in CRATES {
             let mut canvas = Canvas::default();
             assert!(draw_crate(&mut canvas, kind, [0.0; 3], 0.0), "{kind:?}");
             assert!(!canvas.objects.is_empty(), "{kind:?}");
@@ -6847,6 +6845,7 @@ mod tests {
         for (role, kind, fire) in [
             (Role::HkFlamer, UnitKind::Infantry, "73D83BE0#320"),
             (Role::HkFlame, UnitKind::Vehicle, "724036C0#301"),
+            (Role::HkFlameTurret, UnitKind::Tower, "16E4DFC0#448"),
             (Role::OrChemical, UnitKind::Infantry, "8C9ABC20#456"),
         ] {
             let mut unit = Unit::for_test(1000.0, 1000.0, kind);

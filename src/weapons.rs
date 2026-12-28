@@ -1924,10 +1924,10 @@ impl Combat {
     }
 
     /// The rules' explosion of this name goes off at a point.
-    #[cfg(test)]
     pub fn show_explosion(&mut self, name: &str, at: Point) {
-        let explosion = Explosion::named(name).expect("in the rules");
-        self.explode(explosion, at, (1.0, 0.0, 0.0), None);
+        if let Some(explosion) = Explosion::named(name) {
+            self.explode(explosion, at, (1.0, 0.0, 0.0), None);
+        }
     }
 
     /// A Death Hand's radiation, laid at a point by this unit.

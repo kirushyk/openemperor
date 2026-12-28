@@ -100,9 +100,12 @@ const BUILD_OBJECT: u16 = 52;
 const OBJECT_INFECT: u16 = 55;
 /// A starport's frigate lands at a place and lets out things of the kinds listed for a side.
 const DELIVERY: u16 = 50;
-/// Puts down a crate at a place holding a unit of a kind, or money.
+/// Puts down a crate at a place holding a unit of a kind, or what `CrateHolds` has.
 const NEW_CRATE_UNIT: u16 = 86;
+const NEW_CRATE_BOMB: u16 = 87;
+const NEW_CRATE_STEALTH: u16 = 88;
 const NEW_CRATE_CASH: u16 = 89;
+const NEW_CRATE_SHROUD: u16 = 90;
 /// Shows the hint that units can be given to the other player among the battle's messages.
 const GIFTING_MESSAGE: u16 = 46;
 /// Shows the time a script counts down, in seconds, among the battle's messages, until it is
@@ -349,6 +352,18 @@ pub enum Shot {
     StopFollowing,
 }
 
+/// What a crate a script puts down holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrateHolds {
+    /// A unit of this kind.
+    Unit(u16),
+    Bomb,
+    Stealth,
+    Cash,
+    /// The whole map seen.
+    Sight,
+}
+
 /// What a script asks of the battle it runs in. Its sides are numbers: the player's 0, and
 /// each new one the next.
 pub trait Battle {
@@ -419,8 +434,8 @@ pub trait Battle {
     /// Infects a thing: it is gone, and a thing of this kind for this side stands where it
     /// stood.
     fn infect(&mut self, _thing: Option<u32>, _kind: u16, _side: i32) {}
-    /// Puts down a crate holding a unit of this kind, or with none, money.
-    fn new_crate(&mut self, _at: (f32, f32), _unit: Option<u16>) {}
+    /// Puts down a crate holding this.
+    fn new_crate(&mut self, _at: (f32, f32), _holds: CrateHolds) {}
     /// Whether a thing has hurt anything of a side's since the script last ran.
     fn attacked(&self, _thing: Option<u32>, _side: i32) -> bool {
         false
@@ -1136,12 +1151,24 @@ impl Script {
                     }
                     Piece::Function(NEW_CRATE_UNIT) => {
                         if let Some(kind) = kind(1) {
-                            battle.new_crate(at(0).place(), Some(kind));
+                            battle.new_crate(at(0).place(), CrateHolds::Unit(kind));
                         }
                         Value::Number(0)
                     }
+                    Piece::Function(NEW_CRATE_BOMB) => {
+                        battle.new_crate(at(0).place(), CrateHolds::Bomb);
+                        Value::Number(0)
+                    }
+                    Piece::Function(NEW_CRATE_STEALTH) => {
+                        battle.new_crate(at(0).place(), CrateHolds::Stealth);
+                        Value::Number(0)
+                    }
                     Piece::Function(NEW_CRATE_CASH) => {
-                        battle.new_crate(at(0).place(), None);
+                        battle.new_crate(at(0).place(), CrateHolds::Cash);
+                        Value::Number(0)
+                    }
+                    Piece::Function(NEW_CRATE_SHROUD) => {
+                        battle.new_crate(at(0).place(), CrateHolds::Sight);
                         Value::Number(0)
                     }
                     Piece::Function(GIFTING_MESSAGE) => {
@@ -1669,7 +1696,13 @@ mod tests {
         ];
         let mut battle = Written::default();
         Script::new(&lines).run(&mut battle);
-        assert_eq!(battle.crates, [((4.0, 0.0), None), ((6.0, 0.0), Some(12))]);
+        assert_eq!(
+            battle.crates,
+            [
+                ((4.0, 0.0), CrateHolds::Cash),
+                ((6.0, 0.0), CrateHolds::Unit(12))
+            ]
+        );
     }
 
     #[test]
@@ -1817,7 +1850,7 @@ mod tests {
         gifting_hints: u32,
         /// Who hurt something of which side's.
         attacks: Vec<(u32, i32)>,
-        crates: Vec<((f32, f32), Option<u16>)>,
+        crates: Vec<((f32, f32), CrateHolds)>,
         carried_in: Vec<(i32, u16, (f32, f32))>,
         built: Vec<(i32, u16)>,
         infected: Vec<(Option<u32>, u16, i32)>,
@@ -1837,7 +1870,7 @@ mod tests {
         fn attacked(&self, thing: Option<u32>, side: i32) -> bool {
             thing.is_some_and(|thing| self.attacks.contains(&(thing, side)))
         }
-        fn new_crate(&mut self, at: (f32, f32), unit: Option<u16>) {
+        fn new_crate(&mut self, at: (f32, f32), unit: CrateHolds) {
             self.crates.push((at, unit));
         }
         fn build(&mut self, side: i32, kind: u16) {

@@ -520,37 +520,40 @@ at the start of a part's name (`0x0fb2ac`) leaves the part without a shadow; it 
 
 ## How aircraft fly and circle
 
-What flies goes to a point by `0x042030`: its speed grows by 0.4 an update up to its `Speed`,
-and it turns towards the point by up to twice its `TurnRate`. Once there, what has
-`Circles = TRUE` (`Carryall`, the drones of `ATADP` and `GUNIAP`, `TLINFlyer`, `GUScavenger`,
-`StuntFrigate`) is moved by `0x041ce0` instead, which knows no goal. Each update it turns, always
-the same way round, and goes on a quarter of its `Speed` along its nose:
+What flies goes to a point by `0x042030`. Its nose comes round to it by up to twice its
+`TurnRate` an update. While the point is more than a quarter turn off its nose, it stays where it
+is; after that it goes straight there at its `Speed`, whichever way it faces. Nearer than about
+`Speed / TurnRate`, and not facing it yet, it goes at a share of its `Speed`: how far it is of
+that. The speed it works out gaining 0.4 an update (`+0x58`) is used for nothing.
+
+Once there, what has `Circles = TRUE` (`Carryall`, the drones of `ATADP` and `GUNIAP`,
+`TLINFlyer`, `GUScavenger`, `StuntFrigate`) is moved by `0x041ce0` instead. Each update it turns,
+always from +z round towards +x, and goes on a quarter of its `Speed` along its nose:
 
 1. As it gets there it notes the place and turns by half its `TurnRate`: a circle of
    `Speed / TurnRate / 2`.
 2. Once it is `Speed / TurnRate` from that place, half way round, it turns by a quarter of its
    `TurnRate` instead: a circle of `Speed / TurnRate`, whose middle is the place it was sent to.
 
-No flier moves to where it would touch another (`0x041bc0`): one of the two, by which is the
-higher (`0x043f10`), rises for the next 8 updates instead (`0x044000`), and so passes over it.
-Neither turns aside.
+One that attacks (`0x165480`) flies at its target until that is in reach, and then goes round the
+wide circle from where it is, until it is out of reach again. The gunship and the ornithopter
+have ways of their own to attack, which we have not followed.
 
-A carryall or any other flier whose errand has come to nothing (state `0x15`, `0x0434aa`) picks a direction at random and goes to
-the point 8 squares that way from where it is, or 3 if it does not circle, if that is on the map;
-if not it turns by its `TurnRate` and picks again at the next update.
+No flier moves to where it would touch another (`0x041bc0`), as spheres of 16 a square of `Size`.
+It stays, and one of the two makes room (`0x043f10`): one with nothing to do (state `0x15`) goes
+to a point in a direction at random, 8 squares off, or 3 if it does not circle (`0x0434aa`), or
+turns by its `TurnRate` if that is off the map. Otherwise the higher one goes up by its `Speed`
+for 8 updates (`0x044000`), going nowhere else, and so passes over. What is above the height it
+flies at comes down by half its `Speed` an update (`0x041f40`).
 
-Ours (`fly_on` in `src/units.rs`) circles the same point at the same distance, `Speed /
-TurnRate`: 6¼ squares for a carryall, 12½ for an air drone. What differs:
+A carryall and the Eye in the Sky lean 0.05 radians an update to the side of what they make for,
+up to 10 times that, and back once it is less than 0.1 off their nose (`0x041810`); a gunship and
+an ornithopter 0.1. One that circles makes for a point to its inner side, only so that it leans
+in. The air drones (`unitADF.cpp`) do not lean.
 
-| | The original | Ours |
-| --- | --- | --- |
-| Speed on the circle | A quarter of `Speed` | All of it |
-| Coming onto the circle | Flies over the point, then half a circle of half the size | Bears off to it from outside, never over the point |
-| Turning there | At `TurnRate` / 4, or / 2 on the small one | At up to `TurnRate` |
-| Turning on the way | At up to twice `TurnRate` | At up to `TurnRate` |
-| Setting off | Gains 0.4 of speed an update | At full speed at once |
-| Two about to touch | One rises over the other | Both bear off to their right |
-| One whose errand has come to nothing | Goes to points at random, 8 squares off, or 3 | Circles where it was sent, or lands |
+Ours does the same (`fly_on`, `circle` and `make_room_in_the_air` in `src/units.rs`). What still
+differs is the height all this is at: the original's is 450 over the map's level, wherever the
+ground is, ours `CRUISE_ALTITUDE` over the ground below.
 
 ## The list of a loading battle
 

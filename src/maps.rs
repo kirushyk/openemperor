@@ -18,6 +18,11 @@ const TEXT_INDEX: &str = "\\data\\STRINGS0001.RFH";
 const TEXT_DATA: &str = "\\data\\STRINGS0001.RFD";
 const TEXT: &str = "E_Output_Text_Pickup.txt";
 const LIST: &str = "Baseinfo.ini";
+/// The index and data of the original's interface, both kept in the cabinet, and the list in
+/// them of which maps are of which world, Arrakis for all it does not name.
+const UI_INDEX: &str = "\\data\\UI0001.RFH";
+const UI_DATA: &str = "\\data\\UI0001.RFD";
+const WORLDS: &str = "MAPINFO.INI";
 /// What the ids of the skirmish maps start with, and the file each map's ground is in.
 const SKIRMISH: &str = "#m";
 const MAP_FILE: &str = "test.xbf";
@@ -34,6 +39,8 @@ pub struct Map {
     pub campaign: bool,
     /// Whether a skirmish's list leaves it out: a campaign's map, unless asked for.
     pub hidden: bool,
+    /// Whether it is on Arrakis, where there are sandstorms.
+    on_arrakis: bool,
     /// Its folder in the maps' data file.
     folder: String,
 }
@@ -58,6 +65,7 @@ fn maps() -> Option<&'static Maps> {
                     players: 8,
                     campaign: false,
                     hidden: false,
+                    on_arrakis: true,
                     folder: String::new(),
                 })
                 .collect(),
@@ -78,7 +86,15 @@ pub fn needed() -> Vec<Needed> {
         index: TEXT_INDEX,
         data: TEXT_DATA,
     };
-    vec![(archive, LIST.to_string()), (text, TEXT.to_string())]
+    let interface = Source::InCabinet {
+        index: UI_INDEX,
+        data: UI_DATA,
+    };
+    vec![
+        (archive, LIST.to_string()),
+        (text, TEXT.to_string()),
+        (interface, WORLDS.to_string()),
+    ]
 }
 
 /// Reads which maps the disc mounted at `disc` has, the campaign's among the skirmish's if
@@ -117,6 +133,11 @@ pub fn folder_of(map: usize) -> Option<&'static str> {
     list().get(map).map(|map| map.folder.as_str())
 }
 
+/// Whether a map is on Arrakis.
+pub fn is_on_arrakis(map: usize) -> bool {
+    list().get(map).is_some_and(|map| map.on_arrakis)
+}
+
 /// The map in this folder of the disc's archive.
 pub fn by_folder(folder: &str) -> Option<usize> {
     list().iter().position(|map| map.folder == folder)
@@ -150,6 +171,12 @@ fn read_maps(disc: &Path, campaign: bool) -> Option<Maps> {
         .and_then(|(index, data)| archive::read_in(&index, &data, TEXT))
         .map(|text| utf16(&text))
         .unwrap_or_default();
+    let elsewhere = archive::from_cabinet(&cabinet, UI_INDEX)
+        .zip(archive::from_cabinet(&cabinet, UI_DATA))
+        .and_then(|(index, data)| archive::read_in(&index, &data, WORLDS))
+        .map(|worlds| without_spice(&String::from_utf8_lossy(&worlds)))
+        .unwrap_or_default();
+    let on_arrakis = |folder: &str| !elsewhere.iter().any(|id| is_folder_of(folder, id));
     let folders: Vec<String> = archive
         .names()
         .filter_map(|name| name.split_once('\\').map(|(folder, _)| folder.to_string()))
@@ -167,6 +194,7 @@ fn read_maps(disc: &Path, campaign: bool) -> Option<Maps> {
                 players,
                 campaign: false,
                 hidden: false,
+                on_arrakis: on_arrakis(folder),
                 folder: folder.clone(),
             })
         })
@@ -192,6 +220,7 @@ fn read_maps(disc: &Path, campaign: bool) -> Option<Maps> {
                     players,
                     campaign: true,
                     hidden: !campaign,
+                    on_arrakis: on_arrakis(folder),
                     folder: folder.clone(),
                 });
             }
@@ -201,6 +230,23 @@ fn read_maps(disc: &Path, campaign: bool) -> Option<Maps> {
         archive: Some(archive),
         list,
     })
+}
+
+/// The ids of the maps of worlds the original's list gives no `HasSpice`.
+fn without_spice(worlds: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let (mut world, mut spice) = (0, false);
+    for line in worlds.lines().map(str::trim) {
+        if line.starts_with("Type") {
+            (world, spice) = (ids.len(), false);
+        } else if line == "HasSpice" {
+            ids.truncate(world);
+            spice = true;
+        } else if let Some(id) = line.strip_prefix("Map ").filter(|_| !spice) {
+            ids.push(format!("#{}", id.trim()));
+        }
+    }
+    ids
 }
 
 /// Where a map's folder goes among the others: by the letter of its id, then its number.
@@ -267,6 +313,13 @@ pub fn name_of(text: &str, id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maps_of_worlds_without_spice_are_told_from_arrakis() {
+        let worlds = "Type Arrakis\r\nHasSpice\r\n\r\nType Heighliner\r\nMap H1\r\nMap H2\r\n\
+                      Type Dunes\r\nMap T1\r\nHasSpice\r\nMap T2\r\nType Caladan\r\nMap M47";
+        assert_eq!(without_spice(worlds), ["#H1", "#H2", "#M47"]);
+    }
 
     #[test]
     fn a_map_is_found_in_the_folder_its_id_starts_but_not_in_one_of_a_longer_id() {

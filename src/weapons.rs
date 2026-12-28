@@ -4,7 +4,7 @@
 //! nearest enemy in range, most only while standing still. Whatever can only fire straight
 //! ahead first turns to face its target.
 
-use crate::battlefield::{CELL_SIDE, Terrain, next_random};
+use crate::battlefield::{CELL_SIDE, Terrain, next_random, xorshift};
 use crate::game::{Faction, TeamColor};
 use crate::rules::{NOTHING, Section, figure, general, rules};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -1281,28 +1281,178 @@ impl Splat {
     }
 }
 
-/// A little whirlwind wandering over the land. It is only a sight: it hurts nobody.
+/// How many updates a storm takes to come up and to go down again: its model's `Surface` and
+/// `Sink`. It harms nobody meanwhile.
+const STORM_SURFACES: u32 = 150;
+const STORM_SINKS: u32 = 150;
+/// How far a storm goes each update, how far its way turns, and how near the map's edge it
+/// comes, as GAME.EXE has them (0x52c01a).
+const STORM_SPEED: f32 = 3.0;
+const STORM_TURN: f32 = 0.1;
+const STORM_EDGE: f32 = 300.0;
+/// A storm harms every so many updates what is on the squares this many round its own, and
+/// what flies this near it (0x52c24f).
+const STORM_HARMS_EVERY: u32 = 4;
+const STORM_SQUARES: i32 = 5;
+const STORM_REACH: f32 = 160.0;
+/// How many of the rules' `StormDamage` is one more chance to be carried off; what is left
+/// over is the health lost.
+const STORM_CHANCE: u32 = 64;
+/// Whom a storm carries off flies round it for so many updates, from the first of these
+/// distances out to the second, by so much each update, turning by these degrees and up to one
+/// more, and rising by this and up to as much again: GAME.EXE's own figures, which the rules
+/// leave as they are (0x525e40, 0x55c5bc).
+const SWEPT_UPDATES: u32 = 1100;
+const SWEPT_REACH: (f32, f32) = (60.0, 180.0);
+const SWEPT_OUT: f32 = 2.0;
+const SWEPT_TURN: f32 = 4.1;
+const SWEPT_RISE: f32 = 2.0;
+
+/// A sandstorm wandering over the land, harming what it goes over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tornado {
     pub at: Point,
-    heading: f32,
-    /// From 1 when it spins up down to 0.
-    pub life: f32,
-    /// How much life it loses each second.
-    fade: f32,
-    /// Keeps tornados from all turning alike.
-    pub phase: f32,
+    /// The way it goes, along x and z.
+    way: (f32, f32),
+    /// Updates since it came up, and until it is gone.
+    age: u32,
+    left: u32,
 }
 
 impl Tornado {
     /// How many seconds it has been about.
     pub fn age(&self) -> f32 {
-        (1.0 - self.life) / self.fade
+        self.age as f32 * UPDATE
     }
 
     /// How many seconds it has left.
     pub fn left(&self) -> f32 {
-        self.life / self.fade
+        self.left as f32 * UPDATE
+    }
+
+    /// Comes up somewhere past the map's middle, for a while by chance (0x544354).
+    fn rise(terrain: &Terrain, random: &mut u32) -> Self {
+        let (right, bottom) = terrain.extent();
+        let mut along = |extent: f32| {
+            let squares = (extent / CELL_SIDE) as u32;
+            let further = below(random, (squares as f32 * 0.4) as u32);
+            (squares / 2 + further) as f32 * CELL_SIDE
+        };
+        let (x, z) = (along(right), along(bottom));
+        let life = general("StormMinLife") as u32 + below(random, general("StormMaxLife") as u32);
+        Tornado {
+            at: (x, terrain.height_at(x, z), z),
+            way: (1.0, 1.0),
+            age: 0,
+            left: life + STORM_SINKS,
+        }
+    }
+
+    /// Whether it goes about and harms, neither coming up nor going down.
+    fn whirls(&self) -> bool {
+        self.age > STORM_SURFACES && self.left > STORM_SINKS
+    }
+
+    /// Goes on for an update, its way turning by chance, but back from the map's edge.
+    fn wander(&mut self, terrain: &Terrain, random: &mut u32) {
+        let (right, bottom) = terrain.extent();
+        let turn = next_random(random) * TAU;
+        let along = |at: f32, way: f32, turn: f32, extent: f32| {
+            let at = at + way * STORM_SPEED;
+            if at < STORM_EDGE {
+                (STORM_EDGE, 1.0)
+            } else if at > extent - STORM_EDGE {
+                (extent - STORM_EDGE, -1.0)
+            } else {
+                (at, way + turn * STORM_TURN)
+            }
+        };
+        let (x, east) = along(self.at.0, self.way.0, turn.cos(), right);
+        let (z, south) = along(self.at.2, self.way.1, turn.sin(), bottom);
+        let length = east.hypot(south).max(f32::EPSILON);
+        self.way = (east / length, south / length);
+        self.at = (x, terrain.height_at(x, z), z);
+    }
+
+    /// Whether it harms this unit now.
+    fn reaches(&self, unit: &Unit) -> bool {
+        let square = |along: f32| (along / CELL_SIDE).floor() as i32;
+        let near = |(u, v): (i32, i32)| {
+            (u - square(self.at.0)).abs() <= STORM_SQUARES
+                && (v - square(self.at.2)).abs() <= STORM_SQUARES
+        };
+        if unit.kind.flies() {
+            (unit.x - self.at.0).hypot(unit.z - self.at.2) < STORM_REACH
+        } else if unit.kind.is_building() {
+            unit.blocking_squares().any(near)
+        } else {
+            near((square(unit.x), square(unit.z)))
+        }
+    }
+
+    /// Harms what is near it: some it carries off instead, by a chance out of the rules'
+    /// `StormKillChance`, and returns them.
+    fn harm(&self, units: &mut [Unit], random: &mut u32) -> Vec<Swept> {
+        let mut swept = Vec::new();
+        for unit in units.iter_mut().filter(|u| u.alive && self.reaches(u)) {
+            let damage = unit.role.storm_damage(unit.house);
+            let chance = if unit.kind.flies() {
+                0
+            } else {
+                damage / STORM_CHANCE
+            };
+            if chance > 0 && xorshift(random) & (general("StormKillChance") as u32) < chance {
+                swept.push(Swept {
+                    unit: *unit,
+                    left: SWEPT_UPDATES,
+                });
+                unit.health = 0.0;
+                unit.wound = Wound::Eaten;
+            } else {
+                unit.health -= (damage % STORM_CHANCE) as f32;
+            }
+            if unit.health <= 0.0 {
+                unit.alive = false;
+                unit.selected = false;
+            }
+        }
+        swept
+    }
+}
+
+/// A number by chance less than this one, or 0.
+fn below(random: &mut u32, most: u32) -> u32 {
+    (xorshift(random) & 0xFFFF) % most.max(1)
+}
+
+/// How many updates until the next storm comes up.
+fn storm_wait(random: &mut u32) -> u32 {
+    general("StormMinWait") as u32 + below(random, general("StormMaxWait") as u32)
+}
+
+/// Somebody a storm has carried off, lost already, whirling round it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Swept {
+    pub unit: Unit,
+    /// Updates until it is gone.
+    left: u32,
+}
+
+impl Swept {
+    /// Whirls on for an update round a storm here.
+    fn whirl(&mut self, (x, _, z): Point, random: &mut u32) {
+        self.left -= 1;
+        let (nearest, farthest) = SWEPT_REACH;
+        let since = 1.0 - self.left as f32 / SWEPT_UPDATES as f32;
+        let out = (self.unit.x - x, self.unit.z - z);
+        let distance = out.0.hypot(out.1);
+        let wanted = nearest + (farthest - nearest) * since;
+        let distance = distance + (wanted - distance).clamp(-SWEPT_OUT, SWEPT_OUT);
+        let turn = (SWEPT_TURN + next_random(random)).to_radians();
+        let (sin, cos) = (out.1.atan2(out.0) + turn).sin_cos();
+        (self.unit.x, self.unit.z) = (x + cos * distance, z + sin * distance);
+        self.unit.y += SWEPT_RISE * (1.0 + next_random(random));
+        self.unit.heading += turn;
     }
 }
 
@@ -1696,11 +1846,15 @@ pub struct Combat {
     pub craters: HashMap<(i32, i32), u8>,
     /// The trails of what has gone, dying away.
     pub trails: Vec<Trail>,
-    pub tornados: Vec<Tornado>,
-    /// How long until another tornado may spin up.
-    tornado_wait: f32,
-    /// Where tornados get their wandering from, apart from the explosions' scatter.
+    /// The sandstorm there is, and whom it has carried off.
+    pub tornado: Option<Tornado>,
+    pub swept: Vec<Swept>,
+    /// How many updates until the next one comes up, if any does in this battle.
+    tornado_wait: Option<u32>,
+    /// Where storms get their chances from, apart from the explosions' scatter.
     tornado_random: u32,
+    /// How long since the last update of theirs.
+    tornado_since: f32,
     pub bodies: Vec<Body>,
     pub debris: Vec<DebrisPiece>,
     /// Where the next explosion's scatter comes from.
@@ -2182,43 +2336,57 @@ impl Combat {
         }
     }
 
-    /// Spins up the odd tornado out of the sand, and walks those there are over the land. Where
-    /// there is no sand, as on the Heighliner's deck, none spins up.
-    pub fn stir_tornados(&mut self, terrain: &Terrain, dt: f32) {
-        const AT_ONCE: usize = 3;
-        const SPEED: f32 = 90.51;
-        let mut random = self.tornado_random | 1;
-        self.tornado_wait -= dt;
-        if self.tornado_wait <= 0.0 && self.tornados.len() < AT_ONCE {
-            self.tornado_wait = 4.0 + next_random(&mut random) * 8.0;
-            let (x, z) = terrain.random_point(&mut random);
-            if terrain.ground_at(x, z) == crate::battlefield::Ground::Sand {
-                self.tornados.push(Tornado {
-                    at: (x, terrain.height_at(x, z), z),
-                    heading: next_random(&mut random) * TAU,
-                    life: 1.0,
-                    fade: 1.0 / (18.0 + next_random(&mut random) * 16.0),
-                    phase: next_random(&mut random) * TAU,
-                });
-            }
+    /// Has sandstorms come in this battle, by chances from this seed.
+    pub fn expect_storms(&mut self, seed: u32) {
+        self.tornado_random = seed | 1;
+        self.tornado_wait = Some(storm_wait(&mut self.tornado_random));
+    }
+
+    /// Has the sandstorm that is due come up, wander, harm what it goes over and go down
+    /// again, one at a time, as GAME.EXE does (0x5442b0, 0x52bed0).
+    pub fn storm(&mut self, units: &mut [Unit], terrain: &Terrain, dt: f32) {
+        self.tornado_since += dt;
+        while self.tornado_since >= UPDATE {
+            self.tornado_since -= UPDATE;
+            self.storm_on(units, terrain);
         }
-        for tornado in &mut self.tornados {
-            let mut next = || next_random(&mut random);
-            tornado.life -= tornado.fade * dt;
-            tornado.heading += (next() - 0.5) * 2.5 * dt;
-            let (sin, cos) = tornado.heading.sin_cos();
-            let (x, z) = (
-                tornado.at.0 + cos * SPEED * dt,
-                tornado.at.2 + sin * SPEED * dt,
-            );
-            if terrain.can_walk(x, z) {
-                tornado.at = (x, terrain.height_at(x, z), z);
-            } else {
-                tornado.heading += PI * (0.5 + next());
-            }
+    }
+
+    /// One update of the sandstorm.
+    fn storm_on(&mut self, units: &mut [Unit], terrain: &Terrain) {
+        let Some(wait) = &mut self.tornado_wait else {
+            return;
+        };
+        let random = &mut self.tornado_random;
+        // While one goes about the next is not waited for yet.
+        if self.tornado.is_none_or(|t| t.left <= STORM_SINKS) {
+            *wait = wait.saturating_sub(1);
         }
-        self.tornados.retain(|t| t.life > 0.0);
-        self.tornado_random = random;
+        match &mut self.tornado {
+            Some(tornado) => {
+                tornado.age += 1;
+                tornado.left -= 1;
+                if tornado.left == STORM_SINKS {
+                    *wait = storm_wait(random);
+                }
+                if tornado.whirls() {
+                    tornado.wander(terrain, random);
+                    if tornado.age % STORM_HARMS_EVERY == 0 {
+                        self.swept.extend(tornado.harm(units, random));
+                    }
+                }
+                for swept in &mut self.swept {
+                    swept.whirl(tornado.at, random);
+                }
+                self.swept.retain(|swept| swept.left > 0);
+                if tornado.left == 0 {
+                    self.tornado = None;
+                    self.swept.clear();
+                }
+            }
+            None if *wait == 0 => self.tornado = Some(Tornado::rise(terrain, random)),
+            None => {}
+        }
     }
 
     fn step(&mut self, units: &mut [Unit], teams: &Relations, terrain: &Terrain, dt: f32) {
@@ -3337,7 +3505,8 @@ crate::save::saved! {
     struct Shot { shooter, target, aim, start, at, before, direction, left, airborne, arc, updates, since, trail, number }
     struct Blast { explosion, at, direction, age, shooter, number }
     struct Splat { kind, at, shooter, lit, age, left, since, number }
-    struct Tornado { at, heading, life, fade, phase }
+    struct Tornado { at, way, age, left }
+    struct Swept { unit, left }
     struct DebrisPiece { debris, at, before, ways, ways_before, velocity, spin, left, since, trail }
     struct Body { unit, wound, second, age }
     enum Giver { Unit(id), Body(id), Site(id), Burning(id), Stricken(id), Shot(number), Blast(number), Splat(number) }
@@ -3349,7 +3518,7 @@ crate::save::saved! {
     struct Ruin { unit, age }
     struct Noise { unit, made }
     enum Made { Fired { second }, Died { wound, second }, Shield { up }, Projected }
-    struct Combat { volleys, shots, numbered, blasts, blasts_heard, splats, craters, trails, tornados, tornado_wait, tornado_random, bodies, debris, random, launches, spectacles, shows_heard, ruins, noises, emitters, posed, motes, motes_since }
+    struct Combat { volleys, shots, numbered, blasts, blasts_heard, splats, craters, trails, tornado, swept, tornado_wait, tornado_random, tornado_since, bodies, debris, random, launches, spectacles, shows_heard, ruins, noises, emitters, posed, motes, motes_since }
 }
 
 #[cfg(test)]
@@ -4647,26 +4816,99 @@ mod tests {
     }
 
     #[test]
-    fn tornados_come_along_on_their_own_and_stay_on_the_land() {
+    fn a_storm_comes_after_its_wait_wanders_within_the_map_and_goes_again() {
         let terrain = Terrain::open_with_cliff(0.0, 2715.0, 271.5);
+        let mut calm = Combat::default();
         let mut combat = Combat::default();
-        let mut seen = false;
-        for _ in 0..2000 {
-            combat.stir_tornados(&terrain, 0.05);
-            for tornado in &combat.tornados {
-                seen = true;
-                assert!(terrain.can_walk(tornado.at.0, tornado.at.2), "{tornado:?}");
+        combat.expect_storms(7);
+        let first = combat.tornado_wait.unwrap();
+        assert!((7500..9000).contains(&first), "{first}");
+        for _ in 0..first {
+            assert_eq!(combat.tornado, None);
+            combat.storm_on(&mut [], &terrain);
+            calm.storm_on(&mut [], &terrain);
+        }
+        let risen = combat.tornado.expect("it comes up");
+        assert_eq!(calm.tornado, None, "none unless they are expected");
+        let mut lived = 0;
+        while let Some(tornado) = combat.tornado {
+            let (right, bottom) = terrain.extent();
+            assert!(
+                lived < 150 || tornado.at.0 >= STORM_EDGE && tornado.at.0 <= right - STORM_EDGE
+            );
+            assert!(
+                lived < 150 || tornado.at.2 >= STORM_EDGE && tornado.at.2 <= bottom - STORM_EDGE
+            );
+            if lived == 150 {
+                assert_eq!(tornado.at, risen.at, "it stays while it comes up");
+            }
+            combat.storm_on(&mut [], &terrain);
+            lived += 1;
+        }
+        assert!((2000..4500).contains(&(lived - STORM_SINKS)), "{lived}");
+        assert!(
+            combat.tornado_wait.unwrap() > 7300,
+            "then the next is waited for"
+        );
+    }
+
+    #[test]
+    fn a_storm_wears_down_all_it_reaches_and_carries_infantry_off() {
+        let at = (640.0, 0.0, 640.0);
+        let tornado = Tornado {
+            at,
+            way: (1.0, 0.0),
+            age: 200,
+            left: 1000,
+        };
+        let one = |role: Role, x: f32| {
+            let mut unit = Unit::for_test(x, 640.0, role.kind());
+            unit.role = role;
+            unit.health = 1000.0;
+            unit
+        };
+        let mut units = [
+            one(Role::HkAssault, 640.0),
+            one(Role::HkAssault, 640.0 + 6.0 * CELL_SIDE),
+            one(Role::AdvCarryall, 640.0 + 159.0),
+        ];
+        assert_eq!(tornado.harm(&mut units, &mut 1), []);
+        assert_eq!(units.map(|u| u.health), [990.0, 1000.0, 990.0]);
+
+        // Three chances in 128 each time for a scout, two for light infantry.
+        let (mut random, mut taken) = (1, 0);
+        for _ in 0..12_800 {
+            let mut scout = [one(Role::Scout, 640.0)];
+            let swept = tornado.harm(&mut scout, &mut random);
+            if let [swept] = swept[..] {
+                assert!(!scout[0].alive && scout[0].wound == Wound::Eaten);
+                assert_eq!(swept.unit.health, 1000.0);
+                taken += 1;
+            } else {
+                assert_eq!(scout[0].health, 990.0);
             }
         }
-        assert!(seen);
-        assert!(combat.tornados.len() <= 3);
+        assert!((230..370).contains(&taken), "{taken} of 300");
+    }
 
-        let deck = Terrain::open_rock();
-        let mut combat = Combat::default();
-        for _ in 0..2000 {
-            combat.stir_tornados(&deck, 0.05);
+    #[test]
+    fn whom_a_storm_carries_off_whirls_out_and_up_round_it() {
+        let mut swept = Swept {
+            unit: Unit::for_test(650.0, 640.0, UnitKind::Infantry),
+            left: SWEPT_UPDATES,
+        };
+        let (at, mut random) = ((640.0, 0.0, 640.0), 1);
+        let out = |swept: &Swept| (swept.unit.x - 640.0).hypot(swept.unit.z - 640.0);
+        for _ in 0..100 {
+            swept.whirl(at, &mut random);
         }
-        assert!(combat.tornados.is_empty(), "none without sand");
+        assert!((60.0..75.0).contains(&out(&swept)), "{}", out(&swept));
+        assert!((200.0..400.0).contains(&swept.unit.y), "{}", swept.unit.y);
+        for _ in 100..SWEPT_UPDATES {
+            swept.whirl(at, &mut random);
+        }
+        assert!((out(&swept) - 180.0).abs() < 1.0);
+        assert_eq!(swept.left, 0);
     }
 
     #[test]

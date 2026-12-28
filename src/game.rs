@@ -3153,7 +3153,7 @@ impl Game {
         // Its radar goes out while its owner is short of power; the script's never does, as
         // the original's side flag for it is looked at before the power (0x53ef10).
         self.radar_given
-            || !units::is_short_of_power(&self.units, self.player)
+            || units::is_powered(&self.units, self.player)
                 && self.units.iter().any(|u| {
                     u.alive
                         && u.owner == self.player
@@ -4524,7 +4524,7 @@ impl Game {
         if let Site::Building(role, left) = self.site
             && self.can_produce(role)
         {
-            let dt = dt * units::work_pace(&self.units, self.player);
+            let dt = dt * units::work_pace(&self.units, self.player, role, self.site_house);
             let terms = self.build_terms(self.player);
             let left = units::work_and_pay(
                 (role, self.site_house),
@@ -5730,7 +5730,7 @@ impl Game {
             .collect();
         self.crates.extend(left_behind);
         for unit in self.units.iter().filter(|u| !u.alive) {
-            // What a worm swallowed is gone whole, as the original takes it off the map.
+            // What a worm swallowed or a storm carried off is gone whole, as the original takes it off the map.
             if unit.wound != units::Wound::Eaten {
                 self.combat.throw_debris(unit);
                 if unit.kind == UnitKind::Infantry {
@@ -6731,6 +6731,18 @@ impl Game {
             false => Vec::new(),
         };
         self.combat = Combat::default();
+        // GAME.EXE has storms in skirmishes and in the campaign's battles for territories
+        // (0x490327), and none in its missions' (0x490fff) or the tutorial (0x4e553a).
+        let storms = match kind {
+            BattleKind::Skirmish => true,
+            BattleKind::Campaign => {
+                matches!(self.mission, Some(Mission::Attack(_) | Mission::Defend(..)))
+            }
+            BattleKind::Tutorial => false,
+        };
+        if storms && maps::is_on_arrakis(map) {
+            self.combat.expect_storms(self.start_random);
+        }
         self.worms = units::Worms::new(map as u32 * 2 + 5);
         self.aiming_strike = false;
         self.click_mode = None;
@@ -8364,7 +8376,7 @@ impl Game {
                 self.combat.hear(unit, Made::Projected);
             }
         }
-        self.combat.stir_tornados(terrain, dt);
+        self.combat.storm(&mut self.units, terrain, dt);
         self.deliver_cash();
         self.reinforce(dt);
         self.worms.feel_bodies(&self.units);
@@ -16493,7 +16505,7 @@ mod tests {
                 "owner {owner} powers it"
             );
             assert!(
-                !units::is_short_of_power(&game.units, owner),
+                units::is_powered(&game.units, owner),
                 "owner {owner} is not short of power"
             );
             for role in [Role::Barracks, Role::Factory] {
@@ -21312,7 +21324,7 @@ mod tests {
     }
 
     #[test]
-    fn windtraps_make_the_power_buildings_use_and_short_of_it_turrets_stop_and_work_slows() {
+    fn windtraps_make_the_power_buildings_use_and_short_of_it_turrets_stop() {
         let mut game = in_battle();
         let (made, used) = game.player_power();
         assert_eq!(made, 400, "four windtraps");
@@ -21336,7 +21348,7 @@ mod tests {
             left -= usize::from(goes);
             !goes
         });
-        assert!(units::is_short_of_power(&game.units, 0));
+        assert!(!units::is_powered(&game.units, 0));
         assert_eq!(game.power_to_spare(), 0.0);
         game.update(0.1);
         assert!(turret(&game).unpowered, "the advanced turret stops");
@@ -21347,13 +21359,11 @@ mod tests {
                 .all(|u| !u.unpowered),
             "the lesser one needs none"
         );
-        // And what is built goes up at half the pace.
+        // What is built goes up at its whole pace all the same.
         let cell = cell_of(&game, BuildTab::Buildings, Role::Windtrap);
         click_hud(&mut game, Action::BuildTab(BuildTab::Buildings));
         click_hud(&mut game, Action::BuildCell(cell));
         game.update(Role::Windtrap.build_seconds(Faction::Atreides) + 0.1);
-        assert!(matches!(game.site, Site::Building(Role::Windtrap, _)));
-        game.update(Role::Windtrap.build_seconds(Faction::Atreides));
         assert_eq!(game.site, Site::Ready(Role::Windtrap));
 
         // With none at all, what needs a windtrap is not on offer.
@@ -22840,10 +22850,14 @@ mod tests {
         (setup.crates, setup.living_world, setup.prebuilt_base) = (true, true, true);
         assert!(play_on(&mut games, |games| games[1].skirmish == games[0].skirmish));
         start_together(&mut games);
-        for minute in 0..5 {
+        // Long enough for the first sandstorm to come and go about.
+        let mut stormy = false;
+        for minute in 0..8 {
             play_turns(&mut games, 900);
             assert!(is_alike(&games), "minute {minute}");
+            stormy |= games[0].combat.tornado.is_some();
         }
+        assert!(stormy);
 
         // All of them, or those from the one named in the environment on.
         let from = std::env::var("FROM_MISSION").unwrap_or_default();

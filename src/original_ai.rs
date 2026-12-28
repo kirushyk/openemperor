@@ -647,7 +647,7 @@ impl OriginalAi {
                 (role, role.build_seconds(house))
             }
         };
-        let dt = dt * units::work_pace(units, owner);
+        let dt = dt * units::work_pace(units, owner, role, house);
         let left = units::work_and_pay((role, house), left, dt, money, self.terms);
         self.building = Some((role, left));
         if left > 0.0 {

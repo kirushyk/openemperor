@@ -1,10 +1,10 @@
 ---
 id: TASK-198
 title: Projectile trajectories as the original
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-24T18:55:00Z'
-updated_date: '2026-12-28T12:02:00Z'
+updated_date: '2026-12-28T13:55:00Z'
 labels: []
 dependencies: []
 ordinal: 393000
@@ -18,8 +18,8 @@ Check every projectile's flight path against GAME.EXE and the rules
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Every projectile kind flies the original's path (straight, arcing, homing) with its rules' figures
-- [ ] #2 Tests cover each kind of path
+- [x] #1 Every projectile kind flies the original's path (straight, arcing, homing) with its rules' figures
+- [x] #2 Tests cover each kind of path
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -29,3 +29,9 @@ Started. Rules: homing missiles (HEAT_B, Rocket_B, DevRocket_B…) Speed 28 Turn
 
 2026-12-28: straight, lobbed (BulletGravity) and homing (HomingDelay, TurnRate) paths are done and described in docs/game-exe.md, How a bullet flies; to check off once their tests are confirmed.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Straight, lobbed (BulletGravity) and homing (HomingDelay, TurnRate) paths fly by the rules' figures as GAME.EXE has them; docs/game-exe.md, How a bullet flies. Tests cover each and pass.
+<!-- SECTION:FINAL_SUMMARY:END -->

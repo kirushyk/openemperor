@@ -119,7 +119,7 @@ only that subsystem uses, and *Code* where the code refers to it.
 | Turrets | `TurretControl.CPP` `0x221b00` | | Our own aiming | TASK-152 |
 | Sandstorms | `sandstormobject.cpp` `0x21f36c` | `0x12be08` | Done in battles, not on the campaign's map (see below) | TASK-155 |
 | Sandworms | `AiSurfaceWorm.cpp` `0x1eade0`, `unitWorm.cpp` `0x222bc0` | `0x6d9b2`, `0x171578` | Surface worms, worms from below, wormsigns; no worm riders | TASK-182 |
-| Crates | `crate.cpp` `0x1f4658`, `CashCrate` … `StepOnCrate` `0x1f467c`–`0x1f46a8` | `0x9edeb`, `0x9f1bc`–`0x9f3f9` | Money crates from wrecks | TASK-157 |
+| Crates | `crate.cpp` `0x1f4658`, `CashCrate` … `StepOnCrate` `0x1f467c`–`0x1f46a8` | `0x9edeb`, `0x9f1bc`–`0x9f3f9` | The same, but the computer goes after those it cannot see too | TASK-157, TASK-395 |
 | AI: base building | `AiConstructionManager.cpp` `0x1e5684` | `0x2e667` | Our own | TASK-158 |
 | AI: tactics and scripts | `0x1ea4a4`, `0x1ea420` | `0x4e292`, `0x4e19f` | Our own | TASK-159 |
 | AI: patterns, units | `0x1e7988`–`0x1e8024`, `0x1ed028`–`0x1ed690` | `0x3f3f1`, `0x405d4`, `0x40288` | Our own | TASK-160 |
@@ -190,6 +190,40 @@ The campaign's storms (`0x497000`) are another thing: they close territories of 
 until the next battle (`0x492240`). In the first phase it is one of each enemy's that border the
 player's, the first with no minor house; in the next two one by chance, and one more by chance if
 there are more than three. We have none.
+
+## Crates
+
+A battle with its crates on (`+0x49` of what `0x7c86dc` points at), which only a skirmish or a
+game with others can have and which is off from the first (`0x53402f`), scatters them
+(`0x593d30`):
+
+- An update puts one down one time in 200, and 1000 more for each crate already lying about, of
+  whatever kind; with more than three none.
+- It goes on a square by chance of the whole map, and only if all the squares it takes, of the
+  rules' `[Crate]` `Size`, are of its `Terrain` and have nobody on them (`0x596c40`).
+- It lies for `Lifespan` updates (`0x49f0e0`). One with `Health = -1` lies until found.
+
+What goes on the ground opens it by coming onto any of its squares (`0x561240`, `0x49f110`). A
+crate whose kind has a `CrateGiftObject` holds that; any other one of six things, each as likely
+(`0x49ee0d`, the switch at `0x49f47c`):
+
+| | Holds |
+| --- | --- |
+| 0 | Money: `CASH`'s number, or 1000 without it. Shown by `CashCrate` |
+| 1 | Its opener goes invisible as one that is `Stealthed` does (`+0x6f` bit 4). `StealthCrate` |
+| 2 | A unit of any kind with `CrateGift`, each as likely, once opened |
+| 3 | The crate's `Resource` goes off. The rules have it taken out: nothing |
+| 4 | The whole map seen by its opener's side. `UnShroudCrate` |
+| 5 | Its opener raised a level (`0x4c35a0`), with `VetLevelFX`; with none above, money as 0 |
+
+All play `StepOnCrate`. Outside a skirmish a side the computer runs opens one for nothing
+(`0x49f18c`). A script's `NewCrateUnit`, `Bomb`, `Stealth`, `Cash` and `Shroud` put down one
+holding 2, 3, 1, 0 and 4.
+
+In a skirmish the computer goes after crates too (`0x4504f0`): with ten things of its own, one
+time in 350 for each point of its difficulty whenever it looks for something to do, it sends one
+unit of the set `fast` to a crate it can see, unless one goes within eight squares of it already.
+Ours goes after any crate, seen or not.
 
 ## What we have that the map confirms
 

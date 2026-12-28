@@ -13139,7 +13139,7 @@ mod tests {
         assert!(game.crates.is_empty(), "none with crates off");
     }
 
-    /// A battle in which the player has one vehicle and no one else but buildings, and its
+    /// A battle in which the player has one Sand Bike and no one else but buildings, and its
     /// place among the units.
     fn with_one_vehicle() -> (Game, usize) {
         let mut game = in_battle();
@@ -13148,6 +13148,7 @@ mod tests {
         let stays = |u: &Unit| u.id == id || u.owner != 0 || u.kind.is_building();
         game.units.retain(stays);
         let finder = game.units.iter().position(|u| u.id == id).unwrap();
+        game.units[finder].role = Role::AtTrike;
         (game, finder)
     }
 
@@ -13167,7 +13168,8 @@ mod tests {
         use units::Gift;
         let (before, _) = with_one_vehicle();
         let (game, finder) = having_opened(Gift::Stealth);
-        assert!(!before.units[finder].can_cloak() && game.units[finder].can_cloak());
+        assert!(!before.units[finder].can_cloak());
+        assert!(game.units[finder].can_cloak());
 
         let (game, finder) = having_opened(Gift::Promotion);
         assert_eq!(game.units[finder].rank(), before.units[finder].rank() + 1);

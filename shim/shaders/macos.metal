@@ -142,7 +142,7 @@ static float sun_on(float3 world, float3 normal, constant Sky &sky, depth2d<floa
 }
 /* What the lights burning on the map give a point: searchlights, fires, explosions. */
 static float3 lights_on(float3 world, float3 normal, constant Sky &sky) {
-  float3 light = float3(0.0), blasts = float3(0.0);
+  float3 light = float3(0.0);
   for (int i = 0; i < sky.light_count; i++) {
     float3 to = float3(sky.lights[i].place) - world;
     float away = length(to), radius = sky.lights[i].radius;
@@ -150,7 +150,7 @@ static float3 lights_on(float3 world, float3 normal, constant Sky &sky) {
       /* An explosion's falls off as GAME.EXE has it (0x4acbc0): to a 33rd where it ends. */
       float squared = (33.3333 - 0.001 * radius) / (radius * radius);
       float strength = away < radius ? 1.0 / (0.00001 + 0.001 * away + squared * away * away) : 0.0;
-      blasts += float3(sky.lights[i].color) * strength * max(dot(normal, to / away), 0.0);
+      light += float3(sky.lights[i].color) * strength * max(dot(normal, to / away), 0.0);
       continue;
     }
     float reach = away / radius;
@@ -159,7 +159,7 @@ static float3 lights_on(float3 world, float3 normal, constant Sky &sky) {
     light += float3(sky.lights[i].color) * fall * fall * side;
   }
   /* However many there are, they light it no brighter than it is, as Direct3D has them. */
-  return light + min(blasts, 1.0);
+  return min(light, 1.0);
 }
 static float3 sun_light_on(float3 color, float3 normal, float in_sun, constant Sky &sky) {
   return color * (sky.air + sky.sunlight * max(dot(normal, sky.sun), 0.0) * in_sun);

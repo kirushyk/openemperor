@@ -22850,10 +22850,14 @@ mod tests {
         (setup.crates, setup.living_world, setup.prebuilt_base) = (true, true, true);
         assert!(play_on(&mut games, |games| games[1].skirmish == games[0].skirmish));
         start_together(&mut games);
-        for minute in 0..5 {
+        // Long enough for the first sandstorm to come and go about.
+        let mut stormy = false;
+        for minute in 0..8 {
             play_turns(&mut games, 900);
             assert!(is_alike(&games), "minute {minute}");
+            stormy |= games[0].combat.tornado.is_some();
         }
+        assert!(stormy);
 
         // All of them, or those from the one named in the environment on.
         let from = std::env::var("FROM_MISSION").unwrap_or_default();

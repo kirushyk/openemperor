@@ -1,9 +1,10 @@
 ---
 id: TASK-397
 title: The gunship and the ornithopter attack as the original's
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T15:55:00Z'
+updated_date: '2026-12-28T17:15:00Z'
 labels: []
 dependencies: []
 ordinal: 595000

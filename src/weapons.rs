@@ -2442,7 +2442,7 @@ impl Combat {
                 mend(units, i, dt);
                 continue;
             }
-            if !units[i].has_rockets() || !may_fire(&units[i]) {
+            if !units[i].has_rockets() || !may_fire(&units[i]) || units[i].breaks_off() {
                 continue;
             }
             let ready = units[i].cooldown <= RELOAD_SLACK
@@ -2470,6 +2470,10 @@ impl Combat {
             {
                 units[i].cooldown = gun.reload;
                 self.open_fire(units, i, false, aim);
+                if units[i].role == Role::HkGunship {
+                    let right = next_random(self.random()) < 0.5;
+                    units[i].loop_off(if right { 1.0 } else { -1.0 });
+                }
             }
         }
     }
@@ -3137,7 +3141,7 @@ fn choose_place(unit: &Unit, terrain: &Terrain) -> Option<Point> {
         return None;
     };
     let place = (x, terrain.height_at(x, z), z);
-    let reached = unit.can_fire_at_ground() && distance(unit.center(), place) <= unit.range();
+    let reached = unit.can_fire_at_ground() && unit.reaches_place((x, z));
     reached.then_some(place)
 }
 
@@ -3316,8 +3320,7 @@ fn choose_target(
             } else {
                 unit.can_attack_when_told(&units[t], teams)
             };
-            fit && reaches(gun, &units[t])
-                && distance(unit.center(), units[t].center()) <= unit.range()
+            fit && reaches(gun, &units[t]) && unit.reaches(&units[t])
         })
         .or_else(|| nearest_enemy(units, shooter, teams, gun))
 }
@@ -3335,7 +3338,7 @@ fn nearest_enemy(
     for (i, unit) in units.iter().enumerate() {
         if units[shooter].fires_on_sight(unit, teams)
             && reaches(gun, unit)
-            && distance(from, unit.center()) <= units[shooter].range()
+            && units[shooter].reaches(unit)
             && unit.kind != UnitKind::Building
         {
             let away = distance(from, unit.center());
@@ -4319,8 +4322,9 @@ mod tests {
 
     #[test]
     fn from_high_ground_a_unit_fires_a_tile_farther_for_each_height_level() {
-        // A Sardaukar's rifle reaches 9 tiles, and 10 from 64 up, GAME.EXE's first level.
-        let far = 9.5 * CELL_SIDE;
+        // A Sardaukar's rifle reaches 9 tiles, and 10 from 64 up, GAME.EXE's first level, to
+        // the near side of a target one tile wide.
+        let far = 10.0 * CELL_SIDE;
         for (y, hits) in [(0.0, false), (63.0, false), (64.0, true)] {
             let mut rifle = as_role(Role::ImSardaukar, 0.0, 2715.0);
             rifle.y = y;

@@ -225,6 +225,15 @@ time in 350 for each point of its difficulty whenever it looks for something to 
 unit of the set `fast` to a crate it can see, unless one goes within eight squares of it already.
 Ours goes after any crate, seen or not.
 
+## How far a gun reaches
+
+A target is in reach (`0x150950`) if it is no more than the bullet's `MaxRange` in tiles away along
+the ground: heights count for nothing. What it is off by along x and along z is each less by half
+its `Size`, 1 for a building, which is aimed at in the nearest of its squares. A level's
+`ExtraRange`, `InfRockRangeBonus` and `HeightRangeBonus` add to `MaxRange`, except for what is
+lobbed. The original measures from the middle of the square the shooter is on, ours from where it
+is.
+
 ## Promotions
 
 Each update a unit looks whether its score reaches a further level (`0x4c2500`). If so it keeps
@@ -624,8 +633,19 @@ always from +z round towards +x, and goes on a quarter of its `Speed` along its 
    `TurnRate` instead: a circle of `Speed / TurnRate`, whose middle is the place it was sent to.
 
 One that attacks (`0x165480`) flies at its target until that is in reach, and then goes round the
-wide circle from where it is, until it is out of reach again. The gunship and the ornithopter
-have ways of their own to attack, which we have not followed.
+wide circle from where it is, until it is out of reach again.
+
+A gunship flies at its target until it has it in reach and fires (`0x169dc5`), and then a loop, on
+which it fires at nothing (`0x169ac0`): straight on for π / (2 `TurnRate`) updates at its full
+`Speed`, round by its `TurnRate` an update for π / `TurnRate`, one way or the other by chance, and
+both once more, which brings it back to where it began.
+
+An ornithopter takes the first of eight places about its target that no other of its side's at
+that target has (`0x16e640`), each an eighth of the way round from the last, the first towards +x,
+a tile within its range (`0x16e750`); with none left it makes for the target. There it stays with
+its nose on the target, and once that has been in reach for 80 updates slides round it for 20, 0.02
+radians each, one way or the other by chance, firing at nothing (`0x16e9d0`). Then it stays again
+for as long. With its target out of reach it makes for its place again.
 
 No flier moves to where it would touch another (`0x041bc0`), as spheres of 16 a square of `Size`.
 It stays, and one of the two makes room (`0x043f10`): one with nothing to do (state `0x15`) goes

@@ -364,6 +364,11 @@ const LEANS_FROM: f32 = 0.1;
 /// The share of its speed what circles goes at, and the shares of its `TurnRate` it turns at:
 /// on the half circle out from its point, and then round it (0x441ce0).
 const CIRCLING_SPEED: f32 = 0.25;
+/// For how many updates an ornithopter fires at its target from where it hovers, up to which it
+/// then slides round it, and how far each of them, in radians (0x56ea0e).
+const HOVERS: f32 = 80.0;
+const SLIDES_UNTIL: f32 = 100.0;
+const SLIDES_BY: f32 = 0.02;
 const TURN_OUT: f32 = 0.5;
 const TURN_ROUND: f32 = 0.25;
 /// Seconds an aircraft goes up to let another by (0x443f10), and the share of its speed it
@@ -2912,6 +2917,8 @@ pub struct Unit {
     pub bank: f32,
     /// How it circles, once it has come to where it was sent.
     circling: Option<Circling>,
+    /// How far it is with an attack of its own kind on its target.
+    sortie: Option<Sortie>,
     /// Seconds it goes on up yet, to let another aircraft by.
     rising: f32,
     /// How a machine on the ground lies along the slope under it, in radians: its nose up, and
@@ -3235,6 +3242,10 @@ impl Unit {
     fn side_it_goes_to(&self) -> f32 {
         if self.is_circling() {
             -FRAC_PI_2
+        } else if let Some(Sortie::Loop { leg, way, .. }) = self.sortie {
+            way * f32::from(leg % 2) * FRAC_PI_2
+        } else if let (true, Some(Sortie::Place { way, .. })) = (self.breaks_off(), self.sortie) {
+            -way * FRAC_PI_2
         } else if self.is_moving() {
             let (to_x, to_z) = (self.destination.0 - self.x, self.destination.1 - self.z);
             turn_between(self.heading, to_z.atan2(to_x))
@@ -3387,6 +3398,54 @@ impl Unit {
                 0.0
             };
         range * (1.0 + extra / 100.0) + rock + self.height_bonus() * CELL_SIDE
+    }
+
+    /// Sends a gunship that has fired at its target off on its loop, turning this way: 1 to its
+    /// right, -1 to its left.
+    pub fn loop_off(&mut self, way: f32) {
+        if self.target.is_some() {
+            self.sortie = Some(Sortie::Loop {
+                leg: 0,
+                left: self.loop_leg_seconds(0),
+                way,
+            });
+        }
+    }
+
+    /// How long a leg of a gunship's loop is: it turns right round on every other one, and goes
+    /// straight half as long on the rest.
+    fn loop_leg_seconds(&self, leg: u8) -> f32 {
+        let turned = if leg % 2 == 1 { PI } else { FRAC_PI_2 };
+        turned / self.role.turn_rate()
+    }
+
+    /// Whether it is off on its loop, or slides round its target, firing at nothing.
+    pub fn breaks_off(&self) -> bool {
+        match self.sortie {
+            Some(Sortie::Loop { .. }) => true,
+            Some(Sortie::Place { spent, .. }) => spent > HOVERS,
+            None => false,
+        }
+    }
+
+    /// Whether another is within its range.
+    pub fn reaches(&self, other: &Unit) -> bool {
+        self.reaches_with(self.range(), other)
+    }
+
+    /// Whether another is within this far of it, as GAME.EXE measures a gun's reach (0x550950):
+    /// along the ground however high either is, and to the nearest side of its `Size`, or of
+    /// the nearest square of a building.
+    fn reaches_with(&self, range: f32, other: &Unit) -> bool {
+        let (x, _, z) = other.stand((self.x, self.z));
+        let half = other.figures().size.unwrap_or(1.0) * CELL_SIDE / 2.0;
+        let off = |away: f32| (away.abs() - half).max(0.0);
+        off(x - self.x).hypot(off(z - self.z)) <= range
+    }
+
+    /// Whether a place on the ground is within its range.
+    pub fn reaches_place(&self, (x, z): (f32, f32)) -> bool {
+        (x - self.x).hypot(z - self.z) <= self.range()
     }
 
     /// Whether the deviator's gas can turn it, as the rules' `CanBeDeviated`: a machine, but
@@ -4461,6 +4520,7 @@ impl Unit {
             stride: 0.0,
             bank: 0.0,
             circling: None,
+            sortie: None,
             rising: 0.0,
             lean: [0.0; 2],
             wound: Wound::Shot,
@@ -4734,6 +4794,7 @@ fn place_unit(
         stride: 0.0,
         bank: 0.0,
         circling: None,
+        sortie: None,
         rising: 0.0,
         lean: [0.0; 2],
         wound: Wound::Shot,
@@ -6863,6 +6924,9 @@ pub fn set_gathering(units: &mut [Unit], point: (f32, f32)) {
 }
 
 fn set_target(unit: &mut Unit, target: Target) {
+    if unit.target != Some(target) {
+        unit.sortie = None;
+    }
     unit.target = Some(target);
     unit.boarding = None;
     unit.reset_progress();
@@ -6915,6 +6979,9 @@ pub fn order_attack_place(units: &mut [Unit], (x, z): (f32, f32)) {
 /// engineer that reaches its target building takes it over.
 fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
     for i in 0..units.len() {
+        if units[i].target.is_none() || !units[i].has_rockets() {
+            units[i].sortie = None;
+        }
         let Some(target) = units[i].target else {
             continue;
         };
@@ -6973,11 +7040,25 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
         if units[i].deployed || units[i].kind.is_building() {
             continue;
         }
+        if units[i].role == Role::AtOrni && units[i].has_rockets() {
+            take_place(units, i, terrain, (goal.0, goal.2));
+            continue;
+        }
         let in_reach = match target {
+            // With nothing to fire it goes right up to it.
+            _ if units[i].weapon == WeaponKind::Unarmed => false,
             Target::Unit(id) | Target::Rescue(id) if units[i].weapon == WeaponKind::Repair => {
                 units.iter().any(|u| u.id == id && units[i].is_beside(u))
             }
-            _ => distance(goal, units[i].center()) <= units[i].range() * ATTACK_REACH,
+            Target::Place(x, z) => {
+                (x - units[i].x).hypot(z - units[i].z) <= units[i].range() * ATTACK_REACH
+            }
+            Target::Unit(id) | Target::Forced(id) | Target::Rescue(id) | Target::RunOver(id) => {
+                let range = units[i].range() * ATTACK_REACH;
+                units
+                    .iter()
+                    .any(|u| u.id == id && units[i].reaches_with(range, u))
+            }
         };
         // What never stops circles from where it is once in reach, firing as it goes, and flies
         // back at its target once out of it (0x565736).
@@ -6987,7 +7068,9 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
                 turn_out: 0.0,
             });
         }
-        units[i].destination = if in_reach && !units[i].circles() {
+        // A gunship flies on at it until it has fired.
+        let stops = !units[i].circles() && units[i].role != Role::HkGunship;
+        units[i].destination = if in_reach && stops {
             (x, z)
         } else {
             (goal.0, goal.2)
@@ -7782,6 +7865,9 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
                 continue;
             }
             sink(units, i, terrain, dt);
+            if attack_its_way(units, i, terrain, dt) {
+                continue;
+            }
         }
         if !units[i].is_moving() {
             units[i].way = None;
@@ -7897,6 +7983,186 @@ fn settle(unit: &mut Unit, terrain: &Terrain, dt: f32) {
             let most = unit.role.turn_rate() * dt;
             unit.heading += turn.clamp(-most, most);
         }
+    }
+}
+
+/// How far a gunship or an ornithopter is with its own way to attack.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Sortie {
+    /// A gunship's loop, away from where it fired and back: which of its four legs it is on,
+    /// the seconds left of that, and the way it turns, 1 to its right and -1 to its left.
+    Loop { leg: u8, left: f32, way: f32 },
+    /// An ornithopter's place about its target: which of the eight, whether it has come to it,
+    /// how many updates it has had its target in reach there, and which way it slides round it
+    /// after `HOVERS` of them.
+    Place {
+        place: u8,
+        there: bool,
+        spent: f32,
+        way: f32,
+    },
+}
+
+/// Has an ornithopter make for its place about its target, one of eight that no other of its
+/// side's at that target has, a tile within its range (0x56e640, 0x56e750); or for the target
+/// itself with none left. Once there it stays.
+fn take_place(units: &mut [Unit], index: usize, terrain: &Terrain, goal: (f32, f32)) {
+    let unit = units[index];
+    if unit.sortie.is_none() {
+        let taken = |place: u8| {
+            units.iter().any(|u| {
+                u.alive
+                    && u.owner == unit.owner
+                    && u.target == unit.target
+                    && matches!(u.sortie, Some(Sortie::Place { place: its, .. }) if its == place)
+            })
+        };
+        units[index].sortie = (0..8)
+            .find(|&place| !taken(place))
+            .map(|place| Sortie::Place {
+                place,
+                there: false,
+                spent: 0.0,
+                way: 1.0,
+            });
+    }
+    let unit = &mut units[index];
+    let Some(Sortie::Place { place, there, .. }) = &mut unit.sortie else {
+        unit.destination = goal;
+        return;
+    };
+    if *there {
+        unit.destination = (unit.x, unit.z);
+        return;
+    }
+    let (sin, cos) = (f32::from(*place) * FRAC_PI_4).sin_cos();
+    let away = unit.range() - CELL_SIDE;
+    let (right, bottom) = terrain.extent();
+    // As something two squares wide stands, on the corners of squares.
+    let on_grid = |at: f32, most: f32| {
+        let most = (most - CELL_SIDE).max(CELL_SIDE);
+        ((at / CELL_SIDE).round() * CELL_SIDE).clamp(CELL_SIDE, most)
+    };
+    unit.destination = (
+        on_grid(goal.0 + cos * away, right),
+        on_grid(goal.1 + sin * away, bottom),
+    );
+    let has_come = !unit.is_moving();
+    if let Some(Sortie::Place { there, .. }) = &mut unit.sortie {
+        *there = has_come;
+    }
+}
+
+/// Has a gunship on its loop, or an ornithopter in its place, do what it does there. Whether it
+/// was either.
+fn attack_its_way(units: &mut [Unit], index: usize, terrain: &Terrain, dt: f32) -> bool {
+    match units[index].sortie {
+        Some(Sortie::Loop { leg, left, way }) => {
+            fly_loop(units, index, terrain, (leg, left, way), dt);
+            true
+        }
+        Some(Sortie::Place { there: true, .. }) => {
+            hover(units, index, terrain, dt);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Flies a gunship on along its loop at its full speed (0x569ac0): straight on, right round,
+/// straight on as far again and right round once more, back to where it began.
+fn fly_loop(
+    units: &mut [Unit],
+    index: usize,
+    terrain: &Terrain,
+    (leg, left, way): (u8, f32, f32),
+    dt: f32,
+) {
+    const LAST_LEG: u8 = 3;
+    let unit = &mut units[index];
+    if leg % 2 == 1 {
+        unit.heading += way * unit.role.turn_rate() * dt;
+    }
+    let left = left - dt;
+    unit.sortie = if left > 0.0 {
+        Some(Sortie::Loop { leg, left, way })
+    } else {
+        (leg < LAST_LEG).then(|| Sortie::Loop {
+            leg: leg + 1,
+            left: left + unit.loop_leg_seconds(leg + 1),
+            way,
+        })
+    };
+    let step = unit.speed() * dt;
+    let to = (
+        unit.x + unit.heading.cos() * step,
+        unit.z + unit.heading.sin() * step,
+    );
+    fly_to(units, index, terrain, to, dt);
+}
+
+/// Keeps an ornithopter in its place with its nose coming round to its target, for as long as
+/// it has that in reach; and after `HOVERS` updates slides it round the target one way or the
+/// other, up to the `SLIDES_UNTIL`th, to stay there again (0x56ee65, 0x56e9d0).
+fn hover(units: &mut [Unit], index: usize, terrain: &Terrain, dt: f32) {
+    let unit = units[index];
+    let target = match unit.target {
+        Some(Target::Place(x, z)) => Some(((x, z), unit.reaches_place((x, z)))),
+        Some(Target::Unit(id) | Target::Forced(id) | Target::Rescue(id) | Target::RunOver(id)) => {
+            units
+                .iter()
+                .find(|u| u.id == id)
+                .map(|u| ((u.x, u.z), unit.reaches(u)))
+        }
+        None => None,
+    };
+    let (
+        Some(((x, z), in_reach)),
+        Some(Sortie::Place {
+            place, spent, way, ..
+        }),
+    ) = (target, unit.sortie)
+    else {
+        return;
+    };
+    let updates = dt * UPDATES_PER_SECOND;
+    if spent <= HOVERS {
+        let most = unit.role.turn_rate() * dt;
+        let turn = turn_between(unit.heading, (z - unit.z).atan2(x - unit.x));
+        units[index].heading += turn.clamp(-most, most);
+        let mut random = unit.id.wrapping_mul(2_654_435_761) ^ unit.x.to_bits() | 1;
+        let spent = if in_reach { spent + updates } else { spent };
+        units[index].sortie = Some(Sortie::Place {
+            place,
+            there: in_reach,
+            spent,
+            way: if spent <= HOVERS {
+                way
+            } else if next_random(&mut random) < 0.5 {
+                -1.0
+            } else {
+                1.0
+            },
+        });
+        return;
+    }
+    let (sin, cos) = (way * SLIDES_BY * updates).sin_cos();
+    let (from_x, from_z) = (unit.x - x, unit.z - z);
+    let to = (
+        x + from_x * cos - from_z * sin,
+        z + from_x * sin + from_z * cos,
+    );
+    if fly_to(units, index, terrain, to, dt) {
+        let spent = spent + updates;
+        let unit = &mut units[index];
+        unit.destination = to;
+        unit.heading = (z - to.1).atan2(x - to.0);
+        unit.sortie = Some(Sortie::Place {
+            place,
+            there: true,
+            spent: if spent > SLIDES_UNTIL { 1.0 } else { spent },
+            way,
+        });
     }
 }
 
@@ -8282,26 +8548,21 @@ fn work_on_thefts(units: &mut [Unit], terrain: &Terrain, dt: f32) {
     }
 }
 
-/// Tells whatever lands whether an enemy is within reach of where it would fire from, up at its
-/// cruising height. It goes up for one and comes back down once none is left.
+/// Tells whatever lands whether an enemy is within its reach. It goes up for one and comes back
+/// down once none is left.
 fn alert_landers(units: &mut [Unit], teams: &Relations) {
     for i in 0..units.len() {
         if !units[i].role.lands() {
             continue;
         }
         let lander = units[i];
-        let up_there = (
-            lander.x,
-            lander.y + CRUISE_ALTITUDE + lander.radius(),
-            lander.z,
-        );
         // What is being loaded stays down until it is done, unless told otherwise.
         let is_loading = lander.is_on_pad() && lander.rockets_fired > 0;
         units[i].alerted = !is_loading
             && units.iter().any(|other| {
                 lander.fires_on_sight(other, teams)
                     && other.kind != UnitKind::Building
-                    && distance(up_there, other.center()) <= lander.range()
+                    && lander.reaches(other)
             });
     }
 }
@@ -9816,10 +10077,9 @@ pub fn advance(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32
     drive_the_stricken(units, terrain, teams);
     chase_targets(units, terrain, teams);
     // Spheres only start to overlap when something moves.
-    if !units
-        .iter()
-        .any(|u| u.is_moving() || u.is_settling() || u.is_rising_to_fight())
-    {
+    let moves =
+        |u: &Unit| u.is_moving() || u.is_settling() || u.is_rising_to_fight() || u.sortie.is_some();
+    if !units.iter().any(moves) {
         return;
     }
     let (steps, step_seconds) = substeps(dt);
@@ -11021,9 +11281,10 @@ crate::save::saved! {
     struct Leech { owner, color, life, drained }
     enum Projection { Appearing(a), Steady, Fading(a) }
     struct Circling { about, turn_out }
+    enum Sortie { Loop { leg, left, way }, Place { place, there, spent, way } }
     enum Target { Unit(a), Forced(a), Place(a, b), Rescue(a), RunOver(a) }
     enum Wound { Shot, BlownUp, Burnt, Gassed, RunOver, Eaten }
-    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, tube_pitch, making, queue, gathering, stride, bank, circling, rising, lean, wound, slowed, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, fired, hidden, seen, made_stealthy, promoted, suppressed, ordered, attacked_by, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, looks, mending, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
+    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, tube_pitch, making, queue, gathering, stride, bank, circling, sortie, rising, lean, wound, slowed, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, fired, hidden, seen, made_stealthy, promoted, suppressed, ordered, attacked_by, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, looks, mending, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
     struct Passenger { role, id, health, experience, house }
     enum Lift { Fetch { harvester, to }, Deliver { then_leaves }, Leave }
     enum Harvest { Idle, Seeking, Collecting, Returning, ToPad(a), Turning(a), Backing(a), Dumping(a) }
@@ -12871,7 +13132,7 @@ mod tests {
             advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.05);
         }
         assert_eq!(units[0].altitude, CRUISE_ALTITUDE, "the target is in reach");
-        assert_eq!(units[0].x, MAP_MIDDLE_X, "so it stays where it is");
+        assert!(units[0].reaches(&units[1]), "from its place about it");
         assert!(units[0].can_launch());
         units[1].alive = false;
         for _ in 0..60 {
@@ -12951,9 +13212,99 @@ mod tests {
         for _ in 0..60 {
             advance(&mut units, terrain, &Relations::of_teams(&[0, 1]), 0.05);
         }
-        let up_there = distance(units[0].center(), units[1].center());
-        assert_eq!(units[0].altitude, CRUISE_ALTITUDE, "{up_there}");
-        assert!(up_there <= reach, "{up_there}");
+        assert_eq!(units[0].altitude, CRUISE_ALTITUDE);
+        assert!(units[0].reaches(&units[1]));
+    }
+
+    #[test]
+    fn a_gun_reaches_along_the_ground_to_the_near_side_of_what_it_is_fired_at() {
+        let soldier = produced(Role::AtInfantry);
+        let at = |role: Role, off: (f32, f32), altitude: f32| {
+            let mut other = Unit::for_test(soldier.x + off.0, soldier.z + off.1, role.kind());
+            (other.role, other.altitude) = (role, altitude);
+            other
+        };
+        let reach = soldier.range();
+        let reaches = |role, away, altitude| soldier.reaches(&at(role, (away, 0.0), altitude));
+        assert!(
+            reaches(Role::AtOrni, reach + 31.0, CRUISE_ALTITUDE),
+            "2 wide"
+        );
+        assert!(!reaches(Role::AtOrni, reach + 33.0, CRUISE_ALTITUDE));
+        assert!(!reaches(Role::AtOrni, reach + 33.0, 0.0));
+        assert!(reaches(Role::AtInfantry, reach + 15.0, 0.0), "1 wide");
+        assert!(!reaches(Role::AtInfantry, reach + 17.0, 0.0));
+    }
+
+    /// Advances these with their guns for an update.
+    fn fight(units: &mut [Unit], combat: &mut crate::weapons::Combat) {
+        let (terrain, teams) = (open_map(), Relations::of_teams(&[0, 1]));
+        let step = 1.0 / UPDATES_PER_SECOND;
+        advance(units, &terrain, &teams, step);
+        combat.advance(units, &teams, &terrain, step);
+    }
+
+    /// One of these aircraft up in the air, and an enemy that takes any fire, this far off.
+    fn attacker(role: Role, away: f32) -> [Unit; 2] {
+        let mut machine = ornithopter_at(MAP_MIDDLE_X, MAP_MIDDLE_Z);
+        (machine.role, machine.weapon) = (role, produced(role).weapon);
+        (machine.id, machine.altitude, machine.heading) = (1, CRUISE_ALTITUDE, 0.0);
+        let mut enemy = enemy_at(MAP_MIDDLE_X + away, MAP_MIDDLE_Z, UnitKind::Vehicle);
+        (enemy.id, enemy.health, enemy.weapon) = (9, 1e7, WeaponKind::Unarmed);
+        machine.target = Some(Target::Unit(9));
+        [machine, enemy]
+    }
+
+    #[test]
+    fn a_gunship_fires_then_loops_away_and_back_before_it_fires_again() {
+        let mut units = attacker(Role::HkGunship, 600.0);
+        let mut combat = crate::weapons::Combat::default();
+        let mut fired = Vec::new();
+        let mut from = Vec::new();
+        for update in 0..700 {
+            let before = units[0].rockets_fired;
+            fight(&mut units, &mut combat);
+            if units[0].rockets_fired > before {
+                fired.push(update);
+                from.push((units[0].x, units[0].z));
+            }
+        }
+        assert!(fired.len() > 2, "{fired:?}");
+        // π/0.05 updates to turn right round, twice, and half as long straight on, twice.
+        let round = fired[1] - fired[0];
+        assert!((186..=192).contains(&round), "{fired:?}");
+        let off = (from[1].0 - from[0].0).hypot(from[1].1 - from[0].1);
+        assert!(off < 45.0, "back where it began: {from:?}");
+    }
+
+    #[test]
+    fn ornithopters_take_places_about_their_target_and_slide_round_it_between_salvos() {
+        let [first, enemy] = attacker(Role::AtOrni, 300.0);
+        let mut second = first;
+        (second.id, second.z) = (2, first.z + 200.0);
+        let mut units = [first, second, enemy];
+        let mut combat = crate::weapons::Combat::default();
+        let mut slid = 0;
+        for _ in 0..400 {
+            let before = units[0];
+            fight(&mut units, &mut combat);
+            let now = units[0];
+            let there = |u: &Unit| matches!(u.sortie, Some(Sortie::Place { there: true, .. }));
+            if there(&before) && before.breaks_off() && now.has_rockets() {
+                slid += 1;
+                assert!(now.fired > before.fired, "it holds its fire");
+                let away = |u: &Unit| (u.x - units[2].x).hypot(u.z - units[2].z);
+                assert!((away(&now) - away(&before)).abs() < 0.1, "round it");
+                let nose = (units[2].z - now.z).atan2(units[2].x - now.x);
+                assert!(turn_between(now.heading, nose).abs() < 0.001);
+            }
+        }
+        assert!(slid >= 20, "{slid}");
+        let place = |u: &Unit| match u.sortie {
+            Some(Sortie::Place { place, .. }) => Some(place),
+            _ => None,
+        };
+        assert_ne!(place(&units[0]), place(&units[1]));
     }
 
     #[test]

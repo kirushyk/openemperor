@@ -6902,7 +6902,7 @@ mod tests {
         }
         let mut carryall = Unit::for_test(1000.0, 1000.0, UnitKind::Aircraft);
         carryall.role = Role::Carryall;
-        carryall.altitude = 181.0;
+        carryall.altitude = 450.0;
         let cues = cues_over((0..20).map(|n| Posing::Unit(&carryall, n as f32 * 0.04)));
         let shape = shape_of(&carryall).unwrap();
         let engines: Vec<&str> = cues

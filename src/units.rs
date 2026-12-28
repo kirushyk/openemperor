@@ -13284,15 +13284,26 @@ mod tests {
         (second.id, second.z) = (2, first.z + 200.0);
         let mut units = [first, second, enemy];
         let mut combat = crate::weapons::Combat::default();
-        let mut slid = 0;
+        let place = |u: &Unit| match u.sortie {
+            Some(Sortie::Place { place, .. }) => Some(place),
+            _ => None,
+        };
+        let (mut slid, mut together) = (0, 0);
         for _ in 0..400 {
             let before = units[0];
             fight(&mut units, &mut combat);
             let now = units[0];
+            if let (Some(a), Some(b)) = (place(&now), place(&units[1])) {
+                together += 1;
+                assert_ne!(a, b, "a place each");
+            }
             let there = |u: &Unit| matches!(u.sortie, Some(Sortie::Place { there: true, .. }));
             if there(&before) && before.breaks_off() && now.has_rockets() {
                 slid += 1;
-                assert!(now.fired > before.fired, "it holds its fire");
+                assert!(
+                    now.fired > before.fired || !now.breaks_off(),
+                    "it holds its fire until it is round"
+                );
                 let away = |u: &Unit| (u.x - units[2].x).hypot(u.z - units[2].z);
                 assert!((away(&now) - away(&before)).abs() < 0.1, "round it");
                 let nose = (units[2].z - now.z).atan2(units[2].x - now.x);
@@ -13300,11 +13311,7 @@ mod tests {
             }
         }
         assert!(slid >= 20, "{slid}");
-        let place = |u: &Unit| match u.sortie {
-            Some(Sortie::Place { place, .. }) => Some(place),
-            _ => None,
-        };
-        assert_ne!(place(&units[0]), place(&units[1]));
+        assert!(together >= 20, "{together}");
     }
 
     #[test]

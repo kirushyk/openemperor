@@ -1,10 +1,10 @@
 ---
 id: TASK-397
 title: The gunship and the ornithopter attack as the original's
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-28T15:55:00Z'
-updated_date: '2026-12-28T17:15:00Z'
+updated_date: '2026-12-28T19:12:00Z'
 labels: []
 dependencies: []
 ordinal: 595000
@@ -18,6 +18,12 @@ Each has an attack of its own in GAME.EXE instead of the fliers' 0x565480: the g
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A gunship moves and fires round its target as GAME.EXE's does
-- [ ] #2 An ornithopter makes its runs at a target as GAME.EXE's does
+- [x] #1 A gunship moves and fires round its target as GAME.EXE's does
+- [x] #2 An ornithopter makes its runs at a target as GAME.EXE's does
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The gunship fires, then loops away and back before it fires again; ornithopters take places about their target, fire for 80 updates in reach and slide round it for 20. Read from unitGunship.cpp and unitOrni.cpp, described in docs/game-exe.md. Left: without an order to attack neither uses these ways, and the lean in slides has no cap.
+<!-- SECTION:FINAL_SUMMARY:END -->

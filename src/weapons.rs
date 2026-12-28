@@ -31,6 +31,8 @@ static BULLET_GRAVITY: LazyLock<f32> = LazyLock::new(|| general("BulletGravity")
 static OR_ADP_TRIGGER: LazyLock<f32> =
     LazyLock::new(|| figure("HEATADP_B", "MinRange") * CELL_SIDE);
 static OR_ADP_ROCKETS: LazyLock<usize> = LazyLock::new(|| figure("ORADP", "Lifespan") as usize);
+/// How long an Ixian infiltrator told to deploy takes to go up, its `Lifespan` (0x56c1dc).
+static FUSE_SECONDS: LazyLock<f32> = LazyLock::new(|| figure("IXInfiltrator", "Lifespan") * UPDATE);
 /// The share of its shots' damage a projector's replica does: GAME.EXE's own
 /// `ReplicaBulletDamage` of 100 percent, unless the rules give another.
 static REPLICA_DAMAGE: LazyLock<f32> = LazyLock::new(|| {
@@ -1006,8 +1008,12 @@ fn swinging_gun(unit: &Unit) -> Option<&'static Turret> {
     })
 }
 
-/// Whether a unit reaches this high with any of the guns it fires now.
+/// Whether a unit reaches this high with any of the guns it fires now; an anti-aircraft mine
+/// does with what it bursts into, but only up in the air (0x565410).
 pub fn can_aim(unit: &Unit, altitude: f32) -> bool {
+    if unit.role == Role::OrAdp {
+        return altitude > 0.0;
+    }
     [false, true]
         .into_iter()
         .filter_map(|second| gun_in_hand(unit, second))
@@ -2692,21 +2698,24 @@ impl Combat {
     }
 
     /// Everything deployed that is a bomb sets off its `Resource`, and itself: a Devastator the
-    /// Death Hand's bomb, a saboteur its own. An Ixian infiltrator, whose `Resource` names the
-    /// saboteur's, goes by its `ExplosionType` as it dies.
+    /// Death Hand's bomb, a saboteur its own, and an Ixian infiltrator, once its fuse has burnt
+    /// down, a saboteur's (0x56c224), finding the stealthy about it.
     fn set_off_bombs(&mut self, units: &mut [Unit], teams: &Relations) {
         for i in 0..units.len() {
-            let is_bomb = matches!(
-                units[i].role,
-                Role::HkDevastator | Role::OrSaboteur | Role::IxInfiltrator
-            );
-            if !(units[i].alive && units[i].deployed && is_bomb) {
+            let ready = match units[i].role {
+                Role::HkDevastator | Role::OrSaboteur => true,
+                Role::IxInfiltrator => units[i].fired + RELOAD_SLACK >= *FUSE_SECONDS,
+                _ => false,
+            };
+            if !(units[i].alive && units[i].deployed && ready) {
                 continue;
             }
             hurt(&mut units[i], f32::INFINITY);
-            let bomb = units[i].role.arms(units[i].house).bomb;
-            if let Some(bomb) = bomb.filter(|_| units[i].role != Role::IxInfiltrator) {
+            if let Some(bomb) = units[i].role.arms(units[i].house).bomb {
                 self.set_off(units, i, bomb, teams);
+            }
+            if units[i].role == Role::IxInfiltrator {
+                find_the_stealthy(units, i);
             }
         }
     }
@@ -2737,35 +2746,53 @@ impl Combat {
         self.show_burst(at, (1.0, 0.0, 0.0), shooter);
     }
 
-    /// An anti-aircraft mine bursts once an enemy aircraft comes near, into rockets that set off
-    /// every which way and then all turn to chase it.
+    /// An anti-aircraft mine bursts once the enemy aircraft nearest it, along the ground, is near
+    /// (0x565920): any while it waits, and only the one it is after if it was told to attack; on
+    /// its way elsewhere it does not. Its rockets set off level, evenly all the way round, and
+    /// then all turn to chase that one.
     fn burst_or_adps(&mut self, units: &mut [Unit], teams: &Relations) {
+        /// How far out from it its rockets set off.
+        const OUT: f32 = 32.0;
         for i in 0..units.len() {
             let mine = units[i];
             if !(mine.alive && mine.role == Role::OrAdp) {
                 continue;
             }
-            let intruder = units.iter().find(|u| {
-                u.alive
-                    && u.kind.flies()
-                    && !u.is_grounded()
-                    && are_enemies(teams, mine.owner, u.owner)
-                    && !u.hidden_from(mine.owner, teams)
-                    && distance(u.center(), mine.center()) <= *OR_ADP_TRIGGER
+            let away = |u: &Unit| (u.x - mine.x).hypot(u.z - mine.z);
+            let nearest = units
+                .iter()
+                .filter(|u| {
+                    u.alive
+                        && u.kind.flies()
+                        && !u.is_grounded()
+                        && are_enemies(teams, mine.owner, u.owner)
+                        && !u.hidden_from(mine.owner, teams)
+                        && away(u) <= *OR_ADP_TRIGGER
+                })
+                .min_by(|a, b| away(a).total_cmp(&away(b)));
+            let intruder = nearest.filter(|u| match mine.target {
+                Some(Target::Unit(id) | Target::Forced(id)) => u.id == id,
+                _ => !mine.is_moving(),
             });
             let (Some(intruder), Some(bullet)) = (intruder, mine.role.arms(mine.house).bomb) else {
                 continue;
             };
-            let from = (mine.x, mine.y + mine.altitude, mine.z);
-            let aim = bullet.aim_at(intruder, from);
-            for _ in 0..*OR_ADP_ROCKETS {
-                let mut random = self.random | 1;
-                let (sin, cos) = (next_random(&mut random) * TAU).sin_cos();
-                let rise = next_random(&mut random) * 1.4 - 0.5;
-                self.random = random;
-                let way = direction_to((0.0, 0.0, 0.0), (cos, rise, sin));
+            let aim = bullet.aim_at(intruder, (mine.x, mine.y + mine.altitude, mine.z));
+            for n in 0..*OR_ADP_ROCKETS {
+                let (sin, cos) = (n as f32 / *OR_ADP_ROCKETS as f32 * TAU).sin_cos();
+                let from = (
+                    mine.x + sin * OUT,
+                    mine.y + mine.altitude,
+                    mine.z + cos * OUT,
+                );
                 let shooter = Shooter::of(&mine, bullet);
-                self.launch(shooter, Some(intruder.id), (from, way), aim, 0.0);
+                self.launch(
+                    shooter,
+                    Some(intruder.id),
+                    (from, (sin, 0.0, cos)),
+                    aim,
+                    0.0,
+                );
             }
             // Gone in the burst, in pieces.
             hurt(&mut units[i], mine.health + mine.max_health());
@@ -2988,6 +3015,22 @@ fn may_fire(unit: &Unit) -> bool {
         && unit.caught.is_none()
         && unit.can_launch()
         && !unit.is_half_there()
+}
+
+/// An Ixian infiltrator going up has every other side's units within its `BlastRadius`, in tiles,
+/// be seen for its `Damage`, in updates (0x4c3740).
+fn find_the_stealthy(units: &mut [Unit], infiltrator: usize) {
+    let from = units[infiltrator];
+    let reach = figure("IXInfiltrator", "BlastRadius") * CELL_SIDE;
+    let seconds = figure("IXInfiltrator", "Damage") * UPDATE;
+    for unit in units.iter_mut() {
+        if unit.owner != from.owner
+            && !unit.kind.is_building()
+            && (unit.x - from.x).hypot(unit.z - from.z) < reach
+        {
+            unit.show_itself_for(seconds);
+        }
+    }
 }
 
 /// Ages the superweapons' sights and lets go of those played out.
@@ -4379,7 +4422,9 @@ mod tests {
         assert!(units.iter().all(|u| u.alive), "nothing before it deploys");
         crate::units::switch_deployed(&mut units[0]);
         assert_eq!(units[0].weapon, WeaponKind::Unarmed);
-        run(&mut combat, &mut units, 0.05);
+        run(&mut combat, &mut units, 0.1);
+        assert!(units[0].alive, "its fuse burns first");
+        run(&mut combat, &mut units, 0.15);
         combat.set_off_the_dying(&mut units, &Relations::of_teams(&TEAMS));
         assert!(
             !units[0].alive && !units[1].alive,
@@ -4389,6 +4434,31 @@ mod tests {
         assert!(fremen.is_cloaked(), "a Fremen warrior goes unseen too");
         assert_eq!(fremen.weapon, WeaponKind::Sniper);
         assert_eq!(as_role(Role::GuMaker, 0.0, 0.0).weapon, WeaponKind::Mortar);
+    }
+
+    #[test]
+    fn an_ixian_infiltrator_going_up_has_the_stealthy_of_other_sides_near_it_be_seen() {
+        let mut infiltrator = as_role(Role::IxInfiltrator, 0.0, 2715.0);
+        crate::units::switch_deployed(&mut infiltrator);
+        let hidden = |id, owner, x| {
+            let mut fremen = as_role(Role::FrFremen, x, 2715.0);
+            (fremen.id, fremen.owner) = (id, owner);
+            assert!(fremen.is_cloaked());
+            fremen
+        };
+        let near = 9.0 * CELL_SIDE;
+        let mut units = [
+            infiltrator,
+            hidden(2, 1, near),
+            hidden(3, 0, -near),
+            hidden(4, 1, 11.0 * CELL_SIDE),
+        ];
+        run(&mut Combat::default(), &mut units, 0.25);
+        assert!(!units[0].alive);
+        assert_eq!(
+            [1, 2, 3].map(|i| units[i].is_cloaked()),
+            [false, true, true]
+        );
     }
 
     #[test]
@@ -4727,7 +4797,7 @@ mod tests {
 
     #[test]
     fn an_anti_aircraft_mine_bursts_into_five_rockets_chasing_the_enemy_aircraft_that_comes_near() {
-        let mut units = mine_and(UnitKind::Aircraft, Role::AtOrni, 135.8);
+        let mut units = mine_and(UnitKind::Aircraft, Role::AtOrni, 300.0);
         units[1].altitude = units[0].altitude;
         let health = units[1].health;
         let mut combat = Combat::default();
@@ -4735,8 +4805,11 @@ mod tests {
         assert!(!units[0].alive, "it is spent");
         assert_eq!(combat.shots.len(), 5);
         assert!(combat.shots.iter().all(|m| m.target == Some(2)));
-        let ways: Vec<Point> = combat.shots.iter().map(|m| m.direction).collect();
-        assert!(ways.windows(2).any(|w| w[0] != w[1]), "every which way");
+        for (n, shot) in combat.shots.iter().enumerate() {
+            let (sin, cos) = (n as f32 / 5.0 * TAU).sin_cos();
+            assert_eq!(shot.direction, (sin, 0.0, cos), "level, all the way round");
+            assert_eq!(shot.start.0, sin * 32.0);
+        }
         run(&mut combat, &mut units, 4.0);
         assert!(units[1].health < health - FULL, "{}", units[1].health);
     }
@@ -4758,6 +4831,35 @@ mod tests {
             assert!(units[0].alive, "{role:?} {away} {owner}");
             assert!(combat.shots.is_empty());
         }
+    }
+
+    #[test]
+    fn an_anti_aircraft_mine_told_to_attack_goes_off_at_that_one_alone_and_none_on_its_way() {
+        let teams = Relations::of_teams(&TEAMS);
+        let [mine, near] = mine_and(UnitKind::Aircraft, Role::AtOrni, 100.0);
+        let mut far = near;
+        (far.id, far.x) = (3, -200.0);
+        assert!(mine.can_attack_when_told(&near, &teams));
+        let bursts_at = |mine: Unit, others: [Unit; 2]| {
+            let mut units = [mine, others[0], others[1]];
+            let mut combat = Combat::default();
+            combat.burst_or_adps(&mut units, &teams);
+            combat.shots.first().and_then(|shot| shot.target)
+        };
+        assert_eq!(bursts_at(mine, [far, near]), Some(near.id), "the nearest");
+        let after = |id| {
+            let mut mine = mine;
+            mine.target = Some(Target::Unit(id));
+            mine
+        };
+        assert_eq!(bursts_at(after(near.id), [far, near]), Some(near.id));
+        assert_eq!(bursts_at(after(far.id), [far, near]), None);
+        let mut on_its_way = mine;
+        on_its_way.destination = (mine.x + 1000.0, mine.z);
+        assert_eq!(bursts_at(on_its_way, [far, near]), None);
+        let mut landed = near;
+        landed.altitude = 0.0;
+        assert!(!mine.can_attack_when_told(&landed, &teams));
     }
 
     #[test]

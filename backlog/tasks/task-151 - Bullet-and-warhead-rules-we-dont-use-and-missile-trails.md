@@ -1,10 +1,10 @@
 ---
 id: TASK-151
 title: Bullet and warhead rules we don't use, and missile trails
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
-updated_date: '2026-12-27T09:00:00Z'
+updated_date: '2026-12-28T21:44:00Z'
 labels: []
 dependencies: []
 ordinal: 151000
@@ -27,4 +27,6 @@ ordinal: 151000
 
 <!-- SECTION:NOTES:BEGIN -->
 Done with TASK-380: trails, linger, and of #1 all but Lifespan and AirborneMine, which are not checked.
+
+AirborneMine and Lifespan (2026-12-28): the mine goes off at the nearest enemy aircraft while waiting, or at the one it was told to attack, its rockets level all the way round (0x565920); it can be told to attack aircraft. An infiltrator's Lifespan is its fuse; it sets off its Resource besides its ExplosionType, and finds the stealthy within its BlastRadius for its Damage (0x56c150).
 <!-- SECTION:NOTES:END -->

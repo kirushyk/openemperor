@@ -9,8 +9,6 @@ these is in the original's executable is in [game-exe.md](game-exe.md).
 Shots, explosions, craters, trails and damage go by the rules and the discs' models as GAME.EXE has
 them (see [game-exe.md](game-exe.md#how-a-bullet-flies-and-whom-it-hurts)). Still our own:
 
-- **An anti-aircraft mine**: which way its rockets set off, and how near it is set off, for which
-  we take its bullet's `MinRange`.
 - **When the campaign's computer sides are seen** though stealthy: GAME.EXE has a condition of
   theirs (`0x55f076`) that we have not read.
 - **The `MissileTrail` of units** (the trike, the drone and the mine, the laser tank and the

@@ -4175,7 +4175,12 @@ impl Unit {
 
     /// Has it be seen for as long as firing gives it away.
     pub fn show_itself(&mut self) {
-        (self.hidden, self.seen) = (false, *STEALTH_DELAY_AFTER_FIRING);
+        self.show_itself_for(*STEALTH_DELAY_AFTER_FIRING);
+    }
+
+    /// Has it be seen for so many seconds.
+    pub fn show_itself_for(&mut self, seconds: f32) {
+        (self.hidden, self.seen) = (false, seconds);
     }
 
     /// Whether this owner cannot see it at all: an invisible unit is hidden from its enemies,
@@ -6267,7 +6272,8 @@ pub fn start_deploying(unit: &mut Unit) {
             unit.deployment = Deployment::Packing;
             unit.constructing = YARD_ASSEMBLES;
         }
-        (Role::Mcv, true, _) => {}
+        // There is no putting out an infiltrator's fuse.
+        (Role::Mcv | Role::IxInfiltrator, true, _) => {}
         _ => switch_deployed(unit),
     }
 }
@@ -6286,6 +6292,10 @@ pub fn switch_deployed(unit: &mut Unit) {
         };
     }
     unit.destination = (unit.x, unit.z);
+    if unit.role == Role::IxInfiltrator {
+        // It sets its fuse off: see `weapons::Combat::set_off_bombs`.
+        unit.fired = 0.0;
+    }
     if unit.role == Role::Mcv {
         // Deployed, it is a building in every way, until it packs up again.
         unit.kind = if unit.deployed {
@@ -10229,7 +10239,7 @@ fn hide_and_show(units: &mut [Unit], teams: &Relations, dt: f32) {
         } else if bumped || hurt || unit.deployed {
             unit.hidden = false;
         } else if unit.role.stealthed_when_still() && !unit.made_stealthy && unit.is_moving() {
-            unit.seen = (unit.seen + dt).min(*STEALTH_DELAY);
+            unit.seen = (unit.seen + dt).min(unit.seen.max(*STEALTH_DELAY));
             if unit.seen >= *STEALTH_DELAY {
                 unit.hidden = false;
             }

@@ -496,6 +496,17 @@ aimed halfway up its target's `RoofHeight` (`0x89dd0`).
 So a sonic wave strikes a tank it goes straight through four or five times, for 720 each, and
 one of its own side's for 360 each, of a sonic tank's 2000 health.
 
+An anti-aircraft mine (`AirborneMine`, `+0x3c0`) looks for the enemy aircraft nearest it, along the
+ground, within the `MinRange` of the bullet its `Resource` names (`0x165920`): while it waits (state
+`0x15`), and while it attacks (state 8), when it has to be the one it was told to. It does not
+on its way elsewhere. It lets go of as many of those as its `Lifespan`, evenly all the way round,
+each level and 32 out from it, and is gone. It can be told to attack what is up in the air (`0x165410`).
+
+An Ixian infiltrator (`UnitInfiltrator.CPP`, `0x16c150`) told to deploy goes up once its `Lifespan`,
+5 updates, is over, and cannot take it back: in the bullet its `Resource` names, `SaboteurBomb`,
+and, as whatever dies, in its `ExplosionType` (`0x15ebe7`). Every other side's units less than its
+`BlastRadius`, 10 tiles, from it are then seen for its `Damage`, 100 updates (`0x0c3740`).
+
 ## What is seen of firing and damage
 
 - **Firing**: a gun's bullets leave at the frames of its model's firing run that its effects

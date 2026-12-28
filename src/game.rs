@@ -3153,7 +3153,7 @@ impl Game {
         // Its radar goes out while its owner is short of power; the script's never does, as
         // the original's side flag for it is looked at before the power (0x53ef10).
         self.radar_given
-            || !units::is_short_of_power(&self.units, self.player)
+            || units::is_powered(&self.units, self.player)
                 && self.units.iter().any(|u| {
                     u.alive
                         && u.owner == self.player
@@ -4524,7 +4524,7 @@ impl Game {
         if let Site::Building(role, left) = self.site
             && self.can_produce(role)
         {
-            let dt = dt * units::work_pace(&self.units, self.player);
+            let dt = dt * units::work_pace(&self.units, self.player, role, self.site_house);
             let terms = self.build_terms(self.player);
             let left = units::work_and_pay(
                 (role, self.site_house),
@@ -16493,7 +16493,7 @@ mod tests {
                 "owner {owner} powers it"
             );
             assert!(
-                !units::is_short_of_power(&game.units, owner),
+                units::is_powered(&game.units, owner),
                 "owner {owner} is not short of power"
             );
             for role in [Role::Barracks, Role::Factory] {
@@ -21312,7 +21312,7 @@ mod tests {
     }
 
     #[test]
-    fn windtraps_make_the_power_buildings_use_and_short_of_it_turrets_stop_and_work_slows() {
+    fn windtraps_make_the_power_buildings_use_and_short_of_it_turrets_stop() {
         let mut game = in_battle();
         let (made, used) = game.player_power();
         assert_eq!(made, 400, "four windtraps");
@@ -21336,7 +21336,7 @@ mod tests {
             left -= usize::from(goes);
             !goes
         });
-        assert!(units::is_short_of_power(&game.units, 0));
+        assert!(!units::is_powered(&game.units, 0));
         assert_eq!(game.power_to_spare(), 0.0);
         game.update(0.1);
         assert!(turret(&game).unpowered, "the advanced turret stops");
@@ -21347,13 +21347,11 @@ mod tests {
                 .all(|u| !u.unpowered),
             "the lesser one needs none"
         );
-        // And what is built goes up at half the pace.
+        // What is built goes up at its whole pace all the same.
         let cell = cell_of(&game, BuildTab::Buildings, Role::Windtrap);
         click_hud(&mut game, Action::BuildTab(BuildTab::Buildings));
         click_hud(&mut game, Action::BuildCell(cell));
         game.update(Role::Windtrap.build_seconds(Faction::Atreides) + 0.1);
-        assert!(matches!(game.site, Site::Building(Role::Windtrap, _)));
-        game.update(Role::Windtrap.build_seconds(Faction::Atreides));
         assert_eq!(game.site, Site::Ready(Role::Windtrap));
 
         // With none at all, what needs a windtrap is not on offer.

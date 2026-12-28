@@ -179,7 +179,7 @@ impl Strategy {
                 (role, role.build_seconds(units[mcv].house))
             }
         };
-        let dt = dt * units::work_pace(units, owner);
+        let dt = dt * units::work_pace(units, owner, role, units[mcv].house);
         let left = units::work_and_pay((role, units[mcv].house), left, dt, money, self.terms);
         self.building = Some((role, left));
         if left > 0.0 {

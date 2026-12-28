@@ -142,9 +142,24 @@ only that subsystem uses, and *Code* where the code refers to it.
 | Upgraded mini-house units | `UnitProjector.CPP` `0x222b2c`, `unitNiabTank.cpp` `0x222ad8` | `0x17024f`, `0x16e007` | Projector and its replicas (projector `0x16f890`–`0x1706eb`, vtable `0x1cd1c4`; replica `0x170b50`–`0x1710f9`, vtable `0x1cd71c`), NIAB tank | TASK-16, TASK-224 |
 | The Emperor Worm | `unitBigWorm.cpp` `0x222760` | `0x166ee8` | None | TASK-34 |
 | Tech levels, starport | Rules `TechLevel` `0x215e5c`, `0x220a18` | `0x13bcd6` | Starport done; tech levels not | TASK-27 |
-| Low power | `PowerDown` `0x1f7744` | `0xcfcd9` | Our guess | TASK-28 |
+| Low power | `PowerDown` `0x1f7744` | `0xcfcd9` | Done (see below) | TASK-28 |
 | LAN, Westwood Online, replays | `CLANWrapper` `0x1fc6d4`, `game.rec` `0x20e0d4` | `0x11e636` | `src/net.rs` | LAN by our own protocol, no replays (TASK-177) |
 | Debug and diagnostics | `xanadu.log` `0x1e3e44`, `debugstream.ini` `0x1f597c`, memory checks `0x1e2a64` | | Not wanted | |
+
+## What power and further makers do
+
+A side's power figure (`0x53ee90`) is 100 less 50 times what its buildings use over what they
+make, from 0 to 100, and 0 with neither. From 50 up it is powered. Below that:
+
+- **Units** are made at twice the figure in percent, never under 25 (`0x53d090`).
+- **Buildings** (`0x53cc50`) and **upgrades** (`0x53d950`) go on at their whole pace.
+- The superweapon stops charging (`0x53d230`), the radar goes out unless a script gave it
+  (`0x53ef10`), and what is `DisableWithLowPower` stops (`0x4879e0`).
+
+A unit or a building takes three quarters of its `BuildTime` while its side has two of its
+`PrimaryBuilding`, and half with three or more (`0x53c840`); an upgrade always takes the whole.
+
+Ours does the same (`work_pace` in `src/units.rs`).
 
 ## What we have that the map confirms
 

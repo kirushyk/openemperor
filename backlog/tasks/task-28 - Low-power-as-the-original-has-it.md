@@ -1,10 +1,10 @@
 ---
 id: TASK-28
 title: Low power as the original has it
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-16T21:33:00Z'
-updated_date: '2026-12-07T09:58:00Z'
+updated_date: '2026-12-28T12:00:00Z'
 labels: []
 dependencies: []
 ordinal: 28000
@@ -19,6 +19,9 @@ Find out what the original's low power does to build speed, radar and turrets, i
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Our low-power rules follow the original, or what is not known is logged
+- [ ] #2 Units are made at GAME.EXE's pace for the power, from a quarter to the whole, and buildings and upgrades at their whole pace
+- [ ] #3 Two buildings of the kind that makes a thing take three quarters of its time, three or more half
+- [ ] #4 Tests cover both, and docs/game-exe.md says how it is
 <!-- AC:END -->
 
 ## Implementation Notes

@@ -5011,9 +5011,6 @@ fn pay_as_it_goes(price: (i32, f32), left: f32, dt: f32, money: &mut i32) -> f32
     left_now
 }
 
-/// How much slower an owner short of power builds, makes and upgrades.
-const LOW_POWER_PACE: f32 = 0.5;
-
 /// The power an owner's standing buildings make and use. A building makes its share of its
 /// power by what is left of its health, as GAME.EXE counts it (0x53eb60).
 pub fn power(units: &[Unit], owner: usize) -> (i32, i32) {
@@ -5045,19 +5042,32 @@ pub fn is_powered(units: &[Unit], owner: usize) -> bool {
     power_figure(units, owner) >= POWERED_FIGURE
 }
 
-/// Whether an owner's buildings use more power than they make.
-pub fn is_short_of_power(units: &[Unit], owner: usize) -> bool {
-    let (made, used) = power(units, owner);
-    used > made
-}
+/// The slowest units are made for want of power, as a share of their whole pace.
+const LEAST_POWER_PACE: f32 = 0.25;
 
-/// How fast an owner's work goes: slower while short of power.
-pub fn work_pace(units: &[Unit], owner: usize) -> f32 {
-    if is_short_of_power(units, owner) {
-        LOW_POWER_PACE
+/// How fast an owner makes one of this house's, as GAME.EXE has it: with two buildings of the
+/// kind that makes it, in three quarters of its time, and with more in half (0x53c840). A unit
+/// is made slower the more power its owner lacks (0x53d090); buildings (0x53cc50) and upgrades
+/// (0x53d950) are not.
+pub fn work_pace(units: &[Unit], owner: usize, role: Role, house: Faction) -> f32 {
+    let maker = role.made_in().unwrap_or(Role::Mcv);
+    let makers = &role.figures(house).makers;
+    let standing = units
+        .iter()
+        .filter(|u| u.alive && u.owner == owner && u.role == maker && makers.contains(&u.house))
+        .filter(|u| u.role != Role::Mcv || u.deployed)
+        .count();
+    let time = match standing {
+        0 | 1 => 1.0,
+        2 => 0.75,
+        _ => 0.5,
+    };
+    let power = if role.made_in().is_some() {
+        (power_figure(units, owner) / POWERED_FIGURE).clamp(LEAST_POWER_PACE, 1.0)
     } else {
         1.0
-    }
+    };
+    power / time
 }
 
 /// Stops the turrets that need power of every owner short of it, and lets the others work.
@@ -5188,13 +5198,11 @@ pub fn cancel_upgrade(units: &mut [Unit], owner: usize, role: Role, money: &mut 
 /// Counts down every building's upgrade, paid for from each owner's `money`. Returns the
 /// buildings whose upgrade is done, already counted on them.
 pub fn work_on_upgrades(units: &mut [Unit], money: &mut [i32], dt: f32) -> Vec<usize> {
-    let paces: Vec<f32> = (0..money.len()).map(|o| work_pace(units, o)).collect();
     let mut done = Vec::new();
     for (i, unit) in units.iter_mut().enumerate().filter(|(_, u)| u.alive) {
         let (Some(money), Some(left)) = (money.get_mut(unit.owner), unit.upgrading) else {
             continue;
         };
-        let dt = dt * paces[unit.owner];
         let left = pay_as_it_goes(unit.role.upgrade_price(unit.house), left, dt, money);
         unit.upgrading = Some(left);
         if left <= 0.0 {
@@ -5217,16 +5225,18 @@ pub fn work_on_making(
     dt: f32,
     terms: &[BuildTerms],
 ) -> Vec<usize> {
-    let paces: Vec<f32> = (0..money.len()).map(|o| work_pace(units, o)).collect();
+    let paces: Vec<Option<f32>> = units
+        .iter()
+        .map(|u| Some(work_pace(units, u.owner, u.making?.0, u.house)))
+        .collect();
     let mut done = Vec::new();
     for (i, unit) in units.iter_mut().enumerate().filter(|(_, u)| u.alive) {
         let Some(money) = money.get_mut(unit.owner) else {
             continue;
         };
-        let dt = dt * paces[unit.owner];
-        if let Some((role, left)) = &mut unit.making {
+        if let (Some((role, left)), Some(pace)) = (&mut unit.making, paces[i]) {
             let terms = terms.get(unit.owner).copied().unwrap_or(BuildTerms::NORMAL);
-            *left = work_and_pay((*role, unit.house), *left, dt, money, terms);
+            *left = work_and_pay((*role, unit.house), *left, dt * pace, money, terms);
             if *left <= 0.0 {
                 done.push(i);
             }
@@ -16420,6 +16430,41 @@ mod tests {
             let hop = (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1);
             assert!(hop < 4.0 * CELL_SIDE, "a short way on: {hop}");
         }
+    }
+
+    #[test]
+    fn want_of_power_slows_units_and_more_makers_speed_up_all() {
+        let house = Faction::Atreides;
+        let terrain = battlefield::terrain(0);
+        let of = |role: Role, count: usize| {
+            (0..count).map(move |i| {
+                let at = (i as f32 * 100.0, 0.0);
+                new_building(terrain, at, role, (0, TeamColor::Blue), i as u32)
+            })
+        };
+        let pace = |units: &[Unit], role| work_pace(units, 0, role, house);
+        // Barracks use 20 each and a windtrap makes 100.
+        let base = |windtraps, barracks| -> Vec<Unit> {
+            of(Role::Windtrap, windtraps)
+                .chain(of(Role::Barracks, barracks))
+                .collect()
+        };
+        assert_eq!(pace(&base(1, 1), Role::AtInfantry), 1.0);
+        assert_eq!(pace(&base(1, 2), Role::AtInfantry), 1.0 / 0.75);
+        assert_eq!(pace(&base(1, 3), Role::AtInfantry), 2.0);
+        assert_eq!(pace(&base(1, 5), Role::AtInfantry), 2.0, "all of it used");
+        // 140 used of 100 made: the figure is 30 of the 50 that is enough.
+        assert!((pace(&base(1, 7), Role::AtInfantry) - 2.0 * 0.6).abs() < 1e-5);
+        assert_eq!(pace(&base(0, 1), Role::AtInfantry), 0.25, "no power at all");
+        assert_eq!(pace(&base(0, 1), Role::Refinery), 1.0, "nor does it matter");
+
+        let yards = |count| -> Vec<Unit> {
+            let mut yards: Vec<Unit> = of(Role::Mcv, count).collect();
+            yards.iter_mut().for_each(|yard| yard.deployed = true);
+            yards
+        };
+        assert_eq!(pace(&yards(2), Role::Refinery), 1.0 / 0.75);
+        assert_eq!(pace(&yards(3), Role::Refinery), 2.0);
     }
 
     #[test]

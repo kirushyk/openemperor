@@ -119,7 +119,7 @@ only that subsystem uses, and *Code* where the code refers to it.
 | Turrets | `TurretControl.CPP` `0x221b00` | | Our own aiming | TASK-152 |
 | Sandstorms | `sandstormobject.cpp` `0x21f36c` | `0x12be08` | Done in battles, not on the campaign's map (see below) | TASK-155 |
 | Sandworms | `AiSurfaceWorm.cpp` `0x1eade0`, `unitWorm.cpp` `0x222bc0` | `0x6d9b2`, `0x171578` | Surface worms, worms from below, wormsigns; no worm riders | TASK-182 |
-| Crates | `crate.cpp` `0x1f4658`, `CashCrate` … `StepOnCrate` `0x1f467c`–`0x1f46a8` | `0x9edeb`, `0x9f1bc`–`0x9f3f9` | The same, but for the computer going after them | TASK-157 |
+| Crates | `crate.cpp` `0x1f4658`, `CashCrate` … `StepOnCrate` `0x1f467c`–`0x1f46a8` | `0x9edeb`, `0x9f1bc`–`0x9f3f9` | The same, but the computer goes after those it cannot see too | TASK-157, TASK-395 |
 | AI: base building | `AiConstructionManager.cpp` `0x1e5684` | `0x2e667` | Our own | TASK-158 |
 | AI: tactics and scripts | `0x1ea4a4`, `0x1ea420` | `0x4e292`, `0x4e19f` | Our own | TASK-159 |
 | AI: patterns, units | `0x1e7988`–`0x1e8024`, `0x1ed028`–`0x1ed690` | `0x3f3f1`, `0x405d4`, `0x40288` | Our own | TASK-160 |
@@ -223,7 +223,7 @@ holding 2, 3, 1, 0 and 4.
 In a skirmish the computer goes after crates too (`0x4504f0`): with ten things of its own, one
 time in 350 for each point of its difficulty whenever it looks for something to do, it sends one
 unit of the set `fast` to a crate it can see, unless one goes within eight squares of it already.
-Ours does not yet.
+Ours goes after any crate, seen or not.
 
 ## What we have that the map confirms
 

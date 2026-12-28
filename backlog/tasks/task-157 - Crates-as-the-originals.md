@@ -1,10 +1,10 @@
 ---
 id: TASK-157
 title: Crates as the original's
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
-updated_date: '2026-12-28T13:19:00Z'
+updated_date: '2026-12-28T15:46:00Z'
 labels: []
 dependencies: []
 ordinal: 157000
@@ -18,6 +18,12 @@ Crate kinds in the code (crate.cpp, path at file 0x1f4658, used at 0x9edeb): Cas
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each crate kind does as the original's code does when picked up
-- [ ] #2 A skirmish with crates on scatters them as the original does
+- [x] #1 Each crate kind does as the original's code does when picked up
+- [x] #2 A skirmish with crates on scatters them as the original does
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Crates are scattered, filled and opened as GAME.EXE does: money, a unit, stealth, a bomb, sight or a promotion, and the scripts' own crates. A skirmish still starts with them on, as was asked for; the original starts with them off. Showing VetLevelFX on ordinary promotions is TASK-396.
+<!-- SECTION:FINAL_SUMMARY:END -->

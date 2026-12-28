@@ -206,6 +206,8 @@ pub struct Explosion {
     scorch: f32,
     /// The splat it leaves on the ground once it has played, its own `ExplosionType`.
     leaves: Option<&'static str>,
+    /// Whether its model turns with the camera: its `FaceCamera`.
+    pub faces_camera: bool,
 }
 
 /// The rules' explosions, by their names in lower case.
@@ -216,6 +218,7 @@ static EXPLOSIONS: LazyLock<HashMap<String, Explosion>> = LazyLock::new(|| {
             name,
             scorch: section.number("DamageToTile").unwrap_or(0.0),
             leaves: section.text("ExplosionType"),
+            faces_camera: section.is("FaceCamera"),
         };
         (name.to_lowercase(), explosion)
     };
@@ -1226,6 +1229,8 @@ pub struct Blast {
     pub age: f32,
     /// Who set it off, whose the splat it leaves is.
     shooter: Option<Shooter>,
+    /// The unit it stays over, by its id.
+    over: Option<u32>,
     /// Its number, none other's in the battle.
     number: u32,
 }
@@ -1917,6 +1922,7 @@ impl Combat {
             direction,
             age: 0.0,
             shooter,
+            over: None,
             number: self.number(),
         };
         self.blasts.push(blast);
@@ -1927,6 +1933,16 @@ impl Combat {
     pub fn show_explosion(&mut self, name: &str, at: Point) {
         if let Some(explosion) = Explosion::named(name) {
             self.explode(explosion, at, (1.0, 0.0, 0.0), None);
+        }
+    }
+
+    /// Shows that a unit reached a level: an explosion that stays over it as long as it plays.
+    pub fn show_promotion(&mut self, unit: &Unit) {
+        if let Some(explosion) = Explosion::named("VetLevelFX") {
+            self.explode(explosion, above(unit), (1.0, 0.0, 0.0), None);
+            if let Some(blast) = self.blasts.last_mut() {
+                blast.over = Some(unit.id);
+            }
         }
     }
 
@@ -2150,6 +2166,11 @@ impl Combat {
             true
         });
         self.fade_blasts(dt);
+        for blast in &mut self.blasts {
+            if let Some(unit) = blast.over.and_then(|id| units.iter().find(|u| u.id == id)) {
+                blast.at = above(unit);
+            }
+        }
     }
 
     /// Plays the explosions on, and lets go of those over, each leaving its splat.
@@ -2973,6 +2994,13 @@ fn fade_up(spectacles: &mut Vec<Spectacle>, dt: f32) {
     spectacles.retain(|spectacle| spectacle.age < spectacle.show.seconds());
 }
 
+/// Where what shows a unit's new level stays: a little over its roof (0x4aca4a).
+fn above(unit: &Unit) -> Point {
+    const OVER_ROOF: f32 = 10.0;
+    let y = unit.y + unit.altitude + unit.roof() + OVER_ROOF;
+    (unit.x, y, unit.z)
+}
+
 /// Hurts a unit on someone's account. Whoever kills an enemy gains experience, if they
 /// still live. Killing a friend earns nothing.
 fn harm(units: &mut [Unit], victim: usize, damage: f32, shooter: Shooter, teams: &Relations) {
@@ -3503,7 +3531,7 @@ crate::save::saved! {
     struct Trail { smoke, points, turns, swing, since }
     struct Volley { unit, second, target, place, shots, since, lasts, on_the_move }
     struct Shot { shooter, target, aim, start, at, before, direction, left, airborne, arc, updates, since, trail, number }
-    struct Blast { explosion, at, direction, age, shooter, number }
+    struct Blast { explosion, at, direction, age, shooter, over, number }
     struct Splat { kind, at, shooter, lit, age, left, since, number }
     struct Tornado { at, way, age, left }
     struct Swept { unit, left }

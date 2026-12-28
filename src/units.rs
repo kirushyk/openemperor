@@ -2943,6 +2943,8 @@ pub struct Unit {
     seen: f32,
     /// Whether it found the means to go invisible in a crate.
     pub made_stealthy: bool,
+    /// Whether it has just reached a level, which is yet to be shown.
+    pub promoted: bool,
     /// Seconds more a soldier keeps down under fire, and since he was last told to go
     /// somewhere.
     pub suppressed: f32,
@@ -3791,25 +3793,19 @@ impl Unit {
         speed(other) <= speed(self)
     }
 
-    /// Adds to its score. Reaching a new level keeps the share of its health it had.
+    /// Adds to its score. Reaching a new level keeps the share of its health it had, and is to
+    /// be shown.
     pub fn gain_experience(&mut self, points: u32) {
-        let share = self.health / self.max_health();
+        let (share, rank) = (self.health / self.max_health(), self.rank());
         self.experience += points;
         self.health = self.max_health() * share;
+        self.promoted |= self.rank() > rank;
     }
 
     /// Raises it one level, its score made the one that reaches it, keeping the share of its
     /// health it had, as the original's script does; `false` if it has no level above.
     pub fn raise_rank(&mut self) -> bool {
-        let next = self
-            .role
-            .veterancy(self.house)
-            .and_then(|levels| levels.get(self.rank() as usize).map(Level::score));
-        let Some(score) = next else {
-            return false;
-        };
-        self.gain_experience(score.saturating_sub(self.experience));
-        true
+        self.set_rank(self.rank() + 1)
     }
 
     /// Puts it at this level, 0 for none, its score made the one that reaches it, keeping the
@@ -4482,6 +4478,7 @@ impl Unit {
             hidden: true,
             seen: 0.0,
             made_stealthy: false,
+            promoted: false,
             suppressed: 0.0,
             ordered: f32::INFINITY,
             attacked_by: None,
@@ -4754,6 +4751,7 @@ fn place_unit(
         hidden: true,
         seen: 0.0,
         made_stealthy: false,
+        promoted: false,
         suppressed: 0.0,
         ordered: f32::INFINITY,
         attacked_by: None,
@@ -11025,7 +11023,7 @@ crate::save::saved! {
     struct Circling { about, turn_out }
     enum Target { Unit(a), Forced(a), Place(a, b), Rescue(a), RunOver(a) }
     enum Wound { Shot, BlownUp, Burnt, Gassed, RunOver, Eaten }
-    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, tube_pitch, making, queue, gathering, stride, bank, circling, rising, lean, wound, slowed, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, fired, hidden, seen, made_stealthy, suppressed, ordered, attacked_by, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, looks, mending, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
+    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, tube_pitch, making, queue, gathering, stride, bank, circling, rising, lean, wound, slowed, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, fired, hidden, seen, made_stealthy, promoted, suppressed, ordered, attacked_by, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, looks, mending, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
     struct Passenger { role, id, health, experience, house }
     enum Lift { Fetch { harvester, to }, Deliver { then_leaves }, Leave }
     enum Harvest { Idle, Seeking, Collecting, Returning, ToPad(a), Turning(a), Backing(a), Dumping(a) }
@@ -12540,6 +12538,7 @@ mod tests {
         assert_eq!(unit.rank(), 3);
         let score = unit.experience;
         assert!(!unit.raise_rank(), "no level past the third");
+        assert!(!unit.promoted, "nothing shown of what a script does");
         assert_eq!((unit.rank(), unit.experience), (3, score));
     }
 
@@ -12566,8 +12565,10 @@ mod tests {
         unit.health = 300.0;
         unit.gain_experience(4);
         assert_eq!(unit.health, 300.0, "no new level yet");
+        assert!(!unit.promoted);
         unit.gain_experience(1);
         assert_eq!(unit.rank(), 1);
+        assert!(unit.promoted);
         assert_eq!(unit.health, 400.0, "half of 800, as it had half of 600");
     }
 

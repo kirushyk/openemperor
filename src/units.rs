@@ -356,9 +356,23 @@ const HANGS_BELOW: f32 = 27.15;
 /// rules' `AdvCarryallPickupEnemyDelay` of 60 updates, which GAME.EXE counts over it.
 pub static STRUGGLE_SECONDS: LazyLock<f32> =
     LazyLock::new(|| seconds("AdvCarryallPickupEnemyDelay"));
-/// Radians it leans into the sharpest turn, and how quickly it gets there, per second.
-const MOST_BANK: f32 = 0.6;
-const BANK_RATE: f32 = 4.0;
+/// How many times what it leans by in an update an aircraft leans at most, and how far to its
+/// side its goal must be for it to, in radians (0x441810).
+const MOST_LEANS: f32 = 10.0;
+const LEANS_FROM: f32 = 0.1;
+/// The share of its speed what circles goes at, and the shares of its `TurnRate` it turns at:
+/// on the half circle out from its point, and then round it (0x441ce0).
+const CIRCLING_SPEED: f32 = 0.25;
+const TURN_OUT: f32 = 0.5;
+const TURN_ROUND: f32 = 0.25;
+/// Seconds an aircraft goes up to let another by (0x443f10), and the share of its speed it
+/// comes down at after (0x441f40).
+const RISE_SECONDS: f32 = 8.0 / UPDATES_PER_SECOND;
+const SINK_SPEED: f32 = 0.5;
+/// How many squares off one with nothing to do goes when another comes upon it, if it circles
+/// and if it does not (0x4434aa).
+const WANDERS: f32 = 8.0;
+const WANDERS_HOVERING: f32 = 3.0;
 
 /// One of the three levels of veterancy a kind of unit can reach, as its block in the rules
 /// sets it: the score that reaches it, and what it changes. A level keeps what the levels
@@ -2343,6 +2357,16 @@ impl Role {
         self.arms(Faction::Atreides).gun()?.load
     }
 
+    /// How far it leans in an update as it turns, in radians, as its class in GAME.EXE has it
+    /// (0x565f60, 0x5674b0, 0x5683eb, 0x569d96, 0x56ed01): the air drones do not.
+    fn leans_by(self) -> f32 {
+        match self {
+            Role::Carryall | Role::AdvCarryall | Role::OrEits => 0.05,
+            Role::AtOrni | Role::HkGunship => 0.1,
+            _ => 0.0,
+        }
+    }
+
     /// Whether it must keep flying forward, unable to hang in the air.
     fn never_stops(self) -> bool {
         self.figures(Faction::Atreides).circles
@@ -2876,6 +2900,10 @@ pub struct Unit {
     pub stride: f32,
     /// How far it leans into a turn along its length, in radians: positive to its right.
     pub bank: f32,
+    /// How it circles, once it has come to where it was sent.
+    circling: Option<Circling>,
+    /// Seconds it goes on up yet, to let another aircraft by.
+    rising: f32,
     /// How a machine on the ground lies along the slope under it, in radians: its nose up, and
     /// its right side down.
     pub lean: [f32; 2],
@@ -3165,6 +3193,42 @@ impl Unit {
             && !self.is_moving()
     }
 
+    /// Whether it is up at the height it flies at, or above.
+    fn is_aloft(&self) -> bool {
+        self.alive
+            && self.kind.flies()
+            && self.altitude > 0.0
+            && (!self.role.lands() || self.altitude >= CRUISE_ALTITUDE && !self.is_settling())
+    }
+
+    /// Whether it is going round where it was sent, or its target.
+    fn is_circling(&self) -> bool {
+        self.circles()
+            && self
+                .circling
+                .is_some_and(|circling| self.target.is_some() || circling.about == self.destination)
+    }
+
+    /// Whether it is up there with nothing to do but to stay about where it is.
+    fn idles_aloft(&self) -> bool {
+        self.is_aloft()
+            && self.target.is_none()
+            && !self.unloading
+            && (self.is_circling() || !self.is_moving())
+    }
+
+    /// How far round from its nose what it makes for is, in radians: what circles leans in.
+    fn side_it_goes_to(&self) -> f32 {
+        if self.is_circling() {
+            -FRAC_PI_2
+        } else if self.is_moving() {
+            let (to_x, to_z) = (self.destination.0 - self.x, self.destination.1 - self.z);
+            turn_between(self.heading, to_z.atan2(to_x))
+        } else {
+            0.0
+        }
+    }
+
     /// Whether it is low down with a fight within reach, and must go up to fire.
     fn is_rising_to_fight(&self) -> bool {
         self.alive
@@ -3274,7 +3338,8 @@ impl Unit {
         }
     }
 
-    /// How far from where it was sent it circles, if it never stops: as tight as it can turn.
+    /// How far from where it was sent it circles, if it never stops: as tight as it can turn at
+    /// full speed.
     fn circle_radius(&self) -> f32 {
         self.speed() / self.role.turn_rate()
     }
@@ -4386,6 +4451,8 @@ impl Unit {
             slowed: 0.0,
             stride: 0.0,
             bank: 0.0,
+            circling: None,
+            rising: 0.0,
             lean: [0.0; 2],
             wound: Wound::Shot,
             alerted: false,
@@ -4655,6 +4722,8 @@ fn place_unit(
         slowed: 0.0,
         stride: 0.0,
         bank: 0.0,
+        circling: None,
+        rising: 0.0,
         lean: [0.0; 2],
         wound: Wound::Shot,
         alerted: false,
@@ -6887,7 +6956,14 @@ fn chase_targets(units: &mut [Unit], terrain: &Terrain, teams: &Relations) {
             }
             _ => distance(goal, units[i].center()) <= units[i].range() * ATTACK_REACH,
         };
-        // What never stops circles its target, firing as it goes.
+        // What never stops circles from where it is once in reach, firing as it goes, and flies
+        // back at its target once out of it (0x565736).
+        if units[i].circles() {
+            units[i].circling = in_reach.then_some(Circling {
+                about: (goal.0, goal.2),
+                turn_out: 0.0,
+            });
+        }
         units[i].destination = if in_reach && !units[i].circles() {
             (x, z)
         } else {
@@ -7227,9 +7303,12 @@ fn separate(units: &mut [Unit], terrain: &Terrain) {
                 let held_by =
                     |held: &Unit, by: &Unit| held.theft.is_some_and(|theft| theft.carrier == by.id);
                 let hangs = |unit: &Unit| unit.theft.is_some() && unit.altitude > 0.0;
-                // And what flies goes over buildings, however big.
-                let over = |flier: &Unit, below: &Unit| {
-                    flier.kind.flies() && flier.altitude > 0.0 && below.kind.is_building()
+                // And what flies goes over buildings, however big, and makes room for others up
+                // there by itself.
+                let over = |flier: &Unit, other: &Unit| {
+                    flier.kind.flies()
+                        && flier.altitude > 0.0
+                        && (other.kind.is_building() || other.is_aloft())
                 };
                 // And so are a machine and the pad it is using, and a harvester and the
                 // refinery whose pad it is going to, which lies within the refinery's sphere.
@@ -7672,6 +7751,15 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
             unit.altitude = (unit.altitude - PARACHUTE_SPEED * dt).max(0.0);
             continue;
         }
+        if units[i].is_aloft() {
+            let to = units[i].side_it_goes_to();
+            lean_to(&mut units[i], to, dt);
+            if units[i].rising > 0.0 {
+                rise(units, i, terrain, dt);
+                continue;
+            }
+            sink(units, i, terrain, dt);
+        }
         if !units[i].is_moving() {
             units[i].way = None;
             units[i].pace = None;
@@ -7681,13 +7769,12 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
         if units[i].is_setting_up_or_packing() || units[i].is_half_there() {
             continue;
         }
-        if units[i].circles() {
-            let dodge = dodge_fliers(units, i);
-            fly_on(&mut units[i], dodge, dt);
-            continue;
-        }
-        if units[i].role == Role::Carryall {
-            swoop(&mut units[i], dt);
+        if units[i].is_aloft() {
+            if units[i].is_circling() {
+                circle(units, i, terrain, dt);
+            } else {
+                fly_on(units, i, terrain, dt);
+            }
             continue;
         }
         if !units[i].kind.flies() {
@@ -7724,23 +7811,10 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
                     held_back[i] = walk(unit, terrain, (dir_x, dir_z), dt);
                 }
             }
-            // It goes straight up, then turns on the spot, then sets off.
-            UnitKind::Aircraft if unit.role.lands() => {
-                if unit.altitude < CRUISE_ALTITUDE {
-                    unit.altitude = (unit.altitude + CLIMB_SPEED * dt).min(CRUISE_ALTITUDE);
-                    unit.blocked_for = 0.0;
-                } else if turn.abs() > DRIVE_ALIGNMENT {
-                    unit.heading += turn.clamp(-most, most);
-                    unit.blocked_for = 0.0;
-                } else {
-                    unit.heading += turn;
-                    held_back[i] = walk(unit, terrain, (dir_x, dir_z), dt);
-                }
-            }
-            // Nothing holds it back from setting off while its nose comes around.
+            // It goes straight up, then sets off.
             UnitKind::Aircraft => {
-                unit.heading += turn.clamp(-most, most);
-                held_back[i] = walk(unit, terrain, (dir_x, dir_z), dt);
+                unit.altitude = (unit.altitude + CLIMB_SPEED * dt).min(CRUISE_ALTITUDE);
+                unit.blocked_for = 0.0;
             }
             UnitKind::Tower | UnitKind::Building => {}
         }
@@ -7757,10 +7831,15 @@ fn step(units: &mut [Unit], terrain: &Terrain, teams: &Relations, dt: f32) {
         let barely = moved < unit.speed() * dt * WEDGED_SHARE;
         // Held up within its own width of where it is going, by whoever stands on the rest of
         // it, it is there as near as it can be.
-        if unit.is_moving() && unit.target.is_none() && barely && unit.remaining() < unit.radius() {
+        if unit.is_moving()
+            && unit.target.is_none()
+            && barely
+            && !unit.kind.flies()
+            && unit.remaining() < unit.radius()
+        {
             unit.stand_down();
         }
-        held_back[i] |= unit.target.is_some() && barely;
+        held_back[i] |= unit.target.is_some() && barely && !unit.kind.flies();
         unit.y = terrain.height_at(unit.x, unit.z);
         if unit.kind.flies() {
             // What flies keeps above the land's level over a pit.
@@ -7798,86 +7877,192 @@ fn settle(unit: &mut Unit, terrain: &Terrain, dt: f32) {
     }
 }
 
-/// How far to its right what flies on along its nose bears off, in radians, for the others in
-/// the air just ahead of it: up to a quarter turn the nearer they are. Two meeting nose to nose
-/// both bear right, and so pass each other.
-fn dodge_fliers(units: &[Unit], index: usize) -> f32 {
-    let unit = &units[index];
-    let ahead = (unit.heading.cos(), unit.heading.sin());
-    let crowding: f32 = units
-        .iter()
-        .enumerate()
-        .filter(|&(i, other)| {
-            i != index && other.alive && other.kind.flies() && other.altitude > 0.0
-        })
-        .map(|(_, other)| {
-            let (dx, dz) = (other.x - unit.x, other.z - unit.z);
-            let reach = 2.0 * (unit.radius() + other.radius() + AVOID_MARGIN);
-            let away = dx.hypot(dz);
-            if away < reach && dx * ahead.0 + dz * ahead.1 > 0.0 {
-                1.0 - away / reach
-            } else {
-                0.0
-            }
-        })
-        .sum();
-    FRAC_PI_2 * crowding.min(1.0)
+/// How an aircraft that never stops goes round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Circling {
+    /// Where it was sent, which it goes round.
+    about: (f32, f32),
+    /// Radians it has yet to turn on the half circle that takes it out from there.
+    turn_out: f32,
 }
 
-/// Flies on along its nose, turning to come to where it was sent and then to circle it, and
-/// leaning into the turn, bearing off this much to its right for others in its way. Its circle
-/// may take it over the map's edge and back.
-fn fly_on(unit: &mut Unit, dodge: f32, dt: f32) {
+/// Flies an aircraft to where it was sent (0x442030): its nose comes round at up to twice its
+/// `TurnRate`, and once that is no more than a quarter turn off, it goes straight there,
+/// whichever way it faces. Within its turning circle of there it goes slower until it faces it.
+/// What never stops starts to circle as it gets there.
+fn fly_on(units: &mut [Unit], index: usize, terrain: &Terrain, dt: f32) {
+    let unit = &mut units[index];
     let (to_x, to_z) = (unit.destination.0 - unit.x, unit.destination.1 - unit.z);
     let away = to_x.hypot(to_z);
-    // Straight at it from far away, along the circle on it, and outward from inside it.
-    let circle = unit.circle_radius();
-    let off_its_way = if away >= circle {
-        FRAC_PI_2 * circle / away
-    } else {
-        FRAC_PI_2 * (2.0 - away / circle)
-    };
-    bank_into_turn(unit, to_z.atan2(to_x) + off_its_way + dodge, dt);
     let step = unit.speed() * dt;
-    unit.x += unit.heading.cos() * step;
-    unit.z += unit.heading.sin() * step;
-}
-
-/// Turns its nose as far as it can towards a way, leaning into the turn. Returns how far it
-/// turned.
-fn bank_into_turn(unit: &mut Unit, way: f32, dt: f32) -> f32 {
-    let most = unit.role.turn_rate() * dt;
-    let turned = turn_between(unit.heading, way).clamp(-most, most);
-    unit.heading += turned;
-    let lean = MOST_BANK * turned / most;
-    unit.bank += (lean - unit.bank) * (BANK_RATE * dt).min(1.0);
-    turned
-}
-
-/// Flies on along its nose like what circles, but straight for where it is going, easing off
-/// while it has to turn hard and as it comes near, so that it ends up right over the spot.
-/// Nothing keeps it on the map: a carryall bringing a harvester comes from past its edge.
-fn swoop(unit: &mut Unit, dt: f32) {
-    /// How near it starts to ease off, and how slow it gets.
-    const EASE_FROM: f32 = 113.1;
-    const SLOWEST: f32 = 0.15;
-    /// How near it only drifts straight onto the spot, whichever way it faces.
-    const DRIFT: f32 = 22.63;
-    let (to_x, to_z) = (unit.destination.0 - unit.x, unit.destination.1 - unit.z);
-    let away = to_x.hypot(to_z);
-    bank_into_turn(unit, to_z.atan2(to_x), dt);
-    let facing = turn_between(unit.heading, to_z.atan2(to_x))
-        .cos()
-        .max(SLOWEST);
-    let easing = (away / EASE_FROM).clamp(SLOWEST, 1.0);
-    let step = (unit.speed() * facing * easing * dt).min(away);
-    if away < DRIFT {
-        unit.x += to_x / away.max(0.004525) * step;
-        unit.z += to_z / away.max(0.004525) * step;
+    let turn = if away > 0.0 {
+        turn_between(unit.heading, to_z.atan2(to_x))
     } else {
-        unit.x += unit.heading.cos() * step;
-        unit.z += unit.heading.sin() * step;
+        0.0
+    };
+    let most = 2.0 * unit.role.turn_rate() * dt;
+    unit.heading += turn.clamp(-most, most);
+    let step = if turn.abs() > FRAC_PI_2 {
+        0.0
+    } else if turn.abs() > most {
+        step * (away / unit.circle_radius()).min(1.0)
+    } else {
+        step
+    };
+    let arrives = away <= step;
+    let to = if arrives {
+        unit.destination
+    } else {
+        let share = step / away;
+        (unit.x + to_x * share, unit.z + to_z * share)
+    };
+    if fly_to(units, index, terrain, to, dt) && arrives && units[index].circles() {
+        units[index].circling = Some(Circling {
+            about: to,
+            turn_out: PI,
+        });
     }
+}
+
+/// Goes on circling (0x441ce0), always the same way round: half a small circle first, which
+/// takes it as far out from its point as it can turn round it, and then round that.
+fn circle(units: &mut [Unit], index: usize, terrain: &Terrain, dt: f32) {
+    let unit = &mut units[index];
+    let rate = unit.role.turn_rate() * dt;
+    let turned = match &mut unit.circling {
+        Some(circling) if circling.turn_out > 0.0 => {
+            let turned = rate * TURN_OUT;
+            circling.turn_out -= turned;
+            turned
+        }
+        _ => rate * TURN_ROUND,
+    };
+    unit.heading -= turned;
+    let step = unit.speed() * CIRCLING_SPEED * dt;
+    let to = (
+        unit.x + unit.heading.cos() * step,
+        unit.z + unit.heading.sin() * step,
+    );
+    fly_to(units, index, terrain, to, dt);
+}
+
+/// Moves an aircraft to a spot unless another is there, which one of them then makes room for.
+/// Whether it got there.
+fn fly_to(units: &mut [Unit], index: usize, terrain: &Terrain, to: (f32, f32), dt: f32) -> bool {
+    let altitude = units[index].altitude;
+    if let Some(other) = flier_in_the_way(units, index, to, altitude) {
+        make_room_in_the_air(units, index, other, terrain, dt);
+        return false;
+    }
+    (units[index].x, units[index].z) = to;
+    true
+}
+
+/// The aircraft this one would touch at a spot and height, coming nearer to it than it is
+/// (0x441bc0).
+fn flier_in_the_way(
+    units: &[Unit],
+    index: usize,
+    (x, z): (f32, f32),
+    altitude: f32,
+) -> Option<usize> {
+    let unit = &units[index];
+    units.iter().enumerate().position(|(i, other)| {
+        if i == index || !other.alive || !other.kind.flies() || other.altitude <= 0.0 {
+            return false;
+        }
+        let above = other.y + other.altitude - unit.y;
+        let apart = |x: f32, z: f32, altitude: f32| {
+            (other.x - x).hypot(other.z - z).hypot(above - altitude)
+        };
+        let then = apart(x, z, altitude);
+        then < unit.radius() + other.radius() && then < apart(unit.x, unit.z, unit.altitude)
+    })
+}
+
+/// Has one of two aircraft about to touch make room (0x443f10): one with nothing to do goes
+/// somewhere else, or else the higher of them goes up.
+fn make_room_in_the_air(
+    units: &mut [Unit],
+    index: usize,
+    other: usize,
+    terrain: &Terrain,
+    dt: f32,
+) {
+    if let Some(idle) = [index, other].into_iter().find(|&i| units[i].idles_aloft()) {
+        fly_off_some_way(&mut units[idle], terrain, dt);
+        return;
+    }
+    let height = |i: usize| units[i].y + units[i].altitude;
+    let higher = if height(other) < height(index) {
+        index
+    } else {
+        other
+    };
+    if units[higher].is_aloft() {
+        units[higher].rising = RISE_SECONDS;
+    }
+}
+
+/// Sends an aircraft with nothing to do off some way at random; or if that is off the map,
+/// turns it a little (0x4434aa).
+fn fly_off_some_way(unit: &mut Unit, terrain: &Terrain, dt: f32) {
+    let mut random = unit.id.wrapping_mul(2_654_435_761) ^ unit.x.to_bits() ^ unit.z.to_bits() | 1;
+    let mut either_way = || next_random(&mut random) - next_random(&mut random);
+    let way = either_way().atan2(either_way());
+    let squares = if unit.circles() {
+        WANDERS
+    } else {
+        WANDERS_HOVERING
+    };
+    let to = (
+        unit.x + way.cos() * squares * CELL_SIDE,
+        unit.z + way.sin() * squares * CELL_SIDE,
+    );
+    if terrain.on_map(to.0, to.1) {
+        unit.destination = to;
+        unit.reset_progress();
+    } else {
+        unit.heading -= unit.role.turn_rate() * dt;
+    }
+}
+
+/// Goes on up to let another aircraft by, going nowhere else meanwhile (0x444000).
+fn rise(units: &mut [Unit], index: usize, terrain: &Terrain, dt: f32) {
+    let unit = units[index];
+    let altitude = unit.altitude + unit.speed() * dt;
+    match flier_in_the_way(units, index, (unit.x, unit.z), altitude) {
+        Some(other) => make_room_in_the_air(units, index, other, terrain, dt),
+        None => {
+            units[index].altitude = altitude;
+            units[index].rising -= dt;
+        }
+    }
+}
+
+/// Comes back down to the height it flies at, unless another is in its way (0x441f40).
+fn sink(units: &mut [Unit], index: usize, terrain: &Terrain, dt: f32) {
+    let unit = units[index];
+    if unit.altitude <= CRUISE_ALTITUDE {
+        return;
+    }
+    let altitude = (unit.altitude - unit.speed() * SINK_SPEED * dt).max(CRUISE_ALTITUDE);
+    match flier_in_the_way(units, index, (unit.x, unit.z), altitude) {
+        Some(other) => make_room_in_the_air(units, index, other, terrain, dt),
+        None => units[index].altitude = altitude,
+    }
+}
+
+/// Leans an aircraft a little more to the side its goal is on, this far round from its nose, or
+/// back level if that is ahead of it (0x441810).
+fn lean_to(unit: &mut Unit, side: f32, dt: f32) {
+    let leans = unit.role.leans_by();
+    let step = leans * UPDATES_PER_SECOND * dt;
+    unit.bank = if side.abs() > LEANS_FROM {
+        (unit.bank + step.copysign(side)).clamp(-leans * MOST_LEANS, leans * MOST_LEANS)
+    } else {
+        unit.bank - unit.bank.clamp(-step, step)
+    };
 }
 
 /// Crowds only delay a unit, so its order stands. If water, lava or a ruin keeps it from
@@ -7986,7 +8171,7 @@ pub fn carry(
         let vehicle = &mut load.vehicle;
         (vehicle.x, vehicle.z, vehicle.heading) = (spot.0, spot.1, carrier.heading);
         let winch = if lowering { -WINCH_SPEED } else { WINCH_SPEED };
-        load.height = (load.height + winch * dt).clamp(0.0, hang_height(vehicle));
+        load.height = winched(load.height + winch * dt, vehicle, carrier);
         vehicle.y = carrier.y + load.height;
         if lowering && load.height <= 0.0 {
             carrier.carrying = false;
@@ -8047,7 +8232,7 @@ fn work_on_thefts(units: &mut [Unit], terrain: &Terrain, dt: f32) {
             (units[c].x, units[c].z) = spot;
             units[c].destination = spot;
             units[c].unloading = false;
-            let height = (units[i].altitude + WINCH_SPEED * dt).min(hang_height(&units[i]));
+            let height = winched(units[i].altitude + WINCH_SPEED * dt, &units[i], &units[c]);
             units[i].altitude = height;
             units[i].destination = spot;
             units[i].theft = Some(theft);
@@ -8058,7 +8243,7 @@ fn work_on_thefts(units: &mut [Unit], terrain: &Terrain, dt: f32) {
         let lowering =
             units[c].unloading && !units[c].is_moving() && terrain.can_walk(spot.0, spot.1);
         let winch = if lowering { -WINCH_SPEED } else { WINCH_SPEED };
-        let height = (units[i].altitude + winch * dt).clamp(0.0, hang_height(&units[i]));
+        let height = winched(units[i].altitude + winch * dt, &units[i], &units[c]);
         let heading = units[c].heading;
         let vehicle = &mut units[i];
         (vehicle.x, vehicle.z, vehicle.heading) = (spot.0, spot.1, heading);
@@ -8813,6 +8998,17 @@ fn could_be_lifted(unit: &Unit, owner: usize) -> bool {
 fn hang_height(vehicle: &Unit) -> f32 {
     let [_, height, _] = vehicle.role.original_size(vehicle.house);
     CRUISE_ALTITUDE - (height + HANGS_CLEAR).max(HANGS_BELOW)
+}
+
+/// How high a vehicle is that would be winched to this height: no lower than the ground, and
+/// all the way up it goes with its carryall, higher than usual while that lets another by.
+fn winched(height: f32, vehicle: &Unit, carrier: &Unit) -> f32 {
+    let hangs = hang_height(vehicle);
+    if height < hangs {
+        height.max(0.0)
+    } else {
+        hangs + (carrier.altitude - CRUISE_ALTITUDE).max(0.0)
+    }
 }
 
 /// The ids of the harvesters carryalls are on their way to pick up.
@@ -10698,9 +10894,10 @@ crate::save::saved! {
     enum WormRide { Off, Thumping { left, signed }, Riding(a) }
     struct Leech { owner, color, life, drained }
     enum Projection { Appearing(a), Steady, Fading(a) }
+    struct Circling { about, turn_out }
     enum Target { Unit(a), Forced(a), Place(a, b), Rescue(a), RunOver(a) }
     enum Wound { Shot, BlownUp, Burnt, Gassed, RunOver, Eaten }
-    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, tube_pitch, making, queue, gathering, stride, bank, lean, wound, slowed, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, fired, hidden, seen, suppressed, ordered, attacked_by, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, looks, mending, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
+    struct Unit { role, experience, deployed, id, health, weapon, cooldown, rocket_reload, let_out, charge_left, altitude, x, y, z, owner, color, house, selected, kind, heading, destination, target, heavy, alive, tube_pitch, making, queue, gathering, stride, bank, circling, rising, lean, wound, slowed, alerted, carrying, unloading, blocked_for, best_remaining, way, rockets_fired, pad, fired, hidden, seen, suppressed, ordered, attacked_by, eating, on_inf_rock, deviated, fleeing, berserk, cheering, popped, gun_turn, looks, mending, wall_joins, upgrades, upgrading, unpowered, repairing, guard, constructing, facing, deployment, packing_for, teleport, shield, replica, projecting, leech, worm_ride, caught, on_mission, reloading, theft, primary, stall, pace, load, harvest, field, lift, passengers, boarding }
     struct Passenger { role, id, health, experience, house }
     enum Lift { Fetch { harvester, to }, Deliver { then_leaves }, Leave }
     enum Harvest { Idle, Seeking, Collecting, Returning, ToPad(a), Turning(a), Backing(a), Dumping(a) }
@@ -12307,36 +12504,113 @@ mod tests {
     }
 
     #[test]
-    fn a_drone_never_stops_it_comes_to_where_it_was_sent_and_circles_there_leaning_in() {
+    fn a_drone_flies_over_its_point_then_circles_it_at_a_quarter_of_its_speed() {
         let terrain = crate::battlefield::terrain(0);
         let start = (MAP_MIDDLE_X, MAP_MIDDLE_Z);
+        let step = 1.0 / UPDATES_PER_SECOND;
         let mut units = [drone_at(start.0 + 678.8, start.1)];
         units[0].destination = start;
-        for _ in 0..200 {
-            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
+        let circle = units[0].circle_radius();
+        let away = |unit: &Unit| (unit.x - start.0).hypot(unit.z - start.1);
+        let mut updates = 0;
+        while !units[0].is_circling() {
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), step);
+            updates += 1;
+            assert!(updates < 400, "never there: {:?}", units[0]);
         }
-        let drone = units[0];
-        assert_eq!(drone.altitude, CRUISE_ALTITUDE, "it cannot land");
-        let mut least = f32::MAX;
-        let mut most = 0.0_f32;
-        let mut headings = 0.0;
-        for _ in 0..200 {
-            let before = (units[0].x, units[0].z, units[0].heading);
-            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
-            let moved = (units[0].x - before.0).hypot(units[0].z - before.1);
-            assert!(moved > 13.58, "always on the move: {moved}");
-            headings += turn_between(before.2, units[0].heading);
-            let away = (units[0].x - start.0).hypot(units[0].z - start.1);
-            least = least.min(away);
-            most = most.max(away);
+        assert_eq!(away(&units[0]), 0.0, "right over it");
+        while units[0].circling.unwrap().turn_out > 0.0 {
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), step);
+            assert!(away(&units[0]) < circle * 1.02, "{}", away(&units[0]));
         }
+        let mut turned = 0.0;
+        while turned < TAU {
+            let before = units[0];
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), step);
+            let moved = (units[0].x - before.x).hypot(units[0].z - before.z);
+            let expected = before.speed() * CIRCLING_SPEED * step;
+            assert!((moved - expected).abs() < 0.01, "{moved} of {expected}");
+            let off = (away(&units[0]) - circle).abs();
+            assert!(off < circle * 0.05, "{off} off the circle");
+            turned -= turn_between(before.heading, units[0].heading);
+        }
+        assert_eq!(units[0].altitude, CRUISE_ALTITUDE, "it cannot land");
+    }
+
+    #[test]
+    fn an_aircraft_told_to_go_behind_it_turns_first_and_then_goes_straight_there() {
+        let terrain = open_ground();
+        let mut plane = unit_at(MAP_MIDDLE_X, 2715.0, UnitKind::Aircraft);
+        plane.role = Role::AdvCarryall;
+        plane.heading = 0.0;
+        plane.destination = (MAP_MIDDLE_X - 600.0, 2715.0);
+        let mut units = [plane];
+        let step = 1.0 / UPDATES_PER_SECOND;
+        let quarter = FRAC_PI_2 / (2.0 * plane.role.turn_rate() * step);
+        for _ in 0..quarter as usize {
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), step);
+            assert_eq!((units[0].x, units[0].z), (plane.x, plane.z));
+        }
+        assert!(units[0].bank != 0.0, "it leans meanwhile");
+        advance(&mut units, terrain, &Relations::of_teams(&[0]), step);
+        advance(&mut units, terrain, &Relations::of_teams(&[0]), step);
+        let gone = plane.x - units[0].x;
         assert!(
-            least > drone.circle_radius() * 0.5 && most < drone.circle_radius() * 1.5,
-            "{least}..{most}"
+            gone > units[0].speed() * step * 0.99,
+            "at full speed: {gone}"
         );
-        assert!(headings.abs() > TAU, "round and round: {headings}");
-        assert_eq!(units[0].bank.signum(), headings.signum(), "into the turn");
-        assert!(units[0].bank.abs() > 0.2, "{}", units[0].bank);
+        assert_eq!(units[0].z, plane.z, "straight");
+        for _ in 0..100 {
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), step);
+        }
+        assert!(!units[0].is_moving());
+        assert_eq!(units[0].bank, 0.0, "level again");
+    }
+
+    #[test]
+    fn of_two_aircraft_meeting_one_rises_over_the_other_and_comes_down_again() {
+        let terrain = open_ground();
+        let flier = |id: u32, x: f32, to: f32| {
+            let mut plane = unit_at(x, 2715.0, UnitKind::Aircraft);
+            (plane.id, plane.role) = (id, Role::AdvCarryall);
+            plane.heading = if to > x { 0.0 } else { PI };
+            plane.destination = (to, 2715.0);
+            plane
+        };
+        let (west, east) = (MAP_MIDDLE_X - 600.0, MAP_MIDDLE_X + 600.0);
+        let mut units = [flier(1, west, east), flier(2, east, west)];
+        let mut highest = 0.0_f32;
+        for _ in 0..200 {
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.04);
+            highest = highest.max(units[0].altitude).max(units[1].altitude);
+            assert!(units.iter().all(|unit| unit.z == 2715.0), "none aside");
+            let apart = (units[0].x - units[1].x).hypot(units[0].altitude - units[1].altitude);
+            assert!(apart >= units[0].radius() * 2.0 - 0.01, "{apart}");
+        }
+        assert!(highest > CRUISE_ALTITUDE + units[0].radius());
+        assert_eq!([units[0].x, units[1].x], [east, west]);
+        assert!(units.iter().all(|unit| unit.altitude == CRUISE_ALTITUDE));
+    }
+
+    #[test]
+    fn one_circling_goes_to_circle_eight_squares_off_when_another_comes_upon_it() {
+        let terrain = open_ground();
+        let spot = (MAP_MIDDLE_X, 2715.0);
+        let mut idle = drone_at(spot.0, spot.1);
+        (idle.id, idle.destination) = (1, spot);
+        let mut units = vec![idle];
+        advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.04);
+        assert!(units[0].is_circling());
+        let mut other = drone_at(spot.0 - 120.0, spot.1);
+        (other.id, other.heading) = (2, 0.0);
+        other.destination = (spot.0 + 900.0, spot.1);
+        units.push(other);
+        for _ in 0..60 {
+            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.04);
+        }
+        let gone = (units[0].destination.0 - spot.0).hypot(units[0].destination.1 - spot.1);
+        assert!(gone > 6.0 * CELL_SIDE, "{gone}");
+        assert_eq!(units[1].destination, other.destination);
     }
 
     #[test]
@@ -12354,16 +12628,17 @@ mod tests {
                 (drone.id, drone.destination) = (apart as u32, edge);
                 drone
             });
-            let (mut off, mut on, mut bunched) = (0, 0, 0);
+            let (mut off, mut on, mut bunched, mut still) = (0, 0, 0, 0);
             for update in 0..1600 {
                 let before = units.map(|drone| (drone.x, drone.z));
                 advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
                 for (drone, before) in units.iter().zip(before) {
-                    let moved = (drone.x - before.0).hypot(drone.z - before.1);
-                    assert!(
-                        moved > 9.0,
-                        "stuck at {before:?} going to {edge:?}: {moved}"
-                    );
+                    still = if (drone.x, drone.z) == before {
+                        still + 1
+                    } else {
+                        0
+                    };
+                    assert!(still < 400, "stuck at {before:?} going to {edge:?}");
                 }
                 if update < 800 {
                     continue;
@@ -12439,14 +12714,9 @@ mod tests {
             assert_eq!(units[0].x, MAP_MIDDLE_X, "not off yet");
             advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
         }
-        // Then it turns on the spot.
-        let (mut turned, mut ticks) = (false, 0);
-        while units[0].x == MAP_MIDDLE_X && ticks < 100 {
-            turned |= units[0].heading != heading;
-            advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
-            ticks += 1;
-        }
-        assert!(turned, "before it sets off");
+        // Then it turns to where it goes, off as soon as that is within a quarter turn.
+        advance(&mut units, terrain, &Relations::of_teams(&[0]), 0.05);
+        assert_ne!(units[0].heading, heading);
         assert_eq!(units[0].altitude, CRUISE_ALTITUDE);
         // Then there, and down.
         for _ in 0..200 {
@@ -16530,7 +16800,7 @@ mod tests {
             harvester_off_to(MAP_MIDDLE_X, 2715.0, far(0.0), 2),
             harvester_off_to(MAP_MIDDLE_X + 905.1, 2715.0, far(905.1), 3),
         ];
-        fly(&mut units, 1.0);
+        fly(&mut units, 0.1);
         let fetching = |unit: &Unit| match unit.lift {
             Some(Lift::Fetch { harvester, .. }) => Some(harvester),
             _ => None,

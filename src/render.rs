@@ -97,7 +97,6 @@ pub const MAKING_DIM: Color = [0.0, 0.0, 0.0, 0.62];
 const PLACE_OK: [f32; 3] = [0.3, 1.0, 0.4];
 const PLACE_NOT: [f32; 3] = [1.0, 0.25, 0.2];
 const PLACE_EXIT: [f32; 3] = [1.0, 0.85, 0.15];
-const CABLE: [f32; 3] = [0.1, 0.1, 0.1];
 const GATHERING_FLAG: [f32; 3] = [0.95, 0.1, 0.08];
 const ROCKET_PIP: Color = [0.95, 0.8, 0.25, 1.0];
 const ROCKET_PIP_GONE: Color = [0.1, 0.1, 0.1, 0.8];
@@ -203,32 +202,6 @@ impl Canvas {
             corner(c, head),
             corner(d, head),
         ]);
-    }
-
-    /// A long square bar between two points, its flat sides along `side`, a unit vector across
-    /// the way it runs.
-    fn solid_bar(&mut self, a: Point, b: Point, half: f32, side: [f32; 3], color: [f32; 3]) {
-        let way = unit_vector([b.0 - a.0, b.1 - a.1, b.2 - a.2]);
-        let up = unit_vector(cross(way, side));
-        let at = |point: Point, s: f32, u: f32| {
-            (
-                point.0 + (side[0] * s + up[0] * u) * half,
-                point.1 + (side[1] * s + up[1] * u) * half,
-                point.2 + (side[2] * s + up[2] * u) * half,
-            )
-        };
-        for (s0, u0, s1, u1, normal) in [
-            (1.0, -1.0, 1.0, 1.0, side),
-            (-1.0, 1.0, -1.0, -1.0, side.map(|c| -c)),
-            (1.0, 1.0, -1.0, 1.0, up),
-            (-1.0, -1.0, 1.0, -1.0, up.map(|c| -c)),
-        ] {
-            self.solid_quad(
-                [at(a, s0, u0), at(a, s1, u1), at(b, s1, u1), at(b, s0, u0)],
-                normal,
-                (color, color),
-            );
-        }
     }
 
     /// A see-through triangle in the world, each corner of its own color.
@@ -2499,23 +2472,9 @@ fn draw_dashed_line(
     }
 }
 
-/// A vehicle hanging under its carryall on two cables.
+/// The vehicle its carryall has right under it.
 fn draw_carried(canvas: &mut Canvas, game: &Game, view: &battlefield::View, carrier: &Unit) {
-    let cables = |canvas: &mut Canvas, bottom_y: f32| {
-        let (sin, cos) = carrier.heading.sin_cos();
-        for side in [-6.788, 6.788] {
-            let (x, z) = (carrier.x - sin * side, carrier.z + cos * side);
-            let top = (x, carrier.y + carrier.altitude, z);
-            let bottom = (x, bottom_y + 11.31, z);
-            canvas.solid_bar(top, bottom, 0.5431, [cos, 0.0, sin], CABLE);
-        }
-    };
-    if let Some(stolen) = stolen_by(game, carrier) {
-        // It draws itself, being in the battle still.
-        cables(canvas, stolen.y + stolen.altitude);
-    }
     if let Some(load) = game.carried.iter().find(|load| load.carrier == carrier.id) {
-        cables(canvas, load.vehicle.y);
         draw_seen_model(canvas, game, &load.vehicle, seen_by(game, view, carrier));
     }
 }

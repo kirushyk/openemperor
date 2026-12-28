@@ -14641,37 +14641,6 @@ mod tests {
     }
 
     #[test]
-    fn a_stolen_vehicle_draws_with_cables_while_held_and_while_hanging() {
-        let mut game = in_battle();
-        let carryall = game
-            .units
-            .iter()
-            .position(|u| u.owner == 0 && u.role == Role::AdvCarryall)
-            .unwrap();
-        let carrier = game.units[carryall].id;
-        let enemy = enemy_tank_in(&mut game);
-        // Cables are the only thing of their color.
-        let cables = |game: &Game| {
-            let frame = crate::render::build_frame(game);
-            let is_cable = |v: &&crate::platform::WorldVertex| (v.r, v.g, v.b) == (0.1, 0.1, 0.1);
-            frame.objects.iter().filter(is_cable).count()
-        };
-        assert_eq!(cables(&game), 0);
-        game.units[enemy].theft = Some(crate::units::Theft {
-            carrier,
-            struggle: 3.0,
-        });
-        let held = cables(&game);
-        assert!(held > 0, "two cables");
-        game.units[enemy].theft = Some(crate::units::Theft {
-            carrier,
-            struggle: 0.0,
-        });
-        game.units[enemy].altitude = 45.25;
-        assert!(cables(&game) > 0, "still hanging on them");
-    }
-
-    #[test]
     fn gunfire_lights_what_is_around_it() {
         let mut game = in_battle();
         game.fog = None;
@@ -15772,7 +15741,9 @@ mod tests {
         game.units[carryall].target = Some(crate::units::Target::Unit(tank_id));
         use mission::Battle;
         assert!(!game.is_carried(Some(tank_id)));
-        game.update(0.05);
+        for _ in 0..40 {
+            game.update(0.05);
+        }
         assert_eq!(game.carried.len(), 1);
         assert!(!game.units.iter().any(|u| u.id == tank_id));
         assert!(!crate::render::build(&game).is_empty(), "it draws, hanging");

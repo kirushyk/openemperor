@@ -1807,6 +1807,11 @@ impl Role {
         self.figures(Faction::Atreides).needs_upgraded_maker
     }
 
+    /// What a sandstorm does to it: the rules' `StormDamage`.
+    pub fn storm_damage(self, house: Faction) -> u32 {
+        self.figures(house).storm_damage
+    }
+
     /// Whether it stops working while its owner is short of power, as the original's
     /// `DisableWithLowPower`: the advanced turrets.
     pub fn needs_power_to_work(self) -> bool {
@@ -2573,6 +2578,8 @@ struct Figures {
     can_be_repaired: bool,
     /// How many tiles off it finds what is invisible, if it does: its `UnstealthRange`.
     unstealth: Option<f32>,
+    /// Its `StormDamage`: see `weapons::Tornado`.
+    storm_damage: u32,
     /// Its `TurnRate`, in radians per update.
     turn: f32,
     /// The figures of its `ViewRange`, in tiles: how far it sees, and how far onto infantry
@@ -2732,6 +2739,8 @@ impl Figures {
             can_be_suppressed: own.is("CanBeSuppressed"),
             can_be_repaired: own.flag("CanBeRepaired") != Some(false),
             unstealth: own.number("UnstealthRange"),
+            // GAME.EXE's own where the rules give none (0x525cd3).
+            storm_damage: own.number("StormDamage").unwrap_or(1.0) as u32,
             turn: own.number("TurnRate").unwrap_or(0.0),
             view: part("ViewRange", 0).unwrap_or(0.0),
             rock_view: part("ViewRange", 1).filter(|_| on_rock("ViewRange")),
@@ -2838,7 +2847,7 @@ pub enum Wound {
     Burnt,
     Gassed,
     RunOver,
-    /// Swallowed by a worm, gone whole.
+    /// Swallowed by a worm or carried off by a storm, gone whole.
     Eaten,
 }
 
@@ -16435,7 +16444,7 @@ mod tests {
     #[test]
     fn want_of_power_slows_units_and_more_makers_speed_up_all() {
         let house = Faction::Atreides;
-        let terrain = battlefield::terrain(0);
+        let terrain = crate::battlefield::terrain(0);
         let of = |role: Role, count: usize| {
             (0..count).map(move |i| {
                 let at = (i as f32 * 100.0, 0.0);

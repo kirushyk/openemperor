@@ -4,7 +4,7 @@ title: Sandstorms
 status: In Progress
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
-updated_date: '2026-12-28T12:02:00Z'
+updated_date: '2026-12-28T13:05:00Z'
 labels: []
 dependencies: []
 ordinal: 155000
@@ -32,4 +32,6 @@ Read in GAME.EXE (2026-12-28, addresses in memory):
 - Harms every 4th update (0x52c24f): each thing on the 11x11 tiles about it, once each. StormDamage (+0x37f, 1 if none given): the low 6 bits are health lost; value/64, if (rand & StormKillChance 127) is less than it, picks a unit up (0x5646f0: health 0, state 0x3b, taken along). Not picked up: with +0x6e set or vfunc 0xe8 true (neither made out), these only lose health. Aircraft within 160 of it lose the whole StormDamage (0x52c400).
 - Campaign: battle option set at 0x491cf3; territories chosen at 0x497000 (0x497070, 0x497150) - not read through yet. Warning: 0x491ec7.
 Ours (stir_tornados in src/weapons.rs) is up to three, hurting nobody.
+
+Battle storms done as docs/game-exe.md, Sandstorms. CORRECTION: the campaign's storms are not battle storms; they close territories to attack (0x492240 read by 0x494cd0 and 0x494c10): split off as its own task.
 <!-- SECTION:NOTES:END -->

@@ -5730,7 +5730,7 @@ impl Game {
             .collect();
         self.crates.extend(left_behind);
         for unit in self.units.iter().filter(|u| !u.alive) {
-            // What a worm swallowed is gone whole, as the original takes it off the map.
+            // What a worm swallowed or a storm carried off is gone whole, as the original takes it off the map.
             if unit.wound != units::Wound::Eaten {
                 self.combat.throw_debris(unit);
                 if unit.kind == UnitKind::Infantry {
@@ -6731,6 +6731,18 @@ impl Game {
             false => Vec::new(),
         };
         self.combat = Combat::default();
+        // GAME.EXE has storms in skirmishes and in the campaign's battles for territories
+        // (0x490327), and none in its missions' (0x490fff) or the tutorial (0x4e553a).
+        let storms = match kind {
+            BattleKind::Skirmish => true,
+            BattleKind::Campaign => {
+                matches!(self.mission, Some(Mission::Attack(_) | Mission::Defend(..)))
+            }
+            BattleKind::Tutorial => false,
+        };
+        if storms && maps::is_on_arrakis(map) {
+            self.combat.expect_storms(self.start_random);
+        }
         self.worms = units::Worms::new(map as u32 * 2 + 5);
         self.aiming_strike = false;
         self.click_mode = None;
@@ -8364,7 +8376,7 @@ impl Game {
                 self.combat.hear(unit, Made::Projected);
             }
         }
-        self.combat.stir_tornados(terrain, dt);
+        self.combat.storm(&mut self.units, terrain, dt);
         self.deliver_cash();
         self.reinforce(dt);
         self.worms.feel_bodies(&self.units);

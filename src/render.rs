@@ -1815,6 +1815,12 @@ fn draw_map_objects(canvas: &mut Canvas, game: &Game, view: &battlefield::View) 
         let [r, g, b, _] = team_color(body.unit.color);
         original::draw_body(canvas, body, [r, g, b]);
     });
+    // Whom a sandstorm has carried off.
+    for swept in &game.combat.swept {
+        if game.sight_at(swept.unit.x, swept.unit.z) == Sight::Visible {
+            draw_unit_model(canvas, game, &swept.unit);
+        }
+    }
     draw_placing_squares(canvas, game, view);
     draw_placing_arrow(canvas, game, view);
     draw_on_threads(canvas, &flying, |canvas, &unit| {
@@ -2102,7 +2108,7 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     {
         original::draw_rising_worm(canvas, worm, ground(worm.at));
     }
-    for tornado in game.combat.tornados.iter().filter(|t| seen(t.at)) {
+    for tornado in game.combat.tornado.iter().filter(|t| seen(t.at)) {
         original::draw_tornado(canvas, tornado, game.battle_time());
     }
 }

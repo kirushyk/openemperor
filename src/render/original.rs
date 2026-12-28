@@ -3677,7 +3677,7 @@ pub(super) fn draw_tornado(canvas: &mut Canvas, tornado: &Tornado, time: f32) ->
     };
     let frame = tornado_frame(shape, tornado.age(), tornado.left(), time);
     let (x, y, z) = tornado.at;
-    let body = Place::turned([x, y, z], tornado.phase);
+    let body = Place::turned([x, y, z], 0.0);
     let posed = Posed {
         body,
         head: body,
@@ -4871,12 +4871,13 @@ mod tests {
         // Until the disc's models are read there is none to draw.
         let terrain = Terrain::open_with_cliff(0.0, 2715.0, 271.5);
         let mut combat = crate::weapons::Combat::default();
-        while combat.tornados.is_empty() {
-            combat.stir_tornados(&terrain, 1.0);
+        combat.expect_storms(1);
+        while combat.tornado.is_none() {
+            combat.storm(&mut [], &terrain, 1.0);
         }
         // Other tests may have read the disc's models first.
         if ORIGINAL.get().is_none() {
-            assert!(!draw_tornado(&mut canvas, &combat.tornados[0], 0.0));
+            assert!(!draw_tornado(&mut canvas, &combat.tornado.unwrap(), 0.0));
         }
     }
 

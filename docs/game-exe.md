@@ -88,7 +88,7 @@ finding the local address.
 | `sfx.txt`, `music.txt`, `dialog.txt` | `0x1ef370`, `0x1ef364`, `0x1ef358` | `0x7721e` | Sounds and dialogue tables read, in part |
 | `Movies.txt` | `0x1f5aec` | `0xa88fd` | Movie names by hand |
 | `CAMERA.INI` | `0x21fb78` | `0x131c7d` | Read |
-| `MAPINFO.INI` | `0x1f9124` | `0xd7455` | Not read |
+| `MAPINFO.INI` | `0x1f9124` | `0xd7455` | Read, for which maps are on Arrakis |
 | `ai.ini`, `ai_%s.ini`, `ai_difficulty.ini` | `0x1e6020`, `0x1e6014`, `0x1e63a8` | `0x3101b`, `0x31aaf` | Not read (TASK-158, TASK-154) |
 | `objectsets.txt`, `AI_scripts.txt` | `0x1e759c`, `0x1c4e58` | `0x3c59c` | Not read (TASK-159) |
 | `Difficulty.txt` | `0x1f1b18` | | Not read (TASK-172) |
@@ -117,7 +117,7 @@ only that subsystem uses, and *Code* where the code refers to it.
 | Picture-in-picture camera | `PIPRelease` record `0x200eb0` | Cases `0xf3760`–`0xf3a5b` | Sent to the main camera | TASK-148 |
 | Rules | `0x21f2cc` | `0x12bb2e` | Most figures | TASK-150 to TASK-154 |
 | Turrets | `TurretControl.CPP` `0x221b00` | | Our own aiming | TASK-152 |
-| Sandstorms | `sandstormobject.cpp` `0x21f36c` | `0x12be08` | Tornado's look only | TASK-155 |
+| Sandstorms | `sandstormobject.cpp` `0x21f36c` | `0x12be08` | Done in battles, not on the campaign's map (see below) | TASK-155 |
 | Sandworms | `AiSurfaceWorm.cpp` `0x1eade0`, `unitWorm.cpp` `0x222bc0` | `0x6d9b2`, `0x171578` | Surface worms, worms from below, wormsigns; no worm riders | TASK-182 |
 | Crates | `crate.cpp` `0x1f4658`, `CashCrate` … `StepOnCrate` `0x1f467c`–`0x1f46a8` | `0x9edeb`, `0x9f1bc`–`0x9f3f9` | Money crates from wrecks | TASK-157 |
 | AI: base building | `AiConstructionManager.cpp` `0x1e5684` | `0x2e667` | Our own | TASK-158 |
@@ -160,6 +160,36 @@ A unit or a building takes three quarters of its `BuildTime` while its side has 
 `PrimaryBuilding`, and half with three or more (`0x53c840`); an upgrade always takes the whole.
 
 Ours does the same (`work_pace` in `src/units.rs`).
+
+## Sandstorms
+
+One storm at a time goes about a battle (`0x544270`, `0x5442b0`), on a map of a world that
+`MAPINFO.INI` gives `HasSpice`: Arrakis, which every map it does not name is on. It takes the
+battle's option (`+0x48` of what `0x7c86dc` points at), which a skirmish has on from the first, a
+campaign's battle for a territory always (`0x490327`), and its missions (`0x490fff`) and the
+tutorial (`0x4e553a`) never.
+
+- It waits `StormMinWait` updates and up to `StormMaxWait` more, and goes about for
+  `StormMinLife` and up to `StormMaxLife` more, its `Surface` included; then it plays `Sink`.
+- It comes up between half and nine tenths of the way across the map and down it (`0x544354`).
+- It goes 3 an update (`0x52c01a`). A tenth of a unit vector by chance is added to its way each
+  time, and nearer an edge than 300 it is turned back.
+- Every fourth update it harms what is on the 11 by 11 squares about it, each thing once
+  (`0x52c24f`). `StormDamage`'s lowest six bits are the health lost, whatever the armour. What is
+  above them is the chance, out of `StormKillChance` and one, of being carried off instead: only
+  infantry has any, 1 to 3 in 128.
+- What flies within 160 of it loses its whole `StormDamage` (`0x52c400`).
+- Whom it carries off (`0x5646f0`, `0x55c5bc`) is lost at once, and whirls round it for up to 1100
+  updates, from 60 out to 180, by 4.1 to 5.1 degrees and 2 to 4 up an update.
+
+Ours does the same (`Tornado` in `src/weapons.rs`), but for the tumbling of whom it carries off,
+which only turns, and for two conditions that keep a unit from being carried off (`+0x6e`, and the
+call at `+0xe8` of its class), which are not made out.
+
+The campaign's storms (`0x497000`) are another thing: they close territories of the map to attack
+until the next battle (`0x492240`). In the first phase it is one of each enemy's that border the
+player's, the first with no minor house; in the next two one by chance, and one more by chance if
+there are more than three. We have none.
 
 ## What we have that the map confirms
 

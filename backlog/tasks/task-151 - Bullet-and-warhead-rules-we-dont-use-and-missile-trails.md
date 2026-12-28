@@ -1,10 +1,10 @@
 ---
 id: TASK-151
 title: Bullet and warhead rules we don't use, and missile trails
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-11-23T14:32:00Z'
-updated_date: '2026-12-27T09:00:00Z'
+updated_date: '2026-12-28T23:12:00Z'
 labels: []
 dependencies: []
 ordinal: 151000
@@ -18,7 +18,7 @@ ordinal: 151000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each listed key's figure is used as its name says, or docs/not-implemented.md says why not
+- [x] #1 Each listed key's figure is used as its name says, or docs/not-implemented.md says why not
 - [x] #2 Missiles leave the original's trails
 - [x] #3 Lingering gas and fire hurt for LingerDuration at LingerDamage
 <!-- AC:END -->
@@ -27,4 +27,12 @@ ordinal: 151000
 
 <!-- SECTION:NOTES:BEGIN -->
 Done with TASK-380: trails, linger, and of #1 all but Lifespan and AirborneMine, which are not checked.
+
+AirborneMine and Lifespan (2026-12-28): the mine goes off at the nearest enemy aircraft while waiting, or at the one it was told to attack, its rockets level all the way round (0x565920); it can be told to attack aircraft. An infiltrator's Lifespan is its fuse; it sets off its Resource besides its ExplosionType, and finds the stealthy within its BlastRadius for its Damage (0x56c150).
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+The anti-aircraft mine (AirborneMine) and the infiltrator (Lifespan) go off as in GAME.EXE; the other listed keys were done with TASK-380. Full run: 1221 tests pass and 2 known ones fail, missions won 50/51/50 with both opponents as before, 155 battles stay in step.
+<!-- SECTION:FINAL_SUMMARY:END -->

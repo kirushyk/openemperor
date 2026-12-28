@@ -2074,7 +2074,7 @@ fn draw_combat(canvas: &mut Canvas, game: &Game, view: &battlefield::View) {
     }
     // Muzzle flashes, hits and what went up, in the rules' explosions as the disc has them.
     for blast in game.combat.blasts.iter().filter(|b| seen(b.at)) {
-        original::draw_blast(canvas, blast);
+        original::draw_blast(canvas, view, blast);
     }
     for mote in game.combat.motes.iter().filter(|m| seen(m.position)) {
         draw_mote(canvas, game, view, mote);

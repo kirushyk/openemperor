@@ -1711,6 +1711,11 @@ impl View {
         }
     }
 
+    /// The way along the ground from the camera to what it looks at, as (x, z).
+    pub fn away(&self) -> (f32, f32) {
+        (-self.down.0, -self.down.1)
+    }
+
     /// What the backend places the world with, by columns. It lands on the same pixels as
     /// `project`, with depth from 0 at the near limit to 1 at the far one.
     pub fn matrix(&self) -> [f32; 16] {

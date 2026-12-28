@@ -3719,13 +3719,20 @@ fn shot_frame(shape: &Shape, flown: f32) -> usize {
 
 /// Draws one of the rules' explosions with the disc's model of it, playing it once. False if
 /// the disc has none for it.
-pub(super) fn draw_blast(canvas: &mut Canvas, blast: &Blast) -> bool {
+pub(super) fn draw_blast(canvas: &mut Canvas, view: &View, blast: &Blast) -> bool {
     let Some(shape) = shape_named(blast.explosion.name) else {
         return false;
     };
     let played = (blast.age * FRAMES_PER_SECOND) as usize;
     if let Some(frame) = once(&whole_run(shape), played) {
-        draw_effect_shape(canvas, shape, blast.at, blast.direction, frame, blast.age);
+        // One that faces the camera only turns to it, and stays upright (0x4f99ce).
+        let way = if blast.explosion.faces_camera {
+            let (x, z) = view.away();
+            (x, 0.0, z)
+        } else {
+            blast.direction
+        };
+        draw_effect_shape(canvas, shape, blast.at, way, frame, blast.age);
     }
     true
 }

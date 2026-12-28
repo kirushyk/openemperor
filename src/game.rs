@@ -4191,9 +4191,7 @@ impl Game {
                 "UnShroudCrate"
             }
             units::Gift::Promotion => {
-                let on = (unit.x, unit.y, unit.z);
-                self.ui_sounds.push("VeteranUpgrade");
-                self.combat.show_explosion("VetLevelFX", on);
+                unit.promoted = true;
                 return;
             }
             units::Gift::AnyUnit | units::Gift::Bomb => return,
@@ -8368,6 +8366,13 @@ impl Game {
         self.script_side_of.retain(|(id, _)| !entered.contains(id));
         self.combat
             .advance(&mut self.units, &self.teams, terrain, dt);
+        // Anyone's new level is heard, wherever it is (0x4c3640).
+        for unit in &mut self.units {
+            if std::mem::take(&mut unit.promoted) {
+                self.ui_sounds.push("VeteranUpgrade");
+                self.combat.show_promotion(unit);
+            }
+        }
         self.combat
             .run_model_particles(&self.units, self.battle_time, dt);
         self.note_attacks();
@@ -13182,6 +13187,31 @@ mod tests {
         let (game, _) = having_opened(Gift::Bomb);
         assert_eq!(game.units.len(), before.units.len());
         assert_eq!(game.player_money(), before.player_money());
+    }
+
+    #[test]
+    fn a_new_level_is_heard_and_shown_over_the_unit_as_it_goes() {
+        let (mut game, unit) = with_one_vehicle();
+        let shown = |game: &Game| {
+            let blasts = game.combat.blasts.iter();
+            blasts
+                .filter(|blast| blast.explosion.name == "VetLevelFX")
+                .map(|blast| blast.at)
+                .collect::<Vec<_>>()
+        };
+        game.units[unit].gain_experience(1000);
+        game.advance_world(0.04);
+        assert!(game.take_ui_sounds().contains(&"VeteranUpgrade"));
+        let [(x, y, _)] = shown(&game)[..] else {
+            panic!("one shown");
+        };
+        assert_eq!(x, game.units[unit].x);
+        assert!(y > game.units[unit].y + game.units[unit].roof());
+
+        game.units[unit].x += 20.0;
+        game.advance_world(0.04);
+        assert_eq!(shown(&game)[0].0, game.units[unit].x, "it goes along");
+        assert!(!game.take_ui_sounds().contains(&"VeteranUpgrade"), "once");
     }
 
     #[test]

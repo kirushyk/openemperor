@@ -1,9 +1,10 @@
 ---
 id: TASK-396
 title: Show and sound a unit's promotion as the original
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-28T13:23:00Z'
+updated_date: '2026-12-28T15:46:00Z'
 labels: []
 dependencies: []
 ordinal: 594000

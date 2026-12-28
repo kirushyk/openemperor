@@ -225,6 +225,15 @@ time in 350 for each point of its difficulty whenever it looks for something to 
 unit of the set `fast` to a crate it can see, unless one goes within eight squares of it already.
 Ours goes after any crate, seen or not.
 
+## Promotions
+
+Each update a unit looks whether its score reaches a further level (`0x4c2500`). If so it keeps
+the share of its health it had and shows it (`0x4c3640`): `VeteranUpgrade` sounds, whosever unit
+it is and wherever, and `VetLevelFX` plays over it, 10 above its `RoofHeight`, and goes where it
+goes (`0x4aca37`). A level from a crate is shown the same way; one from a script is not.
+
+An explosion with `FaceCamera` stays upright and turns to the camera (`0x4f99ce`).
+
 ## What we have that the map confirms
 
 Rules figures, models and their animations, the art list, the sound and dialogue tables in

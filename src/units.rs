@@ -148,6 +148,7 @@ impl UnitKind {
     }
 
     /// Its height above the ground, at the map's level.
+    #[cfg(test)]
     fn altitude(self) -> f32 {
         if self.flies() { FLIES_AT } else { 0.0 }
     }
@@ -403,6 +404,7 @@ pub struct Level {
 
 impl Level {
     /// The score that reaches it.
+    #[cfg(test)]
     pub fn score(&self) -> u32 {
         self.score
     }

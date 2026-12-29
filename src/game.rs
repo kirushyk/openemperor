@@ -3354,8 +3354,13 @@ impl Game {
                 .any(|s| s.can_attack_when_told(u, &self.teams) || s.can_tend(u, &self.teams))
         };
         // What is nobody's is fired at only with Control held, as GAME.EXE's side 15, neutral
-        // to all, is (0x4ba100). A sandworm is everyone's enemy.
-        let is_offered = |u: &Unit| u.owner != units::NEUTRAL || u.role == Role::SurfaceWorm;
+        // to all, is (0x4ba100). A sandworm is everyone's enemy. A wreck with something in it is
+        // offered too, which GAME.EXE does not do.
+        let is_offered = |u: &Unit| {
+            u.owner != units::NEUTRAL
+                || u.role == Role::SurfaceWorm
+                || u.role.is_incidental() && u.role.crate_when_gone().is_some()
+        };
         let (chosen, distance) = self.unit_near_cursor(|u| is_offered(u) && able(u))?;
         let own = self.unit_near_cursor(|u| u.is_selectable(self.player));
         own.is_none_or(|(own_unit, own_distance)| own_unit == chosen || distance < own_distance)
@@ -3774,8 +3779,11 @@ impl Game {
             };
             let weapon = Superweapon::of(house);
             let left = self.recharges[owner].unwrap_or(self.charge_seconds(owner, weapon));
-            // It charges only while its side is powered (0x53d22e).
-            let now = if units::is_powered(&self.units, owner) {
+            // It charges only while its side is powered (0x53d22e). The computer's waits for the
+            // tech level that brings its palace too, which GAME.EXE does not have it do.
+            let is_brought =
+                !self.ai_runs(owner) || self.units[palace].role.tech_level(house) <= self.tech();
+            let now = if is_brought && units::is_powered(&self.units, owner) {
                 (left - dt).max(0.0)
             } else {
                 left
@@ -13677,6 +13685,28 @@ mod tests {
     }
 
     #[test]
+    fn the_computers_superweapon_waits_for_the_tech_level_of_its_palace() {
+        let charged = |campaign_tech: u32| {
+            let mut game = hawk_strike_against((100.0, 100.0));
+            game.campaign = Some(Campaign::new(Faction::Harkonnen, 1));
+            game.campaign.as_mut().unwrap().tech = campaign_tech;
+            game.battle_kind = BattleKind::Campaign;
+            let mut windtrap = game.units[0];
+            windtrap.role = Role::Windtrap;
+            windtrap.health = windtrap.max_health();
+            windtrap.id += 100;
+            game.units.extend([windtrap; 3]);
+            assert!(units::is_powered(&game.units, 1) && game.ai_runs(1));
+            game.charge_superweapons(1.0, true);
+            let whole = game.charge_seconds(1, Superweapon::AtHawkWeapon);
+            whole - game.recharge(1).unwrap()
+        };
+        assert_eq!(charged(0), 0.0, "the first battle");
+        assert_eq!(charged(6), 0.0, "one below the palace's");
+        assert!((charged(7) - 1.0).abs() < 0.01, "the palace's");
+    }
+
+    #[test]
     fn the_player_hears_their_superweapon_launch_and_an_enemys_coming() {
         let mut game = in_battle();
         pick_superweapon(&mut game);
@@ -17902,8 +17932,13 @@ mod tests {
     }
 
     #[test]
-    fn what_is_nobodys_is_attacked_only_with_control_held() {
-        for prop in [units::Prop::HungFigure, units::Prop::Barrel] {
+    fn what_is_nobodys_is_attacked_only_with_control_held_but_for_wrecks() {
+        for (prop, plainly) in [
+            (units::Prop::HungFigure, false),
+            (units::Prop::Barrel, false),
+            (units::Prop::HarvesterWreck, true),
+            (units::Prop::BuggyWreck, true),
+        ] {
             let mut game = in_battle();
             let (x, y) = clear_spot_on_screen();
             let spot = game.view().ground_at(x, y).unwrap();
@@ -17922,9 +17957,10 @@ mod tests {
             };
 
             game.handle(Event::MouseMove(x, y));
-            assert!(!game.cursor_means_attack(), "{prop:?}, plainly");
+            assert_eq!(game.cursor_means_attack(), plainly, "{prop:?}, plainly");
             click_at(&mut game, x, y);
-            assert!(!game.units.iter().any(is_after_it), "{prop:?}, plainly");
+            let sent = game.units.iter().any(is_after_it);
+            assert_eq!(sent, plainly, "{prop:?}, plainly");
 
             game.handle(Event::Control(true));
             assert!(game.cursor_means_attack(), "{prop:?}, with Control");

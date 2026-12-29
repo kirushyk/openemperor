@@ -161,6 +161,9 @@ A unit or a building takes three quarters of its `BuildTime` while its side has 
 
 Ours does the same (`work_pace` in `src/units.rs`).
 
+One difference is by choice: a computer side's superweapon does not charge in a campaign's battle
+until the tech level has brought its palace, 8. GAME.EXE has any palace on the map charge.
+
 ## Sandstorms
 
 One storm at a time goes about a battle (`0x544270`, `0x5442b0`), on a map of a world that
@@ -334,7 +337,8 @@ turns that into a cursor, kept at `0x812df0` in memory.
 - **Whose things are.** `0xe658a` makes side 14 an enemy of all and side 15, the scripts'
   `GetNeutralSide` (`0x68710`), neutral to all. A map's things go to the player, an enemy or
   side 14 by their owner figure 0, 1 or 3, and to side 15 by any other (`0xe65c1`). So the
-  gallows, barrels, trees, wrecks, houses and a map's frigates of side 15 need Ctrl.
+  gallows, barrels, trees, wrecks, houses and a map's frigates of side 15 need Ctrl. Ours lets
+  the wrecks that leave a crate be attacked without it, by choice.
 - **Names.** The name is the kind's entry in `ObjectTips` of the disc's string tables
   (`0x146430`); a kind with none shows nothing. The gallows ("Gallows") and the three houses'
   frigates have entries. Of the rules' kinds only these have none: `GPSFXLavasmoke`,
